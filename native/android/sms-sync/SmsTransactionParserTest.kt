@@ -9,6 +9,23 @@ class SmsTransactionParserTest {
 
   private fun parse(text: String) = requireNotNull(SmsTransactionParser.parse(text, received))
 
+  @Test fun hdfcUpiCardAlertsUseReceiptYearAndRemainReviewable() {
+    val receipt = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli()
+    for (merchant in listOf("*DEMO@axl", "*7788@fbpe", "*2-02@jiopay", "NA")) {
+      val text = "Txn Rs.284.00\nOn HDFC Bank Card 4827\nAt $merchant\nby UPI 123456789012\nOn 28-11\nNot You?\nCall 1800000000"
+      val result = requireNotNull(SmsTransactionParser.parse(text, receipt))
+      assertEquals(SmsTransactionParser.Kind.PURCHASE, result.kind)
+      assertEquals(28400L, result.amountMinor)
+      assertEquals("4827", result.cardDigits)
+      assertEquals("2026-11-28", result.eventDate)
+      assertEquals("123456789012", result.reference)
+      assertTrue(result.dateFallback)
+      assertTrue(result.requiresReview)
+      assertEquals(if (merchant == "NA") null else merchant, result.merchant)
+    }
+    assertNull(SmsTransactionParser.parse("Txn Rs.284.00 On HDFC Bank Card 4827 At *DEMO@axl by UPI 123456789012 On 31-11", receipt))
+  }
+
   @Test fun pluxeeTopupIsDynamicAndBalanceIsEvidence() {
     val a = parse("Your Pluxee Card has been successfully credited with Rs.7350 towards Meal Wallet on Fri Sep 25 2026 04:29:15. Your current Meal Wallet balance is Rs.7360.84.")
     assertEquals(SmsTransactionParser.Kind.PLUXEE_TOPUP, a.kind)

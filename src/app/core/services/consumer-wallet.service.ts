@@ -608,6 +608,49 @@ export class ConsumerWalletService {
     return wallet;
   }
 
+  async updateWalletNames(
+    id: string,
+    input: { customName: string; nickname: string },
+  ): Promise<void> {
+    const customName = input.customName.trim();
+    const nickname = input.nickname.trim();
+    if ([customName, nickname].some((name) => name.length > 80 || /[\r\n\0]/.test(name)))
+      throw new Error('Wallet names must be a single line of at most 80 characters.');
+    const wallets = await this.database.atomic(async (tx) => {
+      const current = await this.readWallets(tx);
+      const wallet = current.find(
+        (item) => item.id === id && !item.fastagSourceId && !item.archived,
+      );
+      if (!wallet) throw new Error('Active wallet not found.');
+      if (wallet.providerId === 'other' && !customName)
+        throw new Error('Enter a custom wallet name.');
+      const updated: ConsumerWallet = {
+        ...wallet,
+        customName: wallet.providerId === 'other' ? customName : undefined,
+        nickname: nickname || undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      if (
+        current.some(
+          (item) => item.id !== id && this.walletIdentity(item) === this.walletIdentity(updated),
+        )
+      )
+        throw new Error('This wallet identity already exists.');
+      await tx.run(
+        'UPDATE consumer_wallets SET custom_name=?,nickname=?,payload=?,updated_at=? WHERE id=?',
+        [
+          updated.customName ?? null,
+          updated.nickname ?? null,
+          JSON.stringify(updated),
+          updated.updatedAt,
+          id,
+        ],
+      );
+      return current.map((item) => (item.id === id ? updated : item));
+    });
+    this.wallets.set(wallets);
+  }
+
   async saveFastagWallet(
     source: PaymentSource,
     setupIntentId?: string,

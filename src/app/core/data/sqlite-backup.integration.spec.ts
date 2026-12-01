@@ -107,7 +107,14 @@ describe('Durable first-run data, additive read migration and private portable b
       rows('SELECT credit_event_id,allocated_minor FROM consumer_wallet_event_allocations'),
     ).toEqual([{ credit_event_id: opening.id, allocated_minor: 5000 }]);
     expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(0);
+    await wallets.updateWalletNames(wallet.id, { customName: '', nickname: 'Updated wallet' });
+    expect(wallets.wallets().find((item) => item.id === wallet.id)?.nickname).toBe(
+      'Updated wallet',
+    );
     await wallets.initialise();
+    expect(wallets.wallets().find((item) => item.id === wallet.id)?.nickname).toBe(
+      'Updated wallet',
+    );
     expect(wallets.balances().get(wallet.id)).toBe(7345);
   });
   it('counts FASTAG funding debits once across fees, bonuses and later informational tolls', async () => {

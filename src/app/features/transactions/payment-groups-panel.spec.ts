@@ -148,11 +148,23 @@ describe('Combine payments controls', () => {
     page.chooseTarget('first');
     page.step.set(2);
     fixture.detectChanges();
-    page.toggle('wallet-payment');
+    const review = [...fixture.nativeElement.querySelectorAll('button')].find(
+      (button: HTMLButtonElement) => button.textContent?.trim() === 'Review grouping',
+    ) as HTMLButtonElement;
+    review.click();
+    fixture.detectChanges();
+    expect(page.error()).toContain('at least two');
+    const checkbox = [...fixture.nativeElement.querySelectorAll('label.member')]
+      .find((label: HTMLElement) => label.textContent?.includes('Amazon Pay'))
+      ?.querySelector('input') as HTMLInputElement;
+    checkbox.click();
+    fixture.detectChanges();
     expect(page.preview()).toHaveLength(2);
     expect(page.previewTotal()).toBe(26000);
     expect(fixture.nativeElement.textContent).toContain('Consumer wallet · Amazon Pay');
-    page.step.set(3);
+    review.click();
+    fixture.detectChanges();
+    expect(page.step()).toBe(3);
     page.reviewSave();
     await page.save();
     expect(store.combinePayments).toHaveBeenCalledWith(

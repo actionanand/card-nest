@@ -14,6 +14,7 @@ export const CONSUMER_WALLET_PROVIDERS = [
   { id: 'swiggy-money', label: 'Swiggy Money' },
   { id: 'upi-lite', label: 'UPI Lite' },
   { id: 'bb-wallet', label: 'BB Wallet' },
+  { id: 'milk-basket', label: 'Milk Basket' },
   { id: 'hand-picked-wallet', label: 'Hand Picked Wallet' },
   { id: 'other', label: 'Other' },
 ] as const;

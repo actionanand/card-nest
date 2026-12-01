@@ -453,4 +453,41 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
     expect(page.manualPaymentMethods().some((item) => item.value === 'WALLET_LOADING')).toBe(true);
     expect(page.walletLoadingUnavailableMessage()).toContain('Register an active');
   });
+
+  it('shows the credited amount and wallet in a funded purchase detail', () => {
+    const store = TestBed.inject(CardNestStore);
+    const transaction: CardTransaction = {
+      id: 'synthetic-wallet-funding',
+      cardId: 'synthetic-card',
+      type: 'PURCHASE',
+      amountMinor: 50000,
+      currencyCode: 'INR',
+      transactionDate: '2026-12-01',
+      categoryId: 'other',
+      attachmentIds: [],
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    };
+    store.transactions.set([transaction]);
+    wallets.events.set([
+      {
+        id: 'synthetic-funded-load',
+        walletId: 'wallet',
+        eventType: 'FUNDED_LOAD',
+        eventDate: transaction.transactionDate,
+        amountMinor: 49000,
+        balanceDeltaMinor: 49000,
+        debitAmountMinor: 50000,
+        loadedAmountMinor: 49000,
+        sourceTransactionId: transaction.id,
+        createdAt: transaction.createdAt,
+        updatedAt: transaction.updatedAt,
+      },
+    ]);
+    page.openDetails(transaction);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Synthetic wallet');
+    expect(fixture.nativeElement.textContent).toContain('490.00 credited');
+    expect(fixture.nativeElement.textContent).toContain('500.00');
+  });
 });

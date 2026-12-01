@@ -1355,6 +1355,16 @@
           <dt>Payment source</dt>
           <dd>{{ store.sourceDetail(transaction.cardId) }}</dd>
         </div>
+        @if (fundedWalletLoad(transaction.id); as load) {
+          <div>
+            <dt>Wallet load</dt>
+            <dd>
+              {{ consumerWalletName(load.walletId) }} ·
+              {{ money(load.loadedAmountMinor ?? load.amountMinor, transaction.currencyCode) }}
+              credited
+            </dd>
+          </div>
+        }
         @if (addOnProfileForTransaction(transaction); as addOn) {
           <div>
             <dt>Attribution</dt>

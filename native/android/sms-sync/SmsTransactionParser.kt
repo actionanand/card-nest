@@ -98,6 +98,7 @@ object SmsTransactionParser {
     val tag = has("fastag|toll paid|toll plaza")
     val bank = has("\\b(acct|acc|account|a/c)\\b")
     val card = !meal && !tag && has("card") && !has("debit card")
+    val hdfcUpiCard = has("\\btxn\\s+$MONEY$NUMBER\\s+on\\s+hdfc\\s+bank\\s+card\\s+[0-9]{4}\\s+at\\s+\\S+\\s+by\\s+upi\\s+[0-9]{9,30}\\s+on\\s+[0-9]{1,2}-[0-9]{1,2}\\b(?![-/])")
     val debit = has("\\b(spent|debited|charged|sent|toll paid)\\b|\\bpaid:") || has("transaction of.+was made using|thank you for using.+card")
     val credit = has("\\b(credited|received)\\b")
     // The primary account is the one addressed as "your" (else the first mention). Its movement is
@@ -157,7 +158,7 @@ object SmsTransactionParser {
     val completedCardUse = card && has("\\b(?:credit\\s+)?card\\b.{0,50}\\b(?:(?:was|has been|has)\\s+)?used\\s+at\\b.{0,100}\\bfor\\s+$MONEY$NUMBER")
     val statement = card && (has("statement.{0,120}\\b(?:sent|generated|issued|available(?!\\s+limit)|ready|emailed|delivered)\\b|your\\s+(?:credit\\s+)?card\\s+statement|statement\\s+(?:total|amount)") ||
       (has("\\bstatement\\b") && due && has("total|minimum") && !has("reminder")))
-    val purchase = has("\\b(spent|debited|charged)\\b|transaction of.+was made using|thank you for using.+card") || completedCardUse
+    val purchase = has("\\b(spent|debited|charged)\\b|transaction of.+was made using|thank you for using.+card") || completedCardUse || hdfcUpiCard
     val scheduled = card && has("will be (?:charged|debited)|is scheduled to be (?:charged|debited)|standing instruction.{0,60}registered")
     // A failed attempt is not a debit; a reversal remains refund evidence below.
     if (has("failed|declined|unsuccessful|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
@@ -234,7 +235,7 @@ object SmsTransactionParser {
         ?: payee("\\btowards\\s+([A-Za-z][^.;(]*?)(?=\\s+for\\b|\\s*[.;(]|$)")
     val cardUseMerchant = rx("\\b(?:credit\\s+)?card\\b.{0,50}\\b(?:(?:was|has been|has)\\s+)?used\\s+at\\s+(.+?)\\s+for\\s+(?:₹|\\bINR\\b|\\bRs\\.?)").find(flat)?.groupValues?.get(1)
     val feeMerchant = if (mealFee) rx("\\b(?:towards|for)\\s+(.+?\\bfee\\b)").find(flat)?.groupValues?.get(1) else null
-    val merchant = feeMerchant ?: privateFastagMerchant ?: if (bankEvent) counterparty else cardUseMerchant ?: rx("\\bfor (.+?) has been charged").find(flat)?.groupValues?.get(1)
+    val merchant = feeMerchant ?: privateFastagMerchant ?: if (bankEvent) counterparty else (if (hdfcUpiCard) rx("\\bat\\s+(\\S+)\\s+by\\s+upi\\b").find(flat)?.groupValues?.get(1)?.takeUnless { it.equals("NA", true) } else null) ?: cardUseMerchant ?: rx("\\bfor (.+?) has been charged").find(flat)?.groupValues?.get(1)
       ?: rx("\\bby (.+?) on [0-9]{1,2}[-/]").find(flat)?.groupValues?.get(1)
       ?: rx("\\bat\\s+(.+?)(?=\\s+(?:on|via|through|avbl?\\.?|avl|wallet bal)\\b|\\s*\\.\\s*Avl|$)").find(flat)?.groupValues?.get(1)
       ?: safe.lines().getOrNull(3)?.takeIf { has("spent") && !it.contains("limit", true) }
@@ -247,12 +248,21 @@ object SmsTransactionParser {
     val statementDates = safe.replace(rx("([0-9]{1,2})(?:st|nd|rd|th)\\b"), "$1")
     val statementText = rx("statement\\s+(?:dated|date)\\s*:?\\s*($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
       ?: rx("statement\\s+(?:(?:was|is|has been)\\s+)?(?:issued|available)\\s+on\\s+($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
-    val event = event(if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) statementText ?: "" else eventTextDates, receivedAtMillis, zone) ?: return null
+    val event = if (hdfcUpiCard) {
+      val date = rx("\\bby\\s+upi\\s+[0-9]{9,30}\\s+on\\s+([0-9]{1,2})-([0-9]{1,2})\\b").find(flat) ?: return null
+      val receiptDate = Instant.ofEpochMilli(receivedAtMillis).atZone(zone).toLocalDate()
+      try {
+        var inferred = LocalDate.of(receiptDate.year, date.groupValues[2].toInt(), date.groupValues[1].toInt())
+        if (inferred.isAfter(receiptDate)) inferred = inferred.minusYears(1)
+        Triple(inferred.atStartOfDay(zone), true, false)
+      } catch (_: DateTimeException) { return null }
+    } else event(if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) statementText ?: "" else eventTextDates, receivedAtMillis, zone) ?: return null
     val dueText = rx(if (due || kind == Kind.STATEMENT) "(?:due on|due by|payable by|\\bby)[: ]+(.+)" else "(?:due on|due by|payable by)[: ]+(.+)").find(safe)?.groupValues?.get(1)
     val parsedDue = dueText?.let { event(it, receivedAtMillis, zone) }?.takeIf { !it.second }?.first?.toLocalDate()?.toString()
     val cleanMerchant = merchant?.split(rx("\\b(?:t&cs|terms and conditions|manage|you can manage|unsubscribe|contact support|ref(?:erence)?|utr|rrn|visit|click|not you|if not you|to dispute|call|sms block)\\b"))?.firstOrNull()
       ?.trim()?.trimEnd('.', ',', ';')?.takeIf { it.isNotBlank() && !rx("^(?:[0-9\\W]+|(?:[a-z0-9-]+\\.)+[a-z]{2,}(?:/.*)?|[a-z0-9]{18,})$").matches(it) }?.take(100)
-    return Result(kind, amount, event.first.toLocalDate().toString(), cleanMerchant,
+    val eventMerchant = if (hdfcUpiCard) rx("\\bat\\s+(\\S+)\\s+by\\s+upi\\b").find(flat)?.groupValues?.get(1)?.takeUnless { it.equals("NA", true) } else cleanMerchant
+    return Result(kind, amount, event.first.toLocalDate().toString(), eventMerchant,
       digits, primaryIdentifier?.suffix, issuer, ref, value(flat, if (meal)
         "(?:(?:current\\s+)?meal wallet balance|current balance|(?:avl|available|wallet)\\.?\\s*bal(?:ance)?\\.?)(?:\\s+is)?"
         else "current meal wallet balance is|current balance|(?:avl|available|wallet)\\.?\\s*bal(?:ance)?\\.?|\\bbal(?:ance)?\\b"),
@@ -267,7 +277,7 @@ object SmsTransactionParser {
       earnedForPeriod = if (kind == Kind.CASHBACK && has("last month")) "previous month" else null,
       statementDate = statementText?.let { event(it, receivedAtMillis, zone) }
         ?.takeIf { !it.second }?.first?.toLocalDate()?.toString(),
-      merchantEvidence = merchant?.trim()?.take(300),
+      merchantEvidence = (if (hdfcUpiCard) eventMerchant else merchant)?.trim()?.take(300),
       balancePosition = if (meal && has("(?:current\\s+)?meal wallet balance|current balance|(?:available|avl|wallet) bal(?:ance)?") && !has("before|opening balance")) "AFTER" else "UNKNOWN",
       eventTimeExplicit = event.third,
       standingInstructionReference = rx("\\bSI Hub Id\\s+([A-Z0-9]{6,40})\\b").find(flat)?.groupValues?.get(1),

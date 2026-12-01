@@ -194,7 +194,7 @@ function calendarDayOrdinal(value: string): number | null {
               <button
                 class="btn btn-primary"
                 type="button"
-                [disabled]="previewPaymentCount() < 2 || !!currentDateSpanError()"
+                [disabled]="busy()"
                 (click)="reviewGrouping()"
               >
                 Review grouping
@@ -749,7 +749,7 @@ export class PaymentGroupsPanel {
     this.step.set(3);
   }
   toggle(id: string): void {
-    const member = this.memberChoices().find((item) => item.id === id);
+    const member = this.memberChoices().find((item) => item.key === id || item.id === id);
     if (!member) return;
     const dateError = this.dateSpanError(member);
     if (dateError) {

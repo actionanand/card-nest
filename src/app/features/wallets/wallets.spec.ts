@@ -16,6 +16,7 @@ import {
 } from '../../core/services/consumer-wallet.service';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { SnackbarService } from '../../core/services/snackbar.service';
+import { DateFormatService } from '../../core/services/date-format.service';
 import { WalletsPage } from './wallets';
 
 const timestamp = '2026-11-02T12:00:00.000Z';
@@ -72,6 +73,7 @@ function setup(
       );
     }),
     restoreWallet: vi.fn(async () => undefined),
+    updateWalletNames: vi.fn(async () => undefined),
     refreshWalletRecords: vi.fn(async () => undefined),
     deleteWalletIfEmpty: vi.fn(async () => undefined),
     saveFastagWallet: vi.fn(async (source: PaymentSource) => {
@@ -122,6 +124,7 @@ function setup(
   const store = {
     paymentSources,
     transactions,
+    sourceDetail: (id: string) => `Synthetic source ${id}`,
     categories: signal([{ id: 'other', name: 'Other', icon: 'category', appliesTo: 'BOTH' }]),
     updatePaymentSource: vi.fn(async (source: PaymentSource) => {
       paymentSources.update((items) =>
@@ -153,6 +156,65 @@ function setup(
 }
 
 describe('Wallets page Stage A', () => {
+  it('edits wallet names without changing the opening balance', async () => {
+    const { fixture, consumerWalletService } = setup();
+    const wallet: ConsumerWallet = {
+      id: 'edit-wallet',
+      providerId: 'other',
+      kind: 'STANDARD',
+      customName: 'Original',
+      archived: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    consumerWalletService.wallets.set([wallet]);
+    fixture.componentInstance.editConsumerWallet(wallet);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[formControlName="openingBalance"]')).toBeNull();
+    fixture.componentInstance.consumerForm.patchValue({
+      customName: 'Renamed',
+      nickname: 'Everyday',
+    });
+    await fixture.componentInstance.saveConsumerWallet(new Event('submit'));
+    expect(consumerWalletService.updateWalletNames).toHaveBeenCalledWith(wallet.id, {
+      customName: 'Renamed',
+      nickname: 'Everyday',
+    });
+    expect(fixture.componentInstance.consumerOpen()).toBe(false);
+    fixture.destroy();
+  });
+
+  it('shows the configured date and funding source in wallet history', () => {
+    const { fixture, consumerWalletService } = setup();
+    const wallet: ConsumerWallet = {
+      id: 'history-wallet',
+      providerId: 'amazon-pay',
+      kind: 'STANDARD',
+      archived: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    consumerWalletService.wallets.set([wallet]);
+    consumerWalletService.events.set([
+      {
+        id: 'history-load',
+        walletId: wallet.id,
+        eventType: 'FUNDED_LOAD',
+        eventDate: '2026-11-02',
+        amountMinor: 49000,
+        balanceDeltaMinor: 49000,
+        fundingSourceId: 'card',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    ]);
+    TestBed.inject(DateFormatService).formatPreference.set('MM/DD/YYYY');
+    fixture.componentInstance.showHistory(wallet);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('11/02/2026');
+    expect(fixture.nativeElement.textContent).toContain('Synthetic source card');
+    fixture.destroy();
+  });
   it('requires preview approval for wallet purchases and clears approval when values change', async () => {
     const { fixture, consumerWalletService } = setup();
     const wallet: ConsumerWallet = {
@@ -301,7 +363,12 @@ describe('Wallets page Stage A', () => {
     await page.saveConsumerWallet(new Event('submit'));
     expect(consumerWalletService.registerWallet).not.toHaveBeenCalled();
     expect(page.consumerForm.controls.openingBalance.invalid).toBe(true);
-    page.consumerForm.controls.openingBalance.setValue('12.34');
+    fixture.detectChanges();
+    const openingBalance = fixture.nativeElement.querySelector(
+      '[formControlName="openingBalance"]',
+    ) as HTMLInputElement;
+    openingBalance.value = '12.34';
+    openingBalance.dispatchEvent(new Event('input'));
     await page.saveConsumerWallet(new Event('submit'));
     expect(consumerWalletService.registerWallet).toHaveBeenCalledWith({
       providerId: 'other',

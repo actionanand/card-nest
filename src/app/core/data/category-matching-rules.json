@@ -42,7 +42,7 @@
       "priority": 70,
       "merchantPhrases": ["milk dairy", "meat shop", "fish market"],
       "enabled": true,
-      "merchantWords": ["meats"]
+      "merchantWords": ["meat", "meats", "pork", "dairy", "butcher"]
     },
     {
       "id": "bakery",

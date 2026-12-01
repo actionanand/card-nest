@@ -12,6 +12,7 @@ import {
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { formatMoney, parseMoneyToMinor } from '../../core/services/money';
 import { indiaTodayIso } from '../../core/services/india-date';
+import { AppDatePipe } from '../../core/services/date-format.service';
 import { AppIcon } from '../../shared/app-icon';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { ProfileModal } from '../../shared/profile-modal';
@@ -60,6 +61,7 @@ function daysInMonth(year: number, month: number): number {
     ProfileModal,
     ConfirmationDialog,
     AppDatePicker,
+    AppDatePipe,
     ReactiveFormsModule,
     RouterLink,
   ],
@@ -78,6 +80,7 @@ export class WalletsPage {
   readonly editingFastagPassId = signal<string | null>(null);
   readonly fastagPassValidityMode = signal<'DAYS' | 'END_DATE'>('DAYS');
   readonly consumerOpen = signal(false);
+  readonly editingConsumerWalletId = signal<string | null>(null);
   readonly historyWalletId = signal<string | null>(null);
   readonly walletActivityId = signal<string | null>(null);
   readonly walletActivityEventId = signal('');
@@ -840,6 +843,7 @@ export class WalletsPage {
 
   openConsumerWallet(): void {
     if (this.saving() || (!this.wallets.enabled() && !this.setupIntentId('CONSUMER'))) return;
+    this.editingConsumerWalletId.set(null);
     this.error.set(null);
     this.consumerForm.reset({
       providerId: 'amazon-pay',
@@ -850,9 +854,24 @@ export class WalletsPage {
     this.consumerOpen.set(true);
   }
 
+  editConsumerWallet(wallet: ConsumerWallet): void {
+    if (this.saving() || !this.wallets.enabled() || wallet.archived || wallet.fastagSourceId)
+      return;
+    this.error.set(null);
+    this.editingConsumerWalletId.set(wallet.id);
+    this.consumerForm.reset({
+      providerId: wallet.providerId as ConsumerWalletProviderId,
+      customName: wallet.customName ?? '',
+      nickname: wallet.nickname ?? '',
+      openingBalance: '0',
+    });
+    this.consumerOpen.set(true);
+  }
+
   async closeConsumerWallet(): Promise<void> {
     if (this.saving()) return;
     this.consumerOpen.set(false);
+    this.editingConsumerWalletId.set(null);
     this.error.set(null);
     this.consumerForm.reset({
       providerId: 'amazon-pay',
@@ -884,6 +903,17 @@ export class WalletsPage {
     this.saving.set(true);
     this.error.set(null);
     try {
+      const editingId = this.editingConsumerWalletId();
+      if (editingId) {
+        await this.wallets.updateWalletNames(editingId, {
+          customName: value.customName,
+          nickname: value.nickname,
+        });
+        this.consumerOpen.set(false);
+        this.editingConsumerWalletId.set(null);
+        this.snackbar.show('Wallet updated.');
+        return;
+      }
       await this.wallets.registerWallet({
         providerId: value.providerId,
         customName: value.customName,

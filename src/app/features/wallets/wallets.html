@@ -341,6 +341,9 @@
             <div class="wallet-actions">
               <button class="btn" type="button" (click)="showHistory(wallet)">History</button>
               @if (wallets.enabled()) {
+                <button class="btn" type="button" (click)="editConsumerWallet(wallet)">
+                  Edit wallet
+                </button>
                 <button class="btn" type="button" (click)="openWalletActivity(wallet)">
                   Record activity
                 </button>
@@ -450,56 +453,65 @@
 }
 
 @if (consumerOpen()) {
-  <app-profile-modal title="Register Wallet" [busy]="saving()" (closed)="closeConsumerWallet()">
+  <app-profile-modal
+    [title]="editingConsumerWalletId() ? 'Edit wallet' : 'Register Wallet'"
+    [busy]="saving()"
+    (closed)="closeConsumerWallet()"
+  >
     <form class="wallet-form" [formGroup]="consumerForm" (submit)="saveConsumerWallet($event)">
-      <app-select-picker
-        label="Wallet provider"
-        formControlName="providerId"
-        [options]="providerOptions"
-      />
+      @if (!editingConsumerWalletId()) {
+        <app-select-picker
+          label="Wallet provider"
+          formControlName="providerId"
+          [options]="providerOptions"
+        />
+      }
       @if (consumerForm.controls.providerId.value === 'other') {
         <label
           >Custom wallet name<input formControlName="customName" maxlength="80" required
         /></label>
       }
       <label>Display nickname (optional)<input formControlName="nickname" maxlength="80" /></label>
-      <label>
-        Opening balance (₹)
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          formControlName="openingBalance"
-          inputmode="decimal"
-          autocomplete="off"
-          [attr.aria-describedby]="
-            consumerForm.controls.openingBalance.invalid &&
-            consumerForm.controls.openingBalance.touched
-              ? 'wallet-opening-balance-help wallet-opening-balance-error'
-              : 'wallet-opening-balance-help'
-          "
-          [attr.aria-invalid]="
-            consumerForm.controls.openingBalance.invalid &&
-            consumerForm.controls.openingBalance.touched
-          "
-        />
-      </label>
-      <small id="wallet-opening-balance-help" class="form-note">
-        This starting balance is not recorded as a load or expense.
-      </small>
-      @if (
-        consumerForm.controls.openingBalance.invalid && consumerForm.controls.openingBalance.touched
-      ) {
-        <p id="wallet-opening-balance-error" class="form-error" role="alert">
-          Enter a nonnegative amount with up to two decimal places.
-        </p>
+      @if (!editingConsumerWalletId()) {
+        <label>
+          Opening balance (₹)
+          <input
+            type="text"
+            formControlName="openingBalance"
+            inputmode="decimal"
+            autocomplete="off"
+            [attr.aria-describedby]="
+              consumerForm.controls.openingBalance.invalid &&
+              consumerForm.controls.openingBalance.touched
+                ? 'wallet-opening-balance-help wallet-opening-balance-error'
+                : 'wallet-opening-balance-help'
+            "
+            [attr.aria-invalid]="
+              consumerForm.controls.openingBalance.invalid &&
+              consumerForm.controls.openingBalance.touched
+            "
+          />
+        </label>
+        <small id="wallet-opening-balance-help" class="form-note">
+          This starting balance is not recorded as a load or expense.
+        </small>
+        @if (
+          consumerForm.controls.openingBalance.invalid &&
+          consumerForm.controls.openingBalance.touched
+        ) {
+          <p id="wallet-opening-balance-error" class="form-error" role="alert">
+            Enter a nonnegative amount with up to two decimal places.
+          </p>
+        }
       }
       @if (error(); as message) {
         <p class="form-error" role="alert">{{ message }}</p>
       }
       <div class="modal-actions">
         <button class="btn btn-primary" type="submit" [disabled]="saving()">
-          {{ saving() ? 'Saving…' : 'Register wallet' }}
+          {{
+            saving() ? 'Saving…' : editingConsumerWalletId() ? 'Save changes' : 'Register wallet'
+          }}
         </button>
         <button class="btn" type="button" [disabled]="saving()" (click)="closeConsumerWallet()">
           Cancel
@@ -516,12 +528,15 @@
         @for (event of selectedHistoryEvents(); track event.id) {
           <li>
             <span>
-              {{ event.eventDate }} ·
+              {{ event.eventDate | appDate }} ·
               {{
                 event.memo === 'Opening balance'
                   ? 'Opening balance'
                   : event.eventType.replaceAll('_', ' ')
               }}
+              @if (event.eventType === 'FUNDED_LOAD' && event.fundingSourceId) {
+                · {{ store.sourceDetail(event.fundingSourceId) }}
+              }
             </span>
             <strong>{{ money(event.balanceDeltaMinor) }}</strong>
           </li>
