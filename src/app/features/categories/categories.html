@@ -89,7 +89,100 @@
       <app-icon name="refresh" /> Reset default categories
     </button>
   </div>
+  <section aria-labelledby="category-rules-title">
+    <div class="section-heading">
+      <h2 id="category-rules-title">Category Rules</h2>
+      <button class="btn" type="button" (click)="openRule()">
+        <app-icon name="plus" /> Add rule
+      </button>
+    </div>
+    <p>
+      Automatically assign categories to transactions using your own merchant names or transaction
+      keywords.
+    </p>
+    <div class="category-list">
+      @for (rule of store.customCategoryRules?.() ?? []; track rule.id) {
+        <article>
+          <div>
+            <strong>{{ rule.text }}</strong>
+            <small
+              >{{
+                rule.field === 'MERCHANT'
+                  ? 'Merchant name'
+                  : rule.field === 'DESCRIPTION'
+                    ? 'Transaction description'
+                    : 'Merchant or description'
+              }}
+              · {{ ruleCategoryName(rule.categoryId) }}</small
+            >
+          </div>
+          <div class="actions">
+            <button
+              class="icon-action"
+              type="button"
+              (click)="openRule(rule)"
+              [attr.aria-label]="'Edit ' + rule.text"
+            >
+              <app-icon name="edit" />
+            </button>
+            <button
+              class="icon-action danger-text"
+              type="button"
+              (click)="deleteRuleCandidate.set(rule)"
+              [attr.aria-label]="'Delete ' + rule.text"
+            >
+              <app-icon name="delete" />
+            </button>
+          </div>
+        </article>
+      } @empty {
+        <p>No category rules.</p>
+      }
+    </div>
+  </section>
 </div>
+
+@if (ruleFormOpen()) {
+  <app-profile-modal
+    [title]="editingRuleId() ? 'Edit category rule' : 'Add category rule'"
+    [busy]="saving()"
+    (closed)="ruleFormOpen.set(false)"
+  >
+    <form [formGroup]="ruleForm" (ngSubmit)="saveRule()">
+      <label
+        >Match text<input
+          formControlName="text"
+          placeholder="e.g., Milkbasket, Amazon Fresh, Office Canteen"
+          maxlength="100"
+      /></label>
+      <app-select-picker label="Match field" formControlName="field" [options]="ruleFields" />
+      <app-select-picker
+        label="Category"
+        formControlName="categoryId"
+        [options]="ruleCategories()"
+      />
+      @if (ruleError()) {
+        <p role="alert">{{ ruleError() }}</p>
+      }
+      <div class="form-actions">
+        <button class="btn" type="button" [disabled]="saving()" (click)="ruleFormOpen.set(false)">
+          Cancel
+        </button>
+        <button class="btn btn-primary" type="submit" [disabled]="saving()">Save rule</button>
+      </div>
+    </form>
+  </app-profile-modal>
+}
+@if (deleteRuleCandidate()) {
+  <app-confirmation-dialog
+    title="Delete matching rule?"
+    message="This rule will no longer be used to automatically categorize new transactions. Existing transactions will not be affected."
+    confirmLabel="Delete"
+    [busy]="saving()"
+    (confirmed)="deleteRule()"
+    (cancelled)="deleteRuleCandidate.set(null)"
+  />
+}
 
 @if (showForm()) {
   <div class="modal-backdrop">

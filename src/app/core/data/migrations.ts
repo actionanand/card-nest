@@ -219,4 +219,11 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       `CREATE INDEX idx_tv_recharges_profile_dates ON tv_recharges(profile_id,start_date,end_date)`,
     ],
   },
+  {
+    version: 20,
+    statements: [
+      `ALTER TABLE consumer_wallet_events ADD COLUMN funding_source_kind_v2 TEXT CHECK(funding_source_kind_v2 IS NULL OR funding_source_kind_v2 IN ('CARD','BANK','MEAL'))`,
+      `UPDATE consumer_wallet_events SET funding_source_kind_v2=funding_source_kind WHERE funding_source_kind IS NOT NULL`,
+    ],
+  },
 ];

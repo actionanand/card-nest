@@ -151,9 +151,27 @@ export class WalletsPage {
           left.nickname.localeCompare(right.nickname),
       ),
   );
-  readonly providerOptions: readonly AppSelectOption[] = CONSUMER_WALLET_PROVIDERS.map(
-    ({ id, label }) => ({ value: id, label }),
-  );
+  readonly providerOptions = computed<readonly AppSelectOption[]>(() => {
+    const editingId = this.editingConsumerWalletId();
+    const editingProvider = this.wallets
+      .wallets()
+      .find((wallet) => wallet.id === editingId)?.providerId;
+    const used = new Set(
+      this.wallets
+        .wallets()
+        .filter((wallet) => !wallet.fastagSourceId && wallet.id !== editingId)
+        .map((wallet) => wallet.providerId),
+    );
+    const options = CONSUMER_WALLET_PROVIDERS.map(({ id, label }) => ({
+      value: id,
+      label,
+      disabled: id !== editingProvider && used.has(id),
+    }));
+    return [
+      ...options.filter((option) => !option.disabled),
+      ...options.filter((option) => option.disabled),
+    ];
+  });
   readonly selectedHistoryWallet = computed(() =>
     this.wallets.wallets().find((wallet) => wallet.id === this.historyWalletId()),
   );
@@ -263,6 +281,7 @@ export class WalletsPage {
     providerId: new FormControl<ConsumerWalletProviderId>('amazon-pay', { nonNullable: true }),
     customName: new FormControl('', { nonNullable: true, validators: Validators.maxLength(80) }),
     nickname: new FormControl('', { nonNullable: true, validators: Validators.maxLength(80) }),
+    allowMealCouponFunding: new FormControl(false, { nonNullable: true }),
     openingBalance: new FormControl('0', {
       nonNullable: true,
       validators: [Validators.pattern(/^\d+(?:\.\d{1,2})?$/)],
@@ -846,9 +865,12 @@ export class WalletsPage {
     this.editingConsumerWalletId.set(null);
     this.error.set(null);
     this.consumerForm.reset({
-      providerId: 'amazon-pay',
+      providerId:
+        (this.providerOptions().find((option) => !option.disabled)
+          ?.value as ConsumerWalletProviderId) ?? 'amazon-pay',
       customName: '',
       nickname: '',
+      allowMealCouponFunding: false,
       openingBalance: '0',
     });
     this.consumerOpen.set(true);
@@ -863,6 +885,7 @@ export class WalletsPage {
       providerId: wallet.providerId as ConsumerWalletProviderId,
       customName: wallet.customName ?? '',
       nickname: wallet.nickname ?? '',
+      allowMealCouponFunding: wallet.allowMealCouponFunding === true,
       openingBalance: '0',
     });
     this.consumerOpen.set(true);
@@ -877,6 +900,7 @@ export class WalletsPage {
       providerId: 'amazon-pay',
       customName: '',
       nickname: '',
+      allowMealCouponFunding: false,
       openingBalance: '0',
     });
     await this.cancelMatchingSetup('CONSUMER');
@@ -906,8 +930,10 @@ export class WalletsPage {
       const editingId = this.editingConsumerWalletId();
       if (editingId) {
         await this.wallets.updateWalletNames(editingId, {
+          providerId: value.providerId,
           customName: value.customName,
           nickname: value.nickname,
+          allowMealCouponFunding: value.allowMealCouponFunding,
         });
         this.consumerOpen.set(false);
         this.editingConsumerWalletId.set(null);
@@ -916,8 +942,9 @@ export class WalletsPage {
       }
       await this.wallets.registerWallet({
         providerId: value.providerId,
-        customName: value.customName,
+        customName: value.providerId === 'other' ? value.customName : '',
         nickname: value.nickname,
+        allowMealCouponFunding: value.allowMealCouponFunding,
         openingBalanceMinor,
         setupIntentId: this.setupIntentId('CONSUMER'),
       });
@@ -926,12 +953,15 @@ export class WalletsPage {
         providerId: 'amazon-pay',
         customName: '',
         nickname: '',
+        allowMealCouponFunding: false,
         openingBalance: '0',
       });
       this.clearSetupQuery();
       this.snackbar.show('Wallet registered.');
     } catch (error: unknown) {
       this.error.set(error instanceof Error ? error.message : 'Wallet could not be registered.');
+      if (error instanceof Error && error.message.includes('provider already exists'))
+        this.snackbar.show(error.message, 'WARNING');
     } finally {
       this.saving.set(false);
     }

@@ -5460,6 +5460,72 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     });
     expect(calculateNetSpending(store.transactions())).toBe(22000);
   });
+  it('approves a meal-funded wallet load once through SMS review', async () => {
+    const { store, review, balance } = await boot();
+    await store.addWallet({
+      id: 'sms-meal-load',
+      kind: 'MEAL',
+      institution: 'Pluxee',
+      nickname: 'Meal',
+      lastDigits: '8472',
+      balanceMinor: 200000,
+      noLimit: false,
+      archived: false,
+      autoLoad: false,
+    });
+    const wallets = TestBed.inject(ConsumerWalletService);
+    await wallets.initialise();
+    const destination = await wallets.registerWallet({
+      providerId: 'milk-basket',
+      allowMealCouponFunding: true,
+    });
+    const candidate = await stage(
+      evidence({
+        kind: 'PLUXEE_PURCHASE',
+        issuer: 'Pluxee',
+        cardDigits: '8472',
+        accountDigits: undefined,
+        direction: undefined,
+        purposeHint: undefined,
+        amountMinor: 125000,
+        merchant: 'MILKBASKET',
+      }),
+    );
+    const edits = {
+      walletLoading: { walletId: destination.id, loadedAmountMinor: 125000 },
+      walletLoadingApproved: true,
+    };
+    await review.approve(
+      candidate,
+      'sms-meal-load',
+      125000,
+      'MILKBASKET',
+      '',
+      'PENDING',
+      false,
+      '',
+      0,
+      edits,
+    );
+    await review.approve(
+      candidate,
+      'sms-meal-load',
+      125000,
+      'MILKBASKET',
+      '',
+      'PENDING',
+      false,
+      '',
+      0,
+      edits,
+    );
+    expect(count('card_transactions')).toBe(1);
+    expect(count('consumer_wallet_events')).toBe(1);
+    expect(balance('sms-meal-load')).toBe(75000);
+    expect(
+      rows('SELECT funding_source_kind_v2,balance_delta_minor FROM consumer_wallet_events'),
+    ).toEqual([{ funding_source_kind_v2: 'MEAL', balance_delta_minor: 125000 }]);
+  });
   it('groups only continuous SMS payments after final approval, joins the third payment, and rejects a stale interrupted sequence atomically', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-28T06:30:00Z'));

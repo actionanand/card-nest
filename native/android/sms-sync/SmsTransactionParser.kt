@@ -36,7 +36,7 @@ object SmsTransactionParser {
     val amountDueMinor: Long? = null,
     val accountMask: String? = null,
     val counterpartyAccountMask: String? = null,
-    val fastagId: String? = null
+    val fastagId: String? = null, val paymentChannel: String? = null
   )
   private data class AccountIdentifier(val suffix: String, val mask: String)
 
@@ -98,7 +98,7 @@ object SmsTransactionParser {
     val tag = has("fastag|toll paid|toll plaza")
     val bank = has("\\b(acct|acc|account|a/c)\\b")
     val card = !meal && !tag && has("card") && !has("debit card")
-    val hdfcUpiCard = has("\\btxn\\s+$MONEY$NUMBER\\s+on\\s+hdfc\\s+bank\\s+card\\s+[0-9]{4}\\s+at\\s+\\S+\\s+by\\s+upi\\s+[0-9]{9,30}\\s+on\\s+[0-9]{1,2}-[0-9]{1,2}\\b(?![-/])")
+    val hdfcUpiCard = has("\\btxn\\s+$MONEY$NUMBER\\s+on\\s+hdfc\\s+bank\\s+card\\s+[0-9]{4}\\s+at\\s+\\S+\\s+by\\s+upi\\s+[0-9]{9,30}\\s+on\\s+[0-9]{1,2}-[0-9]{1,2}(?:-[0-9]{2,4})?\\b")
     val debit = has("\\b(spent|debited|charged|sent|toll paid)\\b|\\bpaid:") || has("transaction of.+was made using|thank you for using.+card")
     val credit = has("\\b(credited|received)\\b")
     // The primary account is the one addressed as "your" (else the first mention). Its movement is
@@ -249,12 +249,12 @@ object SmsTransactionParser {
     val statementText = rx("statement\\s+(?:dated|date)\\s*:?\\s*($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
       ?: rx("statement\\s+(?:(?:was|is|has been)\\s+)?(?:issued|available)\\s+on\\s+($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
     val event = if (hdfcUpiCard) {
-      val date = rx("\\bby\\s+upi\\s+[0-9]{9,30}\\s+on\\s+([0-9]{1,2})-([0-9]{1,2})\\b").find(flat) ?: return null
-      val receiptDate = Instant.ofEpochMilli(receivedAtMillis).atZone(zone).toLocalDate()
-      try {
-        var inferred = LocalDate.of(receiptDate.year, date.groupValues[2].toInt(), date.groupValues[1].toInt())
-        if (inferred.isAfter(receiptDate)) inferred = inferred.minusYears(1)
-        Triple(inferred.atStartOfDay(zone), true, false)
+      val date = rx("\\bby\\s+upi\\s+[0-9]{9,30}\\s+on\\s+([0-9]{1,2})-([0-9]{1,2})(?:-([0-9]{2,4}))?\\b").find(flat) ?: return null
+      val receipt = Instant.ofEpochMilli(receivedAtMillis).atZone(zone)
+      if (date.groupValues[3].isNotEmpty()) event(flat.substring(date.groups[1]!!.range.first), receivedAtMillis, zone) ?: return null
+      else try {
+        val inferred = LocalDate.of(receipt.year, date.groupValues[2].toInt(), date.groupValues[1].toInt())
+        Triple(ZonedDateTime.of(inferred, receipt.toLocalTime(), zone), false, false)
       } catch (_: DateTimeException) { return null }
     } else event(if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) statementText ?: "" else eventTextDates, receivedAtMillis, zone) ?: return null
     val dueText = rx(if (due || kind == Kind.STATEMENT) "(?:due on|due by|payable by|\\bby)[: ]+(.+)" else "(?:due on|due by|payable by)[: ]+(.+)").find(safe)?.groupValues?.get(1)
@@ -298,6 +298,7 @@ object SmsTransactionParser {
       accountMask = primaryIdentifier?.mask,
       counterpartyAccountMask = counterpartyIdentifier?.mask,
       fastagId = fastagId,
+      paymentChannel = if (hdfcUpiCard) "UPI" else null,
       legacyId = if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) fingerprint(text) else null)
   }
 

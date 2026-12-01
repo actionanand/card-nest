@@ -258,7 +258,7 @@ describe('SMS upgrade of an existing version-6 database', () => {
         provider: 'OTHER',
       });
       expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-      expect(DATABASE_MIGRATIONS.at(-1)?.version).toBe(19);
+      expect(DATABASE_MIGRATIONS.at(-1)?.version).toBe(20);
     } finally {
       sql.close();
     }

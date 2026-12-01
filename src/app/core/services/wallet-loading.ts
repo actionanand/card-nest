@@ -1,7 +1,7 @@
 import { ConsumerWallet } from '../models/domain';
 import { parseMoneyToMinor } from './money';
 
-export type WalletLoadingFundingKind = 'CARD' | 'BANK_UPI' | 'UNSUPPORTED';
+export type WalletLoadingFundingKind = 'CARD' | 'BANK_UPI' | 'MEAL' | 'UNSUPPORTED';
 
 export interface WalletLoadAmounts {
   readonly debitAmountMinor: number;
@@ -37,7 +37,13 @@ export function eligibleWalletLoadingDestinations(
 ): readonly ConsumerWallet[] {
   if (fundingKind === 'UNSUPPORTED') return [];
   return wallets.filter(
-    (wallet) => !wallet.archived && (fundingKind === 'BANK_UPI' || wallet.kind === 'STANDARD'),
+    (wallet) =>
+      !wallet.archived &&
+      (fundingKind === 'MEAL'
+        ? !wallet.fastagSourceId &&
+          wallet.kind === 'STANDARD' &&
+          wallet.allowMealCouponFunding === true
+        : fundingKind === 'BANK_UPI' || wallet.kind === 'STANDARD'),
   );
 }
 

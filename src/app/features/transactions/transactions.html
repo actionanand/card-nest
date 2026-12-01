@@ -451,13 +451,15 @@
                 } @else if (walletLoadingUnavailableMessage(); as message) {
                   <p class="full form-note" role="status">{{ message }}</p>
                 }
-                <label
-                  >Amount credited<input
-                    formControlName="walletLoadedAmount"
-                    inputmode="decimal"
-                    autocomplete="off"
-                    placeholder="Same as debit"
-                /></label>
+                @if (walletLoadingFundingKind() !== 'MEAL') {
+                  <label
+                    >Amount credited<input
+                      formControlName="walletLoadedAmount"
+                      inputmode="decimal"
+                      autocomplete="off"
+                      placeholder="Same as debit"
+                  /></label>
+                }
                 @if (walletLoadSummary(); as summary) {
                   <fieldset class="full wallet-load-summary">
                     <legend>Review wallet load</legend>

@@ -32,6 +32,7 @@ import { SnackbarService } from '../../core/services/snackbar.service';
 import { lockDocumentScroll } from '../../shared/document-scroll-lock';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { ConsumerWalletService } from '../../core/services/consumer-wallet.service';
+import { eligibleWalletLoadingDestinations } from '../../core/services/wallet-loading';
 import { indiaTodayIso } from '../../core/services/india-date';
 import { parseMoneyToMinor, matchesTransactionType } from '../../core/services/money';
 import { SmsReviewFilterRefreshError, SmsReviewService } from './sms-review.service';
@@ -388,13 +389,16 @@ export class SmsSyncPage {
       const category = suggestCategory(
         {
           purpose,
-          merchant: bank
+          merchant: bank ? candidate.item.merchant : this.editor.controls.merchant.value,
+          description: bank
             ? this.bankEditor.controls.description.value
-            : this.editor.controls.merchant.value,
+            : this.editor.controls.smsAdditionalComment.value,
           ...(target ? { inheritedId: related?.categoryId ?? '' } : {}),
         },
         this.store.categories(),
         this.store.categoryCatalog?.() ?? [],
+        undefined,
+        this.store.customCategoryRules?.() ?? [],
       );
       (bank ? this.bankEditor : this.editor).controls.category.setValue(category, {
         emitEvent: false,
@@ -1066,16 +1070,17 @@ export class SmsSyncPage {
     const sourceId = form.controls.source.value;
     const card = this.store.cards().find((item) => item.id === sourceId && !item.deletedAt);
     const isCardFunding = !!card && !card.archived && card.currencyCode === 'INR';
+    const mealFunding = mode === 'CARD' && this.selected()?.item?.kind === 'PLUXEE_PURCHASE';
     return [
       { value: '', label: 'Choose destination wallet' },
-      ...this.consumerWallets
-        .activeLoadDestinations()
-        .filter((wallet) => !isCardFunding || wallet.kind !== 'UPI_LITE')
-        .map((wallet) => ({
-          value: wallet.id,
-          label: wallet.nickname || wallet.customName || wallet.providerId,
-          detail: `${wallet.fastagSourceId ? 'FASTag wallet' : wallet.kind === 'UPI_LITE' ? 'UPI Lite' : 'Consumer wallet'} · ${this.money(this.consumerWallets.balances().get(wallet.id) ?? 0)}`,
-        })),
+      ...eligibleWalletLoadingDestinations(
+        this.consumerWallets.activeLoadDestinations(),
+        mealFunding ? 'MEAL' : isCardFunding ? 'CARD' : 'BANK_UPI',
+      ).map((wallet) => ({
+        value: wallet.id,
+        label: wallet.nickname || wallet.customName || wallet.providerId,
+        detail: `${wallet.fastagSourceId ? 'FASTag wallet' : wallet.kind === 'UPI_LITE' ? 'UPI Lite' : 'Consumer wallet'} · ${this.money(this.consumerWallets.balances().get(wallet.id) ?? 0)}`,
+      })),
     ];
   }
   fastagFundingOptions(): readonly AppSelectOption[] {
@@ -1238,16 +1243,13 @@ export class SmsSyncPage {
     const loaded = parseMoneyToMinor(value.walletLoadedAmount);
     return (
       this.consumerWallets.enabled() &&
-      this.consumerWallets
-        .activeLoadDestinations()
-        .some(
-          (wallet) =>
-            wallet.id === value.walletDestination &&
-            !(mode === 'CARD' && wallet.kind === 'UPI_LITE'),
-        ) &&
+      this.walletLoadingOptions(mode).some(
+        (wallet) => wallet.value === value.walletDestination && !!wallet.value,
+      ) &&
       !!value.source &&
       !!debit &&
       !!loaded &&
+      (mode !== 'CARD' || this.selected()?.item?.kind !== 'PLUXEE_PURCHASE' || loaded === debit) &&
       !!this.walletLoadingFingerprint(mode)
     );
   }
@@ -1282,6 +1284,8 @@ export class SmsSyncPage {
   setCardWalletLoading(enabled: boolean): void {
     this.editor.controls.walletLoading.setValue(enabled);
     this.walletLoadingApprovalKey.set('');
+    if (enabled && this.selected()?.item?.kind === 'PLUXEE_PURCHASE')
+      this.editor.controls.walletLoadedAmount.setValue(this.editor.controls.amount.value);
     if (!enabled) {
       this.editor.controls.walletDestination.setValue('');
       this.editor.controls.walletLoadedAmount.setValue('');
@@ -1813,6 +1817,15 @@ export class SmsSyncPage {
       this.walletLoadingApprovalKey.set('');
       this.fastagFundingApprovalKey.set('');
     });
+    this.editor.controls.amount.valueChanges
+      .pipe(takeUntilDestroyed(destroyRef))
+      .subscribe((value) => {
+        if (
+          this.selected()?.item?.kind === 'PLUXEE_PURCHASE' &&
+          this.editor.controls.walletLoading.value
+        )
+          this.editor.controls.walletLoadedAmount.setValue(value, { emitEvent: false });
+      });
     this.bankEditor.valueChanges
       .pipe(takeUntilDestroyed(destroyRef))
       .subscribe(() => this.walletLoadingApprovalKey.set(''));
@@ -2260,7 +2273,7 @@ export class SmsSyncPage {
       relatedPurchase: '',
       funding: '',
       fundingTiming: '',
-      paymentMethod: 'NONE',
+      paymentMethod: candidate.item?.paymentChannel === 'UPI' ? 'UPI' : 'NONE',
       paymentMethodDetail: '',
       paymentMethodCustom: '',
       smsAdditionalComment: '',

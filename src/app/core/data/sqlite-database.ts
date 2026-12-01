@@ -701,7 +701,7 @@ export class SqliteDatabase {
             ? this.orderWalletEventsForRestore(tableRows)
             : tableRows;
         for (const original of orderedRows) {
-          const row =
+          let row =
             table === 'sms_candidates' && !('read_at' in original)
               ? {
                   ...original,
@@ -712,6 +712,18 @@ export class SqliteDatabase {
                     : null,
                 }
               : original;
+          if (table === 'consumer_wallets' && typeof row['payload'] === 'string') {
+            const wallet: unknown = JSON.parse(row['payload']);
+            if (
+              this.isRecord(wallet) &&
+              wallet['fastagSourceId'] &&
+              wallet['allowMealCouponFunding'] === true
+            )
+              row = {
+                ...row,
+                payload: JSON.stringify({ ...wallet, allowMealCouponFunding: false }),
+              };
+          }
           const columns = Object.keys(row);
           if (!columns.length || columns.some((column) => !/^[a-z][a-z0-9_]*$/i.test(column))) {
             throw new Error('The backup database contains invalid columns.');

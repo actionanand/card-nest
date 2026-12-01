@@ -156,6 +156,27 @@ function setup(
 }
 
 describe('Wallets page Stage A', () => {
+  it('moves used providers to the end and keeps the edited provider available', () => {
+    const { fixture, consumerWalletService } = setup();
+    const wallet: ConsumerWallet = {
+      id: 'existing',
+      providerId: 'amazon-pay',
+      kind: 'STANDARD',
+      archived: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    consumerWalletService.wallets.set([wallet]);
+    const page = fixture.componentInstance;
+    const options = page.providerOptions();
+    expect(options.at(-1)).toMatchObject({ value: 'amazon-pay', disabled: true });
+    expect(options[0].disabled).toBe(false);
+    page.editConsumerWallet({ ...wallet, archived: false });
+    expect(page.providerOptions().find((option) => option.value === 'amazon-pay')?.disabled).toBe(
+      false,
+    );
+    fixture.destroy();
+  });
   it('edits wallet names without changing the opening balance', async () => {
     const { fixture, consumerWalletService } = setup();
     const wallet: ConsumerWallet = {
@@ -177,8 +198,10 @@ describe('Wallets page Stage A', () => {
     });
     await fixture.componentInstance.saveConsumerWallet(new Event('submit'));
     expect(consumerWalletService.updateWalletNames).toHaveBeenCalledWith(wallet.id, {
+      providerId: 'other',
       customName: 'Renamed',
       nickname: 'Everyday',
+      allowMealCouponFunding: false,
     });
     expect(fixture.componentInstance.consumerOpen()).toBe(false);
     fixture.destroy();
@@ -375,6 +398,7 @@ describe('Wallets page Stage A', () => {
       customName: 'Synthetic Rewards',
       nickname: 'Rewards',
       openingBalanceMinor: 1234,
+      allowMealCouponFunding: false,
       setupIntentId: undefined,
     });
     expect(page.consumerOpen()).toBe(false);
@@ -435,6 +459,7 @@ describe('Wallets page Stage A', () => {
       customName: 'Synthetic gift wallet',
       nickname: 'Rewards',
       openingBalanceMinor: 1250,
+      allowMealCouponFunding: false,
       setupIntentId: intent.id,
     });
     expect(consumerWalletService.enabled()).toBe(true);

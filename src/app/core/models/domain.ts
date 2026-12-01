@@ -338,6 +338,7 @@ export interface ConsumerWallet {
   readonly kind: ConsumerWalletKind;
   readonly customName?: string;
   readonly nickname?: string;
+  readonly allowMealCouponFunding?: boolean;
   readonly fastagSourceId?: string;
   readonly vehicleNumber?: string;
   readonly fastagId?: string;
@@ -370,7 +371,7 @@ export interface ConsumerWalletEvent {
   readonly debitAmountMinor?: Money;
   readonly loadedAmountMinor?: Money;
   readonly feeMinor?: Money;
-  readonly fundingSourceKind?: 'CARD' | 'BANK';
+  readonly fundingSourceKind?: 'CARD' | 'BANK' | 'MEAL';
   readonly fundingSourceId?: string;
   /** Soft link: retention may remove the transaction while this audit record remains. */
   readonly sourceTransactionId?: string;

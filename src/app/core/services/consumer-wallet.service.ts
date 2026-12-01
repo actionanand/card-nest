@@ -537,6 +537,7 @@ export class ConsumerWalletService {
     providerId: ConsumerWalletProviderId;
     customName?: string;
     nickname?: string;
+    allowMealCouponFunding?: boolean;
     openingBalanceMinor?: number;
     setupIntentId?: string;
   }): Promise<ConsumerWallet> {
@@ -561,6 +562,7 @@ export class ConsumerWalletService {
       kind: input.providerId === 'upi-lite' ? 'UPI_LITE' : 'STANDARD',
       customName: input.providerId === 'other' ? customName : undefined,
       nickname: nickname || undefined,
+      allowMealCouponFunding: input.allowMealCouponFunding === true,
       archived: false,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -575,11 +577,8 @@ export class ConsumerWalletService {
         throw new Error(
           `You can register up to ${this.activeWalletLimit} active wallets. Archive or delete an eligible wallet first.`,
         );
-      const identity = this.walletIdentity(wallet);
-      if (current.some((item) => this.walletIdentity(item) === identity))
-        throw new Error(
-          'This wallet identity already exists. Restore its archived record instead.',
-        );
+      if (current.some((item) => !item.fastagSourceId && item.providerId === wallet.providerId))
+        throw new Error('A wallet for this provider already exists.');
       await this.insertWallet(tx, wallet);
       const openingEvent: ConsumerWalletEvent | null = openingBalanceMinor
         ? {
@@ -610,7 +609,12 @@ export class ConsumerWalletService {
 
   async updateWalletNames(
     id: string,
-    input: { customName: string; nickname: string },
+    input: {
+      customName: string;
+      nickname: string;
+      providerId?: ConsumerWalletProviderId;
+      allowMealCouponFunding?: boolean;
+    },
   ): Promise<void> {
     const customName = input.customName.trim();
     const nickname = input.nickname.trim();
@@ -622,12 +626,36 @@ export class ConsumerWalletService {
         (item) => item.id === id && !item.fastagSourceId && !item.archived,
       );
       if (!wallet) throw new Error('Active wallet not found.');
-      if (wallet.providerId === 'other' && !customName)
-        throw new Error('Enter a custom wallet name.');
+      const providerId = input.providerId ?? wallet.providerId;
+      if (!CONSUMER_WALLET_PROVIDERS.some((provider) => provider.id === providerId))
+        throw new Error('Choose a supported wallet provider.');
+      if (
+        providerId !== wallet.providerId &&
+        current.some(
+          (item) => item.id !== id && !item.fastagSourceId && item.providerId === providerId,
+        )
+      )
+        throw new Error('A wallet for this provider already exists.');
+      const kind = providerId === 'upi-lite' ? 'UPI_LITE' : 'STANDARD';
+      if (kind !== wallet.kind) {
+        const [history] = await tx.query<{ count: number }>(
+          'SELECT COUNT(*) AS count FROM consumer_wallet_events WHERE wallet_id=?',
+          [id],
+        );
+        if (Number(history?.count) > 0)
+          throw new Error(
+            'A wallet with history cannot change between UPI Lite and a regular wallet.',
+          );
+      }
+      if (providerId === 'other' && !customName) throw new Error('Enter a custom wallet name.');
       const updated: ConsumerWallet = {
         ...wallet,
-        customName: wallet.providerId === 'other' ? customName : undefined,
+        providerId,
+        kind,
+        customName: providerId === 'other' ? customName : undefined,
         nickname: nickname || undefined,
+        allowMealCouponFunding:
+          input.allowMealCouponFunding ?? wallet.allowMealCouponFunding ?? false,
         updatedAt: new Date().toISOString(),
       };
       if (
@@ -637,8 +665,10 @@ export class ConsumerWalletService {
       )
         throw new Error('This wallet identity already exists.');
       await tx.run(
-        'UPDATE consumer_wallets SET custom_name=?,nickname=?,payload=?,updated_at=? WHERE id=?',
+        'UPDATE consumer_wallets SET provider_id=?,wallet_kind=?,custom_name=?,nickname=?,payload=?,updated_at=? WHERE id=?',
         [
+          updated.providerId,
+          updated.kind,
           updated.customName ?? null,
           updated.nickname ?? null,
           JSON.stringify(updated),

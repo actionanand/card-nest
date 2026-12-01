@@ -883,10 +883,13 @@ export class TransactionsPage {
         {
           purpose: value.type,
           merchant: value.merchant,
+          description: value.notes,
           ...(value.type === 'ADJUSTMENT' ? { inheritedId: related?.categoryId ?? '' } : {}),
         },
         this.store.categories(),
         this.store.categoryCatalog?.() ?? [],
+        undefined,
+        this.store.customCategoryRules?.() ?? [],
       );
       this.form.controls.categoryId.setValue(category, { emitEvent: false });
     } catch {
@@ -915,7 +918,15 @@ export class TransactionsPage {
     const options = paymentMethodsFor(this.manualPaymentContext());
     return this.walletLoadingFundingKind() !== 'UNSUPPORTED' &&
       this.form.controls.type.value === 'PURCHASE'
-      ? [...options, { value: 'WALLET_LOADING', label: 'Wallet loading' }]
+      ? [
+          ...options,
+          {
+            value: 'WALLET_LOADING',
+            label: 'Wallet loading',
+            disabled:
+              this.walletLoadingFundingKind() === 'MEAL' && !this.walletLoadWalletOptions().length,
+          },
+        ]
       : options;
   }
   walletLoadingUnavailableMessage(): string | null {
@@ -927,7 +938,9 @@ export class TransactionsPage {
     if (!this.consumerWallets.activeLoadDestinations().length)
       return 'Register an active consumer or FASTag wallet to receive this load.';
     if (!this.walletLoadWalletOptions().length)
-      return 'No active destination is eligible for this funding source.';
+      return this.walletLoadingFundingKind() === 'MEAL'
+        ? 'Enable meal coupon funding on an active consumer wallet in Wallets.'
+        : 'No active destination is eligible for this funding source.';
     return null;
   }
   readonly walletLoadWalletOptions = computed(() => {
@@ -981,12 +994,13 @@ export class TransactionsPage {
     const suffix = source.lastDigits ? ` · ${displayBankAccountSuffix(source.lastDigits)}` : '';
     return `${source.institution || 'Bank/UPI'} · ${source.nickname}${suffix}`;
   }
-  private walletLoadingFundingKind(): WalletLoadingFundingKind {
+  walletLoadingFundingKind(): WalletLoadingFundingKind {
     const sourceId = this.form.controls.cardId.value;
     const card = this.store.cards().find((item) => item.id === sourceId && !item.deletedAt);
     if (card && !card.archived && card.currencyCode === 'INR') return 'CARD';
     const source = this.store.paymentSources().find((item) => item.id === sourceId);
     if (source && !source.archived && source.kind === 'DEBIT') return 'BANK_UPI';
+    if (source && !source.archived && source.kind === 'MEAL') return 'MEAL';
     return 'UNSUPPORTED';
   }
   private canLoadConsumerWallet(): boolean {
@@ -1006,7 +1020,12 @@ export class TransactionsPage {
   }
   readonly manualPaymentDetail = paymentMethodDetailConfig;
   setManualPaymentMethod(value: string): void {
-    if (!this.manualPaymentMethods().some((item) => item.value === value)) return;
+    if (
+      !this.manualPaymentMethods().some(
+        (item) => item.value === value && !('disabled' in item && item.disabled),
+      )
+    )
+      return;
     this.form.patchValue({
       paymentMethod: value,
       paymentMethodDetail: '',
@@ -1029,6 +1048,8 @@ export class TransactionsPage {
   }
   private revalidateWalletLoadSelection(): void {
     if (this.form.controls.paymentMethod.value !== 'WALLET_LOADING') return;
+    if (this.walletLoadingFundingKind() === 'MEAL' && this.form.controls.walletLoadedAmount.value)
+      this.form.controls.walletLoadedAmount.setValue('', { emitEvent: false });
     if (!this.walletLoadingFundingSupported()) {
       this.form.patchValue({
         paymentMethod: 'NONE',
@@ -1645,6 +1666,7 @@ export class TransactionsPage {
       this.editingId();
       this.store.categories();
       this.store.categoryCatalog?.();
+      this.store.customCategoryRules?.();
       this.store.transactions();
       this.store.paymentGroups();
       this.consumerWallets.enabled();

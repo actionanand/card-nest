@@ -38,6 +38,7 @@ import {
 import { BankActivityService } from '../../features/bank-activity/bank-activity.service';
 import { addCalendarDays } from '../../features/utilities/utilities-calculations';
 import { CATEGORY_REGISTRY } from './category-definitions';
+import { CONSUMER_WALLET_PROVIDERS } from '../../features/wallets/consumer-wallet-providers';
 
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
@@ -64,6 +65,207 @@ vi.mock('@capacitor-community/sqlite', () => ({
 describe('Durable first-run data, additive read migration and private portable backups', () => {
   let sql: DatabaseSyncType;
   let database: SqliteDatabase;
+  it('records and reverses opted-in meal wallet funding atomically', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    const wallets = TestBed.inject(ConsumerWalletService);
+    await wallets.initialise();
+    const meal: PaymentSource = {
+      id: 'synthetic-meal',
+      kind: 'MEAL',
+      nickname: 'Synthetic meal',
+      institution: 'Pluxee',
+      lastDigits: '8472',
+      noLimit: false,
+      balanceMinor: 200000,
+      autoLoad: false,
+      archived: false,
+    };
+    await store.addWallet(meal);
+    const wallet = await wallets.registerWallet({ providerId: 'milk-basket' });
+    const transaction: CardTransaction = {
+      id: 'synthetic-meal-load',
+      cardId: meal.id,
+      type: 'PURCHASE',
+      amountMinor: 125000,
+      currencyCode: 'INR',
+      transactionDate: indiaTodayIso(),
+      categoryId: 'other',
+      paymentMethod: 'WALLET_LOADING',
+      attachmentIds: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await expect(
+      store.saveManualTransaction(transaction, '', false, undefined, '', {
+        walletId: wallet.id,
+        loadedAmountMinor: 125000,
+      }),
+    ).rejects.toThrow('allows meal coupon funding');
+    expect(store.paymentSources().find((item) => item.id === meal.id)?.balanceMinor).toBe(200000);
+    await wallets.updateWalletNames(wallet.id, {
+      customName: '',
+      nickname: '',
+      allowMealCouponFunding: true,
+    });
+    await store.saveManualTransaction(transaction, '', false, undefined, '', {
+      walletId: wallet.id,
+      loadedAmountMinor: 125000,
+    });
+    expect(store.paymentSources().find((item) => item.id === meal.id)?.balanceMinor).toBe(75000);
+    expect(
+      rows(
+        'SELECT funding_source_kind_v2,balance_delta_minor FROM consumer_wallet_events WHERE wallet_id=?',
+        [wallet.id],
+      ),
+    ).toEqual([{ funding_source_kind_v2: 'MEAL', balance_delta_minor: 125000 }]);
+    await store.saveManualTransaction(
+      { ...transaction, amountMinor: 100000 },
+      '',
+      false,
+      undefined,
+      '',
+      { walletId: wallet.id, loadedAmountMinor: 100000 },
+    );
+    expect(store.paymentSources().find((item) => item.id === meal.id)?.balanceMinor).toBe(100000);
+    await store.deleteRecordedTransaction(transaction.id);
+    expect(store.paymentSources().find((item) => item.id === meal.id)?.balanceMinor).toBe(200000);
+    expect(rows('SELECT id FROM consumer_wallet_events WHERE wallet_id=?', [wallet.id])).toEqual(
+      [],
+    );
+  });
+  it('round-trips meal funding, Category Rules and normalizes invalid restored references', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    const wallets = TestBed.inject(ConsumerWalletService);
+    await wallets.initialise();
+    const meal: PaymentSource = {
+      id: 'backup-meal',
+      kind: 'MEAL',
+      nickname: 'Synthetic meal',
+      institution: 'Pluxee',
+      lastDigits: '8472',
+      noLimit: false,
+      balanceMinor: 200000,
+      autoLoad: false,
+      archived: false,
+    };
+    await store.addWallet(meal);
+    const wallet = await wallets.registerWallet({
+      providerId: 'milk-basket',
+      allowMealCouponFunding: true,
+    });
+    const transaction: CardTransaction = {
+      id: 'backup-meal-load',
+      cardId: meal.id,
+      type: 'PURCHASE',
+      amountMinor: 125000,
+      currencyCode: 'INR',
+      transactionDate: indiaTodayIso(),
+      categoryId: 'other',
+      paymentMethod: 'WALLET_LOADING',
+      attachmentIds: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await store.saveManualTransaction(transaction, '', false, undefined, '', {
+      walletId: wallet.id,
+      loadedAmountMinor: 125000,
+    });
+    await store.saveCustomCategoryRule({
+      id: 'backup-rule',
+      text: 'MILKBASKET',
+      field: 'MERCHANT',
+      categoryId: 'groceries',
+    });
+    const before = JSON.parse(await database.exportBackupJson()) as {
+      version: number;
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    const preferences = before.tables.find((table) => table.name === 'app_preferences')!;
+    const ruleRow = preferences.rows.find((row) => row['key'] === 'custom_category_rules')!;
+    ruleRow['encrypted_value'] = JSON.stringify([
+      ...JSON.parse(String(ruleRow['encrypted_value'])),
+      {
+        id: 'missing-rule',
+        text: 'Office canteen',
+        field: 'EITHER',
+        categoryId: 'deleted-category',
+      },
+    ]);
+    const walletRows = before.tables.find((table) => table.name === 'consumer_wallets')!.rows;
+    walletRows.push({
+      ...walletRows[0],
+      id: 'restored-fastag',
+      provider_id: 'fastag',
+      payload: JSON.stringify({
+        ...JSON.parse(String(walletRows[0]['payload'])),
+        id: 'restored-fastag',
+        providerId: 'fastag',
+        fastagSourceId: 'restored-tag',
+        allowMealCouponFunding: true,
+      }),
+    });
+    await database.deleteAllData();
+    await database.restoreBackupJson(JSON.stringify(before));
+    await store.initialisePreferences();
+    await wallets.initialise();
+    expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
+      true,
+    );
+    expect(
+      wallets.wallets().find((item) => item.id === 'restored-fastag')?.allowMealCouponFunding,
+    ).toBe(false);
+    expect(wallets.balances().get(wallet.id)).toBe(125000);
+    expect(store.paymentSources().find((item) => item.id === meal.id)?.balanceMinor).toBe(75000);
+    expect(
+      rows('SELECT funding_source_kind_v2 FROM consumer_wallet_events WHERE wallet_id=?', [
+        wallet.id,
+      ]),
+    ).toEqual([{ funding_source_kind_v2: 'MEAL' }]);
+    expect(store.customCategoryRules().map((rule) => [rule.id, rule.categoryId])).toEqual([
+      ['backup-rule', 'groceries'],
+      ['missing-rule', 'other'],
+    ]);
+    const legacy = JSON.parse(await database.exportBackupJson()) as typeof before;
+    legacy.tables.find((table) => table.name === 'app_preferences')!.rows = legacy.tables
+      .find((table) => table.name === 'app_preferences')!
+      .rows.filter((row) => row['key'] !== 'custom_category_rules');
+    await database.restoreBackupJson(JSON.stringify(legacy));
+    await store.initialisePreferences();
+    expect(store.customCategoryRules()).toEqual([]);
+  });
+  it('persists Category Rules, rejects duplicates, and remaps deleted categories', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    await store.addCategory({
+      id: 'synthetic-rule-category',
+      name: 'Synthetic rule category',
+      icon: 'category',
+      appliesTo: 'BOTH',
+      archived: false,
+    });
+    const rule = {
+      id: 'synthetic-rule',
+      text: '  MILK  BASKET ',
+      field: 'MERCHANT' as const,
+      categoryId: 'synthetic-rule-category',
+    };
+    await store.saveCustomCategoryRule(rule);
+    expect(store.customCategoryRules()[0].text).toBe('MILK BASKET');
+    await expect(
+      store.saveCustomCategoryRule({ ...rule, id: 'duplicate', text: 'milk basket' }),
+    ).rejects.toThrow('already exists');
+    await store.initialisePreferences();
+    expect(store.customCategoryRules()).toHaveLength(1);
+    await store.deleteCategory('synthetic-rule-category');
+    expect(store.customCategoryRules()[0].categoryId).toBe('other');
+    await store.deleteCustomCategoryRule(rule.id);
+    expect(store.customCategoryRules()).toEqual([]);
+  });
   it('records a consumer-wallet opening balance as ledger credit without a load or expense', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);
@@ -1625,17 +1827,23 @@ describe('Durable first-run data, additive read migration and private portable b
       archived: false,
     });
     const created: Awaited<ReturnType<typeof wallets.registerWallet>>[] = [];
+    const providers = CONSUMER_WALLET_PROVIDERS.filter(
+      (provider) => provider.id !== 'paytm-wallet' && provider.id !== 'other',
+    );
     for (let index = 0; index < 15; index += 1)
       created.push(
-        await wallets.registerWallet({ providerId: 'amazon-pay', nickname: `Synthetic ${index}` }),
+        await wallets.registerWallet({
+          providerId: providers[index].id,
+          nickname: `Synthetic ${index}`,
+        }),
       );
     await expect(
-      wallets.registerWallet({ providerId: 'amazon-pay', nickname: 'Sixteenth' }),
+      wallets.registerWallet({ providerId: 'paytm-wallet', nickname: 'Sixteenth' }),
     ).rejects.toThrow('up to 15 active wallets');
     await wallets.archiveWallet(created[14].id);
     await expect(
-      wallets.registerWallet({ providerId: 'amazon-pay', nickname: 'Synthetic 0' }),
-    ).rejects.toThrow('identity already exists');
+      wallets.registerWallet({ providerId: 'amazon-pay', nickname: 'Different name' }),
+    ).rejects.toThrow('wallet for this provider already exists');
 
     await wallets.registerWallet({
       providerId: 'paytm-wallet',

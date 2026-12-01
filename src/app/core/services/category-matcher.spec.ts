@@ -9,6 +9,72 @@ import type { Category } from '../models/domain';
 describe('Offline category matching with strict winner fallback', () => {
   const suggest = (merchant: string, categories: readonly Category[] = DEFAULT_CATEGORIES) =>
     suggestCategory({ purpose: 'PURCHASE', merchant }, categories);
+  it('prefers specific literal custom matches and retains explicit category choices', () => {
+    const custom = [
+      { id: 'a', text: 'SWIGGY', field: 'MERCHANT' as const, categoryId: 'other' },
+      { id: 'b', text: 'swiggy  instamart', field: 'MERCHANT' as const, categoryId: 'dining' },
+    ];
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Swiggy Instamart' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        custom,
+      ),
+    ).toBe('dining');
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Swiggy Instamart', explicitId: 'groceries' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        custom,
+      ),
+    ).toBe('groceries');
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Swiggysomething' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        custom,
+      ),
+    ).toBe('other');
+    const description = [
+      { id: 'c', text: 'office canteen', field: 'DESCRIPTION' as const, categoryId: 'groceries' },
+    ];
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Swiggy', description: 'Office  CANTEEN lunch' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        description,
+      ),
+    ).toBe('groceries');
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Office canteen' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        description,
+      ),
+    ).toBe('other');
+    const missing = [
+      { id: 'd', text: 'swiggy', field: 'EITHER' as const, categoryId: 'deleted-category' },
+    ];
+    expect(
+      suggestCategory(
+        { purpose: 'PURCHASE', merchant: 'Swiggy' },
+        DEFAULT_CATEGORIES,
+        [],
+        CATEGORY_RULES,
+        missing,
+      ),
+    ).toBe('other');
+  });
   it.each([
     ['Swiggy', 'dining'],
     ['SWIGGY--- INSTAMART', 'groceries'],

@@ -72,6 +72,75 @@ const demoCandidate = (): SmsCandidate => ({
 });
 
 describe('SMS review privacy and explicit approval UI', () => {
+  it('limits Pluxee funding to opted-in non-FASTag wallets and requires confirmation', async () => {
+    consumerWalletEnabled.set(true);
+    consumerWalletList.set([
+      {
+        id: 'eligible',
+        providerId: 'milk-basket',
+        kind: 'STANDARD',
+        allowMealCouponFunding: true,
+        archived: false,
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 'ordinary',
+        providerId: 'amazon-pay',
+        kind: 'STANDARD',
+        archived: false,
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 'tag',
+        providerId: 'fastag',
+        kind: 'STANDARD',
+        fastagSourceId: 'tag',
+        allowMealCouponFunding: true,
+        archived: false,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]);
+    const candidate = demoCandidate();
+    candidate.kind = 'PLUXEE_PURCHASE';
+    candidate.item = {
+      ...candidate.item!,
+      kind: 'PLUXEE_PURCHASE',
+      issuer: 'Pluxee',
+      cardDigits: '8472',
+    };
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    page.open(candidate);
+    page.editor.controls.source.setValue('meal-source');
+    expect(page.walletLoadingOptions('CARD').map((option) => option.value)).toEqual([
+      '',
+      'eligible',
+    ]);
+    page.setCardWalletLoading(true);
+    page.editor.controls.walletDestination.setValue('eligible');
+    fixture.detectChanges();
+    expect(page.walletLoadingFormValid('CARD')).toBe(true);
+    expect(page.walletLoadingApproved('CARD')).toBe(false);
+    page.editor.controls.amount.setValue('125');
+    expect(page.editor.controls.walletLoadedAmount.value).toBe('125');
+    fixture.destroy();
+  });
+  it('prefills the UPI channel from card SMS evidence', async () => {
+    store.cards.set([demoCard]);
+    const candidate = demoCandidate();
+    candidate.item = { ...candidate.item!, paymentChannel: 'UPI' };
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.componentInstance.open(candidate);
+    expect(fixture.componentInstance.editor.controls.paymentMethod.value).toBe('UPI');
+    fixture.destroy();
+  });
   it('requires explicit Wallet Loading approval and resets it after a financial detail changes', async () => {
     store.cards.set([demoCard]);
     consumerWalletEnabled.set(true);

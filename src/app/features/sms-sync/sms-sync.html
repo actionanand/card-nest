@@ -985,13 +985,27 @@
                   ></textarea>
                 </label>
               }
-              @if (candidate.kind === 'PURCHASE' && canOfferWalletLoading()) {
+              @if (
+                (candidate.kind === 'PURCHASE' && canOfferWalletLoading()) ||
+                candidate.kind === 'PLUXEE_PURCHASE'
+              ) {
                 <fieldset class="wallet-loading-review">
                   <legend>Wallet Loading (optional)</legend>
+                  @if (
+                    candidate.kind === 'PLUXEE_PURCHASE' && walletLoadingOptions('CARD').length <= 1
+                  ) {
+                    <p class="muted">
+                      Enable meal coupon funding on an active consumer wallet in Wallets.
+                    </p>
+                  }
                   <label class="check">
                     <input
                       type="checkbox"
                       [checked]="editor.controls.walletLoading.value"
+                      [disabled]="
+                        candidate.kind === 'PLUXEE_PURCHASE' &&
+                        walletLoadingOptions('CARD').length <= 1
+                      "
                       (change)="setCardWalletLoadingFromEvent($event)"
                     />
                     <span>This debit explicitly funded a consumer or FASTag wallet</span>
@@ -1003,12 +1017,14 @@
                       [options]="walletLoadingOptions('CARD')"
                       [searchable]="true"
                     />
-                    <label
-                      >Amount loaded into wallet (INR)<input
-                        formControlName="walletLoadedAmount"
-                        inputmode="decimal"
-                        required
-                    /></label>
+                    @if (candidate.kind !== 'PLUXEE_PURCHASE') {
+                      <label
+                        >Amount loaded into wallet (INR)<input
+                          formControlName="walletLoadedAmount"
+                          inputmode="decimal"
+                          required
+                      /></label>
+                    }
                     <p class="muted">{{ walletLoadingSummary('CARD') }}</p>
                     <label class="check">
                       <input

@@ -1514,7 +1514,7 @@ export class SmsReviewService {
       if (
         (edits.walletLoading &&
           (type !== 'PURCHASE' ||
-            item.kind !== 'PURCHASE' ||
+            !['PURCHASE', 'PLUXEE_PURCHASE'].includes(item.kind) ||
             edits.walletLoadingApproved !== true ||
             !!edits.splitTargetId ||
             !edits.walletLoading.walletId.trim() ||

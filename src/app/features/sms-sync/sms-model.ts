@@ -53,6 +53,7 @@ export interface SmsEvidence {
   eventTime?: string;
   timeZone?: string;
   cardNetwork?: string;
+  paymentChannel?: 'UPI';
   confidence?: string;
   earnedForPeriod?: string;
   statementDate?: string;
@@ -231,6 +232,7 @@ export function validEvidence(value: unknown): value is SmsEvidence {
     (item['balancePosition'] === undefined ||
       ['AFTER', 'BEFORE', 'UNKNOWN'].includes(String(item['balancePosition']))) &&
     (item['direction'] === undefined || ['DEBIT', 'CREDIT'].includes(String(item['direction']))) &&
+    (item['paymentChannel'] === undefined || item['paymentChannel'] === 'UPI') &&
     (item['counterpartyAccountDigits'] === undefined ||
       /^\d{3,5}$/.test(String(item['counterpartyAccountDigits']))) &&
     (item['fastagId'] === undefined || /^\d{1,32}$/.test(String(item['fastagId']))) &&

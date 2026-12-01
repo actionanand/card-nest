@@ -85,6 +85,7 @@ import { indiaTimeOfDay, indiaTodayIso } from './india-date';
 import { currentLocalCalendar, DeviceCalendarClock } from './device-date';
 import { APP_ENVIRONMENT } from './app-environment';
 import { initialiseAppData } from '../data/app-initialization';
+import { CustomCategoryRule, merchantTokens } from './category-matcher';
 import {
   DEFAULT_CATEGORIES,
   CATEGORY_REGISTRY,
@@ -106,6 +107,7 @@ import {
 } from './currency-display';
 
 const FLASH_SOURCE_STORAGE_KEY = 'cardnest_flash_transaction_source_id';
+const CATEGORY_RULES_KEY = 'custom_category_rules';
 const PAYMENT_SOURCES_PREFERENCE_KEY = 'payment_sources';
 const BANK_ACCOUNT_FINGERPRINT_KEY = 'bank_account_fingerprint_key';
 const MAX_ADD_ON_PROFILES = 5;
@@ -366,6 +368,7 @@ export class CardNestStore {
   readonly initialisationWarning = signal('');
   readonly categories = signal<readonly Category[]>(CATEGORIES);
   readonly categoryCatalog = signal<readonly CategoryCatalogEntry[]>([]);
+  readonly customCategoryRules = signal<readonly CustomCategoryRule[]>([]);
   readonly categoryMigrationRecords = signal<readonly CategoryMigrationRecord[]>([]);
   readonly paymentSources = signal<readonly PaymentSource[]>(defaultPaymentSources());
   readonly recurringRules = signal<readonly RecurringRule[]>([]);
@@ -625,6 +628,7 @@ export class CardNestStore {
     await this.loadBankCashTracking(values.get(BANK_CASH_TRACKING_KEY));
     await Promise.all([this.loadCurrentIncome(), this.loadCards()]);
     await this.loadCategories();
+    await this.loadCustomCategoryRules();
     await this.loadCategoryLimits();
     await this.loadTransactions();
     await this.loadTransfers();
@@ -3121,12 +3125,102 @@ export class CardNestStore {
   async deleteCategory(categoryId: string): Promise<boolean> {
     if (this.categoryProtected(categoryId)) return false;
     if (!this.database.ready()) throw new Error('Category storage is unavailable.');
-    await this.database.atomic((tx) => deletePersistedCategory(tx, categoryId));
+    await this.database.atomic(async (tx) => {
+      await deletePersistedCategory(tx, categoryId);
+      const rules = await this.readCustomCategoryRules(tx);
+      await this.writeCustomCategoryRules(
+        tx,
+        rules.map((rule) =>
+          rule.categoryId === categoryId ? { ...rule, categoryId: 'other' } : rule,
+        ),
+      );
+    });
     await this.loadCategories();
+    await this.loadCustomCategoryRules();
     await this.loadCategoryLimits();
     await this.loadTransactions();
     await this.loadRecurringRules();
     return true;
+  }
+
+  private async readCustomCategoryRules(tx: DatabaseSession): Promise<CustomCategoryRule[]> {
+    const [row] = await tx.query<{ encrypted_value: string }>(
+      'SELECT encrypted_value FROM app_preferences WHERE key=?',
+      [CATEGORY_RULES_KEY],
+    );
+    if (!row) return [];
+    const value: unknown = JSON.parse(row.encrypted_value);
+    if (!Array.isArray(value)) throw new Error('Category Rules data is invalid.');
+    return value.map((entry: unknown) => {
+      if (!entry || typeof entry !== 'object') throw new Error('Category Rules data is invalid.');
+      const rule = entry as Record<string, unknown>;
+      if (
+        typeof rule['id'] !== 'string' ||
+        typeof rule['text'] !== 'string' ||
+        typeof rule['categoryId'] !== 'string' ||
+        !['MERCHANT', 'DESCRIPTION', 'EITHER'].includes(String(rule['field']))
+      )
+        throw new Error('Category Rules data is invalid.');
+      return rule as unknown as CustomCategoryRule;
+    });
+  }
+
+  private async writeCustomCategoryRules(
+    tx: DatabaseSession,
+    rules: readonly CustomCategoryRule[],
+  ): Promise<void> {
+    await tx.run(
+      'INSERT INTO app_preferences(key,encrypted_value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value',
+      [CATEGORY_RULES_KEY, JSON.stringify(rules)],
+    );
+  }
+
+  async loadCustomCategoryRules(): Promise<void> {
+    if (!this.database.ready()) return;
+    const rules = await this.database.atomic((tx) => this.readCustomCategoryRules(tx));
+    this.customCategoryRules.set(
+      rules.map((rule) =>
+        this.categories().some((category) => category.id === rule.categoryId)
+          ? rule
+          : { ...rule, categoryId: 'other' },
+      ),
+    );
+  }
+
+  async saveCustomCategoryRule(rule: CustomCategoryRule): Promise<void> {
+    const text = rule.text.trim().replace(/\s+/g, ' ');
+    const normalized = merchantTokens(text);
+    if (!normalized || text.length > 100)
+      throw new Error('Enter matching text of up to 100 characters.');
+    if (!rule.id || !['MERCHANT', 'DESCRIPTION', 'EITHER'].includes(rule.field))
+      throw new Error('Choose a valid matching field.');
+    const rules = await this.database.atomic(async (tx) => {
+      const current = await this.readCustomCategoryRules(tx);
+      if (
+        current.some(
+          (item) =>
+            item.id !== rule.id &&
+            item.field === rule.field &&
+            merchantTokens(item.text) === normalized,
+        )
+      )
+        throw new Error('A matching rule with this text already exists.');
+      const [category] = await tx.query('SELECT id FROM categories WHERE id=?', [rule.categoryId]);
+      if (!category) throw new Error('Choose an available category.');
+      const next = [...current.filter((item) => item.id !== rule.id), { ...rule, text }];
+      await this.writeCustomCategoryRules(tx, next);
+      return next;
+    });
+    this.customCategoryRules.set(rules);
+  }
+
+  async deleteCustomCategoryRule(id: string): Promise<void> {
+    const rules = await this.database.atomic(async (tx) => {
+      const next = (await this.readCustomCategoryRules(tx)).filter((item) => item.id !== id);
+      await this.writeCustomCategoryRules(tx, next);
+      return next;
+    });
+    this.customCategoryRules.set(rules);
   }
 
   async setCategoryLimit(
@@ -3738,12 +3832,19 @@ export class CardNestStore {
     const card = this.cards().find((item) => item.id === transaction.cardId);
     if (card && (card.archived || card.deletedAt || card.currencyCode !== 'INR'))
       throw new Error('Choose an active INR credit card to fund this wallet load.');
-    if (!card && (!source || source.kind !== 'DEBIT' || source.archived))
-      throw new Error('Wallet Loading can only use an active credit card or Bank/UPI account.');
-    if (consumerWallet.kind === 'UPI_LITE' && !source)
+    if (!card && (!source || !['DEBIT', 'MEAL'].includes(source.kind) || source.archived))
+      throw new Error('Wallet Loading requires an active card, Bank/UPI or meal source.');
+    if (
+      source?.kind === 'MEAL' &&
+      (consumerWallet.fastagSourceId ||
+        consumerWallet.kind === 'UPI_LITE' ||
+        consumerWallet.allowMealCouponFunding !== true)
+    )
+      throw new Error('Choose a consumer wallet that allows meal coupon funding.');
+    if (source?.kind === 'MEAL' && input.loadedAmountMinor !== transaction.amountMinor)
+      throw new Error('Meal coupon wallet funding must equal the purchase amount.');
+    if (consumerWallet.kind === 'UPI_LITE' && source?.kind !== 'DEBIT')
       throw new Error('UPI Lite can only be loaded from an active Bank/UPI account.');
-    if (source && source.kind !== 'DEBIT')
-      throw new Error('Wallet Loading cannot use Cash, Pluxee, FASTag, or another wallet.');
     if (transaction.currencyCode !== 'INR')
       throw new Error('Consumer wallet loads must be denominated in INR.');
 
@@ -3822,7 +3923,7 @@ export class CardNestStore {
       debitAmountMinor: transaction.amountMinor,
       loadedAmountMinor: input.loadedAmountMinor,
       feeMinor: transaction.amountMinor - fundedAmountMinor,
-      fundingSourceKind: card ? 'CARD' : 'BANK',
+      fundingSourceKind: card ? 'CARD' : source?.kind === 'MEAL' ? 'MEAL' : 'BANK',
       fundingSourceId: transaction.cardId,
       sourceTransactionId: transaction.id,
       fundingCategoryId: transaction.categoryId,
@@ -3834,9 +3935,9 @@ export class CardNestStore {
       updatedAt: now,
     };
     await tx.run(
-      `INSERT INTO consumer_wallet_events(id,wallet_id,event_type,event_date,event_time,amount_minor,balance_delta_minor,debit_amount_minor,loaded_amount_minor,fee_minor,funding_source_kind,funding_source_id,source_transaction_id,funding_category_id,merchant,notes,payload,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(id) DO UPDATE SET wallet_id=excluded.wallet_id,event_type=excluded.event_type,event_date=excluded.event_date,event_time=excluded.event_time,amount_minor=excluded.amount_minor,balance_delta_minor=excluded.balance_delta_minor,debit_amount_minor=excluded.debit_amount_minor,loaded_amount_minor=excluded.loaded_amount_minor,fee_minor=excluded.fee_minor,funding_source_kind=excluded.funding_source_kind,funding_source_id=excluded.funding_source_id,source_transaction_id=excluded.source_transaction_id,funding_category_id=excluded.funding_category_id,merchant=excluded.merchant,notes=excluded.notes,payload=excluded.payload,updated_at=excluded.updated_at`,
+      `INSERT INTO consumer_wallet_events(id,wallet_id,event_type,event_date,event_time,amount_minor,balance_delta_minor,debit_amount_minor,loaded_amount_minor,fee_minor,funding_source_kind,funding_source_kind_v2,funding_source_id,source_transaction_id,funding_category_id,merchant,notes,payload,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO UPDATE SET wallet_id=excluded.wallet_id,event_type=excluded.event_type,event_date=excluded.event_date,event_time=excluded.event_time,amount_minor=excluded.amount_minor,balance_delta_minor=excluded.balance_delta_minor,debit_amount_minor=excluded.debit_amount_minor,loaded_amount_minor=excluded.loaded_amount_minor,fee_minor=excluded.fee_minor,funding_source_kind=excluded.funding_source_kind,funding_source_kind_v2=excluded.funding_source_kind_v2,funding_source_id=excluded.funding_source_id,source_transaction_id=excluded.source_transaction_id,funding_category_id=excluded.funding_category_id,merchant=excluded.merchant,notes=excluded.notes,payload=excluded.payload,updated_at=excluded.updated_at`,
       [
         event.id,
         event.walletId,
@@ -3848,6 +3949,7 @@ export class CardNestStore {
         event.debitAmountMinor ?? null,
         event.loadedAmountMinor ?? null,
         event.feeMinor ?? null,
+        event.fundingSourceKind === 'MEAL' ? null : (event.fundingSourceKind ?? null),
         event.fundingSourceKind ?? null,
         event.fundingSourceId ?? null,
         event.sourceTransactionId ?? null,

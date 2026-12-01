@@ -15,7 +15,13 @@ export interface CategoryRule {
   merchantPhrases?: readonly string[];
   enabled: boolean;
 }
-function merchantTokens(value: string): string {
+export interface CustomCategoryRule {
+  readonly id: string;
+  readonly text: string;
+  readonly field: 'MERCHANT' | 'DESCRIPTION' | 'EITHER';
+  readonly categoryId: string;
+}
+export function merchantTokens(value: string): string {
   return value
     .normalize('NFKC')
     .toLocaleLowerCase('en-IN')
@@ -110,10 +116,17 @@ export function resolveCategory(
 }
 /** Called only by interactive Add/Review workflows. Winner is selected before resolving its target. */
 export function suggestCategory(
-  input: { purpose: CategoryPurpose; merchant?: string; inheritedId?: string; explicitId?: string },
+  input: {
+    purpose: CategoryPurpose;
+    merchant?: string;
+    description?: string;
+    inheritedId?: string;
+    explicitId?: string;
+  },
   categories: readonly Category[],
   states: readonly CategoryCatalogEntry[] = [],
   rules: readonly CategoryRule[] = CATEGORY_RULES,
+  customRules: readonly CustomCategoryRule[] = [],
 ): string {
   const fallback = requireOther(categories);
   if (input.explicitId) {
@@ -130,6 +143,26 @@ export function suggestCategory(
   if (preferred) return resolveCategory(preferred, categories, input.purpose, states);
   if (input.inheritedId !== undefined) {
     const category = categories.find((row) => row.id === input.inheritedId);
+    return category && categoryCompatible(category, input.purpose) ? category.id : fallback;
+  }
+  const customWinner = customRules
+    .map((rule) => ({ rule, text: merchantTokens(rule.text) }))
+    .filter(
+      ({ rule, text }) =>
+        text &&
+        [
+          ...(rule.field !== 'DESCRIPTION' ? [input.merchant ?? ''] : []),
+          ...(rule.field !== 'MERCHANT' ? [input.description ?? ''] : []),
+        ].some((value) => ` ${merchantTokens(value)} `.includes(` ${text} `)),
+    )
+    .sort(
+      (left, right) =>
+        right.text.split(' ').length - left.text.split(' ').length ||
+        right.text.length - left.text.length ||
+        left.rule.id.localeCompare(right.rule.id, 'en'),
+    )[0]?.rule;
+  if (customWinner) {
+    const category = categories.find((item) => item.id === customWinner.categoryId);
     return category && categoryCompatible(category, input.purpose) ? category.id : fallback;
   }
   const merchant = ` ${merchantTokens(input.merchant ?? '')} `;

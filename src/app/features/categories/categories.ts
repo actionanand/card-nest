@@ -8,10 +8,12 @@ import { AppIcon } from '../../shared/app-icon';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { currentLocalCalendar, DeviceCalendarClock } from '../../core/services/device-date';
+import { CustomCategoryRule } from '../../core/services/category-matcher';
+import { ProfileModal } from '../../shared/profile-modal';
 
 @Component({
   selector: 'app-categories-page',
-  imports: [ReactiveFormsModule, AppIcon, ConfirmationDialog, AppSelectPicker],
+  imports: [ReactiveFormsModule, AppIcon, ConfirmationDialog, AppSelectPicker, ProfileModal],
   templateUrl: './categories.html',
   styleUrl: './categories.scss',
 })
@@ -25,6 +27,29 @@ export class CategoriesPage {
   readonly editingId = signal<string | null>(null);
   readonly deleteCandidate = signal<Category | null>(null);
   readonly resetConfirmationOpen = signal(false);
+  readonly ruleFormOpen = signal(false);
+  readonly editingRuleId = signal<string | null>(null);
+  readonly deleteRuleCandidate = signal<CustomCategoryRule | null>(null);
+  readonly ruleError = signal('');
+  readonly ruleForm = new FormGroup({
+    text: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required, Validators.maxLength(100)],
+    }),
+    field: new FormControl<CustomCategoryRule['field']>('MERCHANT', { nonNullable: true }),
+    categoryId: new FormControl('other', { nonNullable: true, validators: Validators.required }),
+  });
+  readonly ruleFields: readonly AppSelectOption[] = [
+    { value: 'MERCHANT', label: 'Merchant name' },
+    { value: 'DESCRIPTION', label: 'Transaction description' },
+    { value: 'EITHER', label: 'Merchant or description' },
+  ];
+  readonly ruleCategories = computed(() =>
+    this.store
+      .categories()
+      .filter((category) => !category.archived)
+      .map((category) => ({ value: category.id, label: category.name })),
+  );
   readonly iconOptions = [
     'category',
     'shopping_basket',
@@ -158,6 +183,64 @@ export class CategoriesPage {
   }
   readonly saving = signal(false);
   readonly error = signal('');
+  ruleCategoryName(id: string): string {
+    return this.store.categories().find((category) => category.id === id)?.name ?? 'Other';
+  }
+  openRule(rule?: CustomCategoryRule): void {
+    this.editingRuleId.set(rule?.id ?? null);
+    this.ruleError.set('');
+    this.ruleForm.reset({
+      text: rule?.text ?? '',
+      field: rule?.field ?? 'MERCHANT',
+      categoryId: rule?.categoryId ?? 'other',
+    });
+    this.ruleFormOpen.set(true);
+  }
+  async saveRule(): Promise<void> {
+    if (this.saving()) return;
+    this.ruleForm.markAllAsTouched();
+    if (!this.ruleForm.controls.text.value.trim()) {
+      this.ruleError.set('Enter a merchant name or keyword.');
+      return;
+    }
+    if (this.ruleForm.invalid) return;
+    this.saving.set(true);
+    this.ruleError.set('');
+    try {
+      await this.store.saveCustomCategoryRule({
+        id: this.editingRuleId() ?? crypto.randomUUID(),
+        ...this.ruleForm.getRawValue(),
+      });
+      this.snackbar.show(
+        this.editingRuleId()
+          ? 'Category rule updated successfully.'
+          : 'Category rule created successfully.',
+      );
+      this.ruleFormOpen.set(false);
+    } catch (error: unknown) {
+      this.ruleError.set(
+        error instanceof Error ? error.message : 'Unable to save the category rule.',
+      );
+    } finally {
+      this.saving.set(false);
+    }
+  }
+  async deleteRule(): Promise<void> {
+    const rule = this.deleteRuleCandidate();
+    if (!rule || this.saving()) return;
+    this.saving.set(true);
+    try {
+      await this.store.deleteCustomCategoryRule(rule.id);
+      this.deleteRuleCandidate.set(null);
+      this.snackbar.show('Category rule deleted successfully.');
+    } catch (error: unknown) {
+      this.error.set(
+        error instanceof Error ? error.message : 'Unable to delete the category rule.',
+      );
+    } finally {
+      this.saving.set(false);
+    }
+  }
   async save(): Promise<void> {
     if (this.saving()) return;
     this.form.markAllAsTouched();

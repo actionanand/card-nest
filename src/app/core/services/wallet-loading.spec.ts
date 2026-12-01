@@ -46,6 +46,14 @@ describe('Wallet Loading form rules', () => {
     ).toEqual(['standard', 'upi-lite']);
   });
 
+  it('only allows opted-in active non-FASTag destinations for meal funding', () => {
+    const optedIn = { ...wallets[0], allowMealCouponFunding: true };
+    const tag = { ...optedIn, id: 'fastag', fastagSourceId: 'tag' };
+    expect(eligibleWalletLoadingDestinations([...wallets, optedIn, tag], 'MEAL')).toEqual([
+      optedIn,
+    ]);
+  });
+
   it('defaults blank credited amount to the complete debit in minor units', () => {
     expect(resolveWalletLoadAmounts(5200, '  ')).toEqual({
       debitAmountMinor: 5200,
