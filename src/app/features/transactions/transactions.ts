@@ -1684,6 +1684,11 @@ export class TransactionsPage {
     // this component (same route), the constructor doesn't re-run. Subscribe to
     // queryParamMap so we detect the param change and open the form.
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe((params) => {
+      const detailsId = params.get('details');
+      if (detailsId && !this.detailTransactionId()) {
+        const detail = this.store.transactions().find((item) => item.id === detailsId);
+        if (detail) this.openDetails(detail);
+      }
       if ((params.get('add') === 'true' || params.get('payment') === 'true') && !this.showForm()) {
         this.openAdd();
       }

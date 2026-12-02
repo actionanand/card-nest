@@ -2,6 +2,7 @@ import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ProfileModal } from './profile-modal';
 import { AppSelectPicker } from './app-select-picker';
+import { AppDatePicker } from './app-date-picker';
 import axe from 'axe-core';
 import { readFileSync } from 'node:fs';
 @Component({
@@ -22,7 +23,29 @@ class Host {
   busy = signal(false);
   closes = 0;
 }
+@Component({
+  imports: [ProfileModal, AppDatePicker],
+  template: `<app-profile-modal title="Dates" (closed)="closes = closes + 1"
+    ><app-date-picker label="Start date" value="2026-12-02"
+  /></app-profile-modal>`,
+})
+class DateHost {
+  closes = 0;
+}
 describe('Shared profile dialog', () => {
+  it('closes a nested date picker before dismissing the outer dialog on Android Back', async () => {
+    const fixture = TestBed.createComponent(DateHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    (fixture.nativeElement.querySelector('.date-trigger') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.date-backdrop')).not.toBeNull();
+    window.dispatchEvent(new Event('cardnest:back', { cancelable: true }));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.date-backdrop')).toBeNull();
+    expect(fixture.componentInstance.closes).toBe(0);
+    fixture.destroy();
+  });
   it('keeps centered constraints and responds to the keyboard visual viewport without stretching short forms', async () => {
     const previous = Object.getOwnPropertyDescriptor(window, 'visualViewport');
     const viewport = Object.assign(new EventTarget(), { height: 380, offsetTop: 20 });

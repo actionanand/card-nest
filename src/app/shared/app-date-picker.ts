@@ -74,6 +74,7 @@ interface CalendarCell {
     }
   `,
   styleUrl: './app-date-picker.scss',
+  host: { '(window:cardnest:back)': 'back($event)' },
 })
 export class AppDatePicker {
   readonly label = input('Date');
@@ -83,6 +84,12 @@ export class AppDatePicker {
   readonly viewMonth = signal(indiaCurrentMonth());
   readonly weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
   readonly today = indiaTodayIso();
+
+  back(event: Event): void {
+    if (!this.open() || event.defaultPrevented) return;
+    event.preventDefault();
+    this.open.set(false);
+  }
 
   readonly selectedLabel = computed(() => this.dateLabel(this.value()));
   readonly monthLabel = computed(() => {

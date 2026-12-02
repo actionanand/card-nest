@@ -6,21 +6,24 @@
       <p class="subtitle">Income-aware analytics using your chosen budget cycle.</p>
     </div>
     <div class="report-actions">
-      <app-select-picker
-        class="period-select"
-        [label]="'Budget cycle · day ' + store.budgetCycleStartDay()"
-        sheetTitle="Choose a budget cycle"
-        [options]="periodOptions()"
-        [value]="periodPickerValue()"
-        (valueChange)="updatePeriodValue($event)"
-      />
-      <button class="btn btn-primary export-report" type="button" (click)="exportPdf()">
+      <button class="btn" type="button" (click)="openFilters()">Filters</button>
+      <button class="btn btn-primary export-report" type="button" [disabled]="analysisPanel()?.exporting()" (click)="exportPdf()">
         <app-icon name="download" />
         <span class="export-label-wide">Export stats PDF</span>
         <span class="export-label-mobile">PDF</span>
       </button>
     </div>
   </header>
+
+  <nav class="report-tabs" aria-label="Stats and budget sections">
+    <button type="button" [attr.aria-current]="activeSection() === 'OVERVIEW' ? 'page' : null" (click)="setSection('OVERVIEW')">Overview</button>
+    <button type="button" [attr.aria-current]="activeSection() === 'ANALYSIS' ? 'page' : null" (click)="setSection('ANALYSIS')">Spending analysis</button>
+    <button type="button" [attr.aria-current]="activeSection() === 'BUDGET' ? 'page' : null" (click)="setSection('BUDGET')">Budget</button>
+  </nav>
+
+  @if (activeSection() !== 'OVERVIEW') {
+    <app-spending-analysis-panel [initialCategoryId]="analysisCategory()" [budgetOnly]="activeSection() === 'BUDGET'" />
+  } @else {
 
   <p class="selected-cycle" aria-live="polite">
     <app-icon name="calendar" />
@@ -111,7 +114,7 @@
           </tr>
         </thead>
         <tbody>
-          @for (item of trend(); track item.key) {
+          @for (item of visibleTrend(); track item.key) {
             <tr>
               <th>{{ item.label }}</th>
               <td>{{ money(item.income) }}</td>
@@ -124,6 +127,11 @@
           }
         </tbody>
       </table>
+      <div class="report-trend-pages">
+        <button class="btn" type="button" [disabled]="trendPage() === 0" (click)="trendPage.set(trendPage() - 1)">Previous</button>
+        <span>Page {{ trendPage() + 1 }}</span>
+        <button class="btn" type="button" [disabled]="(trendPage() + 1) * trendPageSize >= trend().length" (click)="trendPage.set(trendPage() + 1)">Next</button>
+      </div>
     </div>
   }
 
@@ -233,7 +241,18 @@
       </article>
     </div>
   </section>
+  }
 </div>
+
+@if (overviewFiltersOpen()) {
+  <app-profile-modal title="Report filters" (closed)="overviewFiltersOpen.set(false)">
+    <app-select-picker label="Budget cycle" [options]="overviewCycleOptions()" [value]="draftCycle()" (valueChange)="draftCycle.set($event)" [searchable]="true" />
+    <div class="report-filter-actions">
+      <button class="btn" type="button" (click)="draftCycle.set(availableCycles()[0].key)">Reset filters</button>
+      <button class="btn btn-primary" type="button" (click)="applyOverviewFilters()">Apply filters</button>
+    </div>
+  </app-profile-modal>
+}
 
 @if (pastCyclePickerOpen()) {
   <div

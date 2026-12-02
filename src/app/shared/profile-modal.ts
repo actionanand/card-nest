@@ -153,7 +153,9 @@ export class ProfileModal {
     });
   }
   private nested(): boolean {
-    return !!document.querySelector('app-select-picker dialog[open]');
+    return !!document.querySelector(
+      'app-select-picker dialog[open], app-date-picker .date-backdrop',
+    );
   }
   cancel(event: Event): void {
     event.preventDefault();

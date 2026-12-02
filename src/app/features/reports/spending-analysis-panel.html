@@ -1,0 +1,116 @@
+@if (snapshot(); as report) {
+  <p class="analysis-range" aria-live="polite">
+    {{ date(report.period.startDate) }} - {{ date(report.period.endDate) }}
+    · {{ report.mode === 'CYCLE' ? 'Budget cycle' : 'Calendar month' }}
+    @if (report.period.partial) { · Month to date }
+    · {{ report.filter.currency }}
+  </p>
+  @if (!budgetOnly()) {
+  <div class="analysis-stats" aria-label="Spending summary">
+    <article class="panel"><small>Net spending</small><strong>{{ money(report.netMinor) }}</strong></article>
+    <article class="panel"><small>Gross expenses</small><strong>{{ money(report.grossMinor) }}</strong></article>
+    <article class="panel"><small>Spending reductions</small><strong>{{ money(report.reductionsMinor) }}</strong></article>
+    <article class="panel"><small>Purchases</small><strong>{{ report.purchaseCount }}</strong></article>
+    <article class="panel"><small>Average per period @if (report.period.partial) { (includes partial period) }</small><strong>{{ average(report.netMinor, report.months.length) }}</strong></article>
+    <article class="panel"><small>Average purchase</small><strong>{{ average(report.purchaseTotalMinor, report.purchaseCount) }}</strong></article>
+    <article class="panel"><small>Previous comparable period</small><strong>{{ report.previousMinor === null ? 'N/A' : money(report.previousMinor) }}</strong></article>
+    <article class="panel"><small>Spending change</small><strong>{{ change(report.netMinor, report.previousMinor) }}</strong></article>
+    <article class="panel"><small>Highest spending period</small><strong>{{ highestMonth() ? highestMonth()!.label + ' · ' + money(highestMonth()!.netMinor) : 'N/A' }}</strong></article>
+    <article class="panel"><small>Lowest spending period</small><strong>{{ lowestMonth() ? lowestMonth()!.label + ' · ' + money(lowestMonth()!.netMinor) : 'N/A' }}</strong></article>
+    <article class="panel"><small>Largest purchase</small><strong>{{ report.purchaseCount ? money(largestPurchase()) : 'N/A' }}</strong></article>
+    <article class="panel"><small>Share of filtered spending</small><strong>{{ percent(report.netMinor, categoryTotal()) }}</strong></article>
+    <article class="panel"><small>Current period</small><strong>{{ currentMonth() ? money(currentMonth()!.netMinor) : 'N/A' }}</strong></article>
+    <article class="panel"><small>Change from previous period</small><strong>{{ report.previousMinor === null ? 'N/A' : money(report.netMinor - report.previousMinor) }}</strong></article>
+  </div>
+
+  <section class="analysis-section" aria-labelledby="analysis-trend-title">
+    <div class="analysis-heading"><h2 id="analysis-trend-title">Monthly spending</h2><span>{{ report.months.length }} periods</span></div>
+    @if (report.months.length) {
+      <app-report-chart [kind]="applied().chart" [labels]="chartLabels()" [values]="chartValues()" [colours]="['#28684e']" [currencyCode]="applied().currency" accessibleLabel="Monthly net spending for the selected filters" />
+      <div class="analysis-table-wrap"><table>
+        <thead><tr><th>Period</th><th>Dates</th><th>Gross</th><th>Reductions</th><th>Net</th><th>Purchases</th><th>Previous</th><th>Change</th></tr></thead>
+        <tbody>@for (month of visibleMonths(); track month.id) {
+          <tr><th>{{ month.label }} @if (month.partial) { (MTD) }</th><td>{{ date(month.startDate) }} - {{ date(month.endDate) }}</td><td>{{ money(month.grossMinor) }}</td><td>{{ money(month.reductionsMinor) }}</td><td>{{ money(month.netMinor) }}</td><td>{{ month.purchaseCount }}</td><td>{{ month.previousMinor === null ? 'N/A' : money(month.previousMinor) }}</td><td>{{ change(month.netMinor, month.previousMinor) }}</td></tr>
+        }</tbody>
+      </table></div>
+      <div class="analysis-pages"><button class="btn" type="button" [disabled]="monthPage() === 0" (click)="monthPage.set(monthPage() - 1)">Previous</button><span>Page {{ monthPage() + 1 }}</span><button class="btn" type="button" [disabled]="(monthPage() + 1) * monthPageSize >= report.months.length" (click)="monthPage.set(monthPage() + 1)">Next</button></div>
+    }
+  </section>
+
+  <div class="analysis-breakdowns">
+    <section class="analysis-section" aria-labelledby="analysis-categories-title">
+      <h2 id="analysis-categories-title">Categories</h2>
+      @if (categoryRows().length) {
+        <div class="analysis-table-wrap"><table><thead><tr><th>Category</th><th>Gross</th><th>Reductions</th><th>Net</th><th>Purchases</th><th>Average per period</th><th>Highest period</th><th>Previous</th><th>Change</th><th>Share</th></tr></thead><tbody>
+          @for (row of categoryRows(); track row.category.id) {
+            <tr><th><button class="analysis-link category-link" type="button" (click)="selectCategory(row.category.id)"><app-icon [name]="row.category.icon" />{{ row.category.name }} @if (row.category.archived) { (archived) }</button></th><td>{{ money(row.group.grossMinor) }}</td><td>{{ money(row.group.reductionsMinor) }}</td><td>{{ money(row.group.netMinor) }}</td><td>{{ row.group.purchaseCount }}</td><td>{{ average(row.group.netMinor, report.months.length) }}</td><td>{{ row.group.highestMonth ?? 'N/A' }}</td><td>{{ row.group.previousMinor === null ? 'N/A' : money(row.group.previousMinor) }}</td><td>{{ change(row.group.netMinor, row.group.previousMinor) }}</td><td>{{ percent(row.group.netMinor, categoryTotal()) }}</td></tr>
+          }
+        </tbody></table></div>
+      } @else { <p class="analysis-empty">No matching spending.</p> }
+      @if (categoryIncreases().length) { <h3>Largest increases</h3><ul>@for (row of categoryIncreases(); track row.category.id) { <li>{{ row.category.name }} · {{ money(row.group.netMinor - row.group.previousMinor!) }}</li> }</ul> }
+      @if (categoryDecreases().length) { <h3>Largest decreases</h3><ul>@for (row of categoryDecreases(); track row.category.id) { <li>{{ row.category.name }} · {{ money(row.group.netMinor - row.group.previousMinor!) }}</li> }</ul> }
+    </section>
+    <section class="analysis-section" aria-labelledby="analysis-merchants-title">
+      <h2 id="analysis-merchants-title">Merchants</h2>
+      @if (report.merchants.length) {
+        <div class="analysis-table-wrap"><table><thead><tr><th>Merchant</th><th>Gross</th><th>Reductions</th><th>Net</th><th>Purchases</th><th>Average</th><th>Largest</th><th>Share</th><th>Previous</th><th>Change</th></tr></thead><tbody>
+          @for (group of visibleMerchants(); track group.id) {
+            <tr><th><button class="analysis-link" type="button" (click)="selectMerchant(group.label)">{{ group.label }}</button></th><td>{{ money(group.grossMinor) }}</td><td>{{ money(group.reductionsMinor) }}</td><td>{{ money(group.netMinor) }}</td><td>{{ group.purchaseCount }}</td><td>{{ average(group.purchaseTotalMinor, group.purchaseCount) }}</td><td>{{ group.purchaseCount ? money(group.largestMinor) : 'N/A' }}</td><td>{{ percent(group.netMinor, report.netMinor) }}</td><td>{{ group.previousMinor === null ? 'N/A' : money(group.previousMinor) }}</td><td>{{ change(group.netMinor, group.previousMinor) }}</td></tr>
+          }
+        </tbody></table></div>
+        <div class="analysis-pages"><button class="btn" type="button" [disabled]="merchantPage() === 0" (click)="merchantPage.set(merchantPage() - 1)">Previous</button><span>Page {{ merchantPage() + 1 }}</span><button class="btn" type="button" [disabled]="(merchantPage() + 1) * pageSize >= report.merchants.length" (click)="merchantPage.set(merchantPage() + 1)">Next</button></div>
+      } @else { <p class="analysis-empty">No matching merchants.</p> }
+    </section>
+  </div>
+  }
+
+  <section class="analysis-section" aria-labelledby="analysis-budgets-title">
+    <div class="analysis-heading"><h2 id="analysis-budgets-title">Category budgets</h2><a class="btn" routerLink="/category-spending">Manage limits</a></div>
+    <p class="analysis-empty">Current configured INR monthly limits; historical limit snapshots are not available.</p>
+    <div class="analysis-table-wrap"><table><thead><tr><th>Category</th><th>Monthly limit</th><th>Selected spending</th><th>Remaining</th><th>Used</th><th>Expense / income</th><th>Status</th></tr></thead><tbody>
+      @for (row of categoryRows(); track row.category.id) {
+        <tr><th>{{ row.category.name }}</th><td>{{ row.limit === undefined ? 'No budget configured' : money(row.limit) }}</td><td>{{ money(row.group.netMinor) }}</td><td>{{ row.limit === undefined || report.months.length !== 1 ? 'N/A' : money(row.limit - row.group.netMinor) }}</td><td>{{ row.limit === undefined || report.months.length !== 1 ? 'N/A' : percent(row.group.netMinor, row.limit) }}</td><td>{{ categoryIncomeRatio(row.group.netMinor) }}</td><td>{{ row.limit === undefined ? 'No budget configured' : report.months.length !== 1 ? 'Multiple periods' : row.group.netMinor > row.limit ? 'Over budget' : 'Within budget' }}</td></tr>
+      }
+    </tbody></table></div>
+  </section>
+
+  @if (!budgetOnly()) {
+  <section class="analysis-section" aria-labelledby="analysis-transactions-title">
+    <div class="analysis-heading"><h2 id="analysis-transactions-title">Matching financial contributions</h2><span>{{ report.entries.length }} entries</span></div>
+    @if (report.entries.length) {
+      <div class="analysis-table-wrap"><table><thead><tr><th>Date</th><th>Merchant / notes</th><th>Category</th><th>Source</th><th>Type</th><th>Gross amount</th><th>Contribution</th></tr></thead><tbody>
+        @for (entry of visibleTransactions(); track entry.id) {
+          <tr><td>{{ date(entry.date) }} @if (entry.time) { · {{ entry.time }} }</td><th>{{ entry.merchant }} @if (entry.notes) { <small>{{ entry.notes }}</small> } @if (entry.transactionId) { <a class="transaction-detail-link" [routerLink]="['/transactions']" [queryParams]="{ details: entry.transactionId }">View details</a> }</th><td>{{ entry.category }}</td><td>{{ entry.source }}</td><td>{{ entry.type }}</td><td>{{ money(entry.grossAmountMinor) }}</td><td>{{ money(entry.amountMinor) }}</td></tr>
+        }
+      </tbody></table></div>
+      <div class="analysis-pages"><button class="btn" type="button" [disabled]="transactionPage() === 0" (click)="transactionPage.set(transactionPage() - 1)">Previous</button><span>Page {{ transactionPage() + 1 }}</span><button class="btn" type="button" [disabled]="(transactionPage() + 1) * pageSize >= report.entries.length" (click)="transactionPage.set(transactionPage() + 1)">Next</button></div>
+    } @else { <p class="analysis-empty">No matching financial contributions.</p> }
+  </section>
+  }
+}
+
+@if (filtersOpen()) {
+  <app-profile-modal title="Spending filters" (closed)="filtersOpen.set(false)">
+    <form class="analysis-filter-form" [formGroup]="form" (ngSubmit)="applyFilters()">
+      <app-select-picker label="Period type" formControlName="mode" [options]="modes" />
+      <app-select-picker label="Period" formControlName="preset" [options]="presets" />
+      @if (form.controls.preset.value === 'MONTH' || form.controls.preset.value === 'MONTH_RANGE') {
+        <label>From month<input type="month" formControlName="fromMonth" /></label>
+      }
+      @if (form.controls.preset.value === 'MONTH_RANGE') { <label>To month<input type="month" formControlName="toMonth" /></label> }
+      @if (form.controls.preset.value === 'DATES') {
+        <app-date-picker label="Start date" [value]="form.controls.fromDate.value" (valueChange)="form.controls.fromDate.setValue($event)" />
+        <app-date-picker label="End date" [value]="form.controls.toDate.value" (valueChange)="form.controls.toDate.setValue($event)" />
+      }
+      <app-select-picker label="Category" formControlName="categoryId" [options]="categoryOptions()" [searchable]="true" />
+      <label>Merchant or description<input type="search" formControlName="search" placeholder="Search merchant, title or notes..." /></label>
+      <app-select-picker label="Search field" formControlName="searchField" [options]="searchFields" />
+      <app-select-picker label="Payment source" formControlName="sourceId" [options]="sourceOptions()" [searchable]="true" />
+      <app-select-picker label="Currency" formControlName="currency" [options]="currencyOptions()" />
+      <app-select-picker label="Trend chart" formControlName="chart" [options]="chartTypes" />
+      <app-select-picker label="Merchant order" formControlName="merchantSort" [options]="merchantSorts" />
+      @if (filterError()) { <p class="analysis-error" role="alert">{{ filterError() }}</p> }
+      <div class="analysis-filter-actions"><button class="btn" type="button" (click)="resetDraft()">Reset filters</button><button class="btn btn-primary" type="submit">Apply filters</button></div>
+    </form>
+  </app-profile-modal>
+}

@@ -276,6 +276,14 @@ export class ExportService {
     this.exportStatistics('MONTH', cycle);
   }
 
+  exportSpendingAnalysis(
+    document: ExportDocument,
+    startDate: string,
+    endDate: string,
+  ): Promise<void> {
+    return this.deliverPdf(document, `cardnest-spending-analysis-${startDate}-to-${endDate}.pdf`);
+  }
+
   private transactionSections(transactions: readonly CardTransaction[]): ExportSection[] {
     const groups = new Map<string, CardTransaction[]>();
     for (const transaction of transactions) {
@@ -817,7 +825,8 @@ export class ExportService {
   private allRecordedCycleCount(): number {
     const current = this.cycle(0);
     const dates = [
-      ...this.store.transactions().map((item) => item.transactionDate),
+      ...this.store.consolidatedSpending().map((item) => item.date),
+      ...this.store.walletFinancialEvents().map((item) => item.eventDate),
       ...this.store.incomeHistory().map((item) => item.cycleStartDate),
     ].sort();
     const earliest = dates[0];
@@ -837,7 +846,7 @@ export class ExportService {
       (currentDate.getFullYear() - earliestCycleStart.getFullYear()) * 12 +
       currentDate.getMonth() -
       earliestCycleStart.getMonth();
-    return Math.min(240, Math.max(1, months + 1));
+    return Math.max(1, months + 1);
   }
 
   private periodLabel(period: ExportPeriod): string {

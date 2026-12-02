@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { ExportPeriod } from '../../core/models/export';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { displayBankAccountSuffix } from '../../core/services/bank-account-identifier';
@@ -12,6 +12,8 @@ import { bankCashTracked, isBankOrCash } from '../../core/services/source-balanc
 import { AppIcon } from '../../shared/app-icon';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { ReportChart } from '../../shared/report-chart';
+import { ProfileModal } from '../../shared/profile-modal';
+import { SpendingAnalysisPanel } from './spending-analysis-panel';
 
 interface ReportCycle {
   readonly key: string;
@@ -21,17 +23,37 @@ interface ReportCycle {
   readonly offset: number;
 }
 
+type ReportSection = 'OVERVIEW' | 'ANALYSIS' | 'BUDGET';
+
+function savedReportSection(): ReportSection {
+  try {
+    const value = globalThis.localStorage?.getItem('cardnest_reports_section');
+    return value === 'ANALYSIS' || value === 'BUDGET' ? value : 'OVERVIEW';
+  } catch { return 'OVERVIEW'; }
+}
+
 
 @Component({
   selector: 'app-reports-page',
-  imports: [ReportChart, AppIcon, AppSelectPicker],
+  imports: [ReportChart, AppIcon, AppSelectPicker, ProfileModal, SpendingAnalysisPanel],
   templateUrl: './reports.html',
   styleUrl: './reports.scss',
 })
 export class ReportsPage {
   readonly store = inject(CardNestStore);
   private readonly exporter = inject(ExportService);
+  readonly activeSection = signal<ReportSection>(savedReportSection());
+  readonly analysisPanel = viewChild(SpendingAnalysisPanel);
+  readonly analysisCategory = signal('');
+  readonly overviewFiltersOpen = signal(false);
+  readonly draftCycle = signal('');
+  readonly overviewCycleOptions = computed<readonly AppSelectOption[]>(() => [
+    ...this.periodOptions().filter((option) => option.value !== 'PAST'),
+    ...this.availableCycles().slice(1).map((cycle) => ({ value: cycle.key, label: cycle.label })),
+  ]);
   readonly selectedCycleKey = signal('');
+  readonly trendPage = signal(0);
+  readonly trendPageSize = 12;
   readonly selectedCategoryId = signal<string | null>(null);
   readonly pastCyclePickerOpen = signal(false);
   readonly pastCycleYear = signal(new Date().getFullYear());
@@ -44,10 +66,7 @@ export class ReportsPage {
       ...this.store.incomeHistory().map((item) => item.cycleStartDate),
     ].filter(Boolean);
     const earliestCycle = this.cycleContaining(datedRecords.sort()[0] ?? current.startDate);
-    const cycleCount = Math.min(
-      240,
-      Math.max(1, this.monthDistance(earliestCycle.startDate, current.startDate) + 1),
-    );
+    const cycleCount = Math.max(1, this.monthDistance(earliestCycle.startDate, current.startDate) + 1);
     return Array.from({ length: cycleCount }, (_, offset) => this.cycleForOffset(offset));
   });
 
@@ -285,25 +304,28 @@ export class ReportsPage {
   readonly sourceColours = computed(() =>
     this.bySource().map((_, index) => ['#28684e', '#3d7d65', '#6b9f88', '#d69b3c'][index % 4]),
   );
-  readonly trend = computed(() =>
-    this.selectedReportCycles().map((cycle) => {
-      const income =
-        this.store
-          .incomeHistory()
-          .find(
-            (item) => item.cycleStartDate === cycle.startDate || item.periodKey === cycle.key,
-          )?.amountMinor ?? (cycle.offset === 0 ? this.store.monthlyIncomeMinor() : 0);
-      const expense = this.store
-        .consolidatedSpending()
-        .filter((item) => item.date >= cycle.startDate && item.date <= cycle.endDate)
-        .reduce((sum, item) => sum + item.amountMinor, 0);
+  readonly trend = computed(() => {
+    const expenses = new Map<string, number>();
+    for (const entry of this.store.consolidatedSpending()) {
+      const key = this.cycleContaining(entry.date).startDate;
+      expenses.set(key, (expenses.get(key) ?? 0) + entry.amountMinor);
+    }
+    const incomes = new Map<string, number>();
+    for (const item of this.store.incomeHistory()) {
+      if (!incomes.has(item.cycleStartDate)) incomes.set(item.cycleStartDate, item.amountMinor);
+      if (!incomes.has(item.periodKey)) incomes.set(item.periodKey, item.amountMinor);
+    }
+    return this.selectedReportCycles().map((cycle) => {
+      const income = incomes.get(cycle.startDate) ?? (cycle.offset === 0 ? this.store.monthlyIncomeMinor() : 0);
+      const expense = expenses.get(cycle.startDate) ?? 0;
       return { ...cycle, income, expense, remaining: income - expense };
-    }),
-  );
-  readonly trendLabels = computed(() => this.trend().map((item) => item.label));
-  readonly expenseTrendValues = computed(() => this.trend().map((item) => item.expense / 100));
-  readonly remainingTrendValues = computed(() => this.trend().map((item) => item.remaining / 100));
-  readonly incomeTrendValues = computed(() => this.trend().map((item) => item.income / 100));
+    });
+  });
+  readonly visibleTrend = computed(() => this.trend().slice(this.trendPage() * this.trendPageSize, (this.trendPage() + 1) * this.trendPageSize));
+  readonly trendLabels = computed(() => this.visibleTrend().map((item) => item.label));
+  readonly expenseTrendValues = computed(() => this.visibleTrend().map((item) => item.expense / 100));
+  readonly remainingTrendValues = computed(() => this.visibleTrend().map((item) => item.remaining / 100));
+  readonly incomeTrendValues = computed(() => this.visibleTrend().map((item) => item.income / 100));
   readonly selectedCategory = computed(() =>
     this.byCategory().find((category) => category.id === this.selectedCategoryId()),
   );
@@ -332,10 +354,15 @@ export class ReportsPage {
       return;
     }
     this.selectedCycleKey.set(value);
+    this.trendPage.set(0);
     this.selectedCategoryId.set(null);
   }
 
   exportPdf(): void {
+    if (this.activeSection() !== 'OVERVIEW') {
+      void this.analysisPanel()?.exportPdf();
+      return;
+    }
     const period = this.selectedRangePeriod();
     if (period) {
       this.exporter.exportStatistics(period);
@@ -345,7 +372,27 @@ export class ReportsPage {
   }
 
   selectCategory(categoryId: string): void {
-    this.selectedCategoryId.set(this.selectedCategoryId() === categoryId ? null : categoryId);
+    this.analysisCategory.set(categoryId);
+    this.setSection('ANALYSIS', true);
+  }
+
+  setSection(section: ReportSection, preserveCategory = false): void {
+    if (!preserveCategory) this.analysisCategory.set('');
+    this.activeSection.set(section);
+    try { globalThis.localStorage?.setItem('cardnest_reports_section', section); } catch { return; }
+  }
+
+  openFilters(): void {
+    if (this.activeSection() !== 'OVERVIEW') this.analysisPanel()?.openFilters();
+    else {
+      this.draftCycle.set(this.selectedCycleKey() || this.availableCycles()[0].key);
+      this.overviewFiltersOpen.set(true);
+    }
+  }
+
+  applyOverviewFilters(): void {
+    this.updatePeriodValue(this.draftCycle());
+    this.overviewFiltersOpen.set(false);
   }
 
   savingsRate(income: number, expense: number): number {
@@ -368,6 +415,7 @@ export class ReportsPage {
 
   choosePastCycle(cycle: ReportCycle): void {
     this.selectedCycleKey.set(cycle.key);
+    this.trendPage.set(0);
     this.selectedCategoryId.set(null);
     this.closePastCyclePicker();
   }

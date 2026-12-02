@@ -101,6 +101,7 @@ export class ReportChart {
   readonly secondaryValues = input<readonly number[]>([]);
   readonly datasetLabels = input<readonly string[]>([]);
   readonly accessibleLabel = input.required<string>();
+  readonly currencyCode = input('');
 
   private readonly canvas = viewChild.required<ElementRef<HTMLCanvasElement>>('chartCanvas');
   private readonly theme = inject(ThemeService);
@@ -121,6 +122,7 @@ export class ReportChart {
         secondaryValues: [...this.secondaryValues()],
         datasetLabels: [...this.datasetLabels()],
         appTheme: this.theme.theme(),
+        currencyCode: this.currencyCode(),
       };
       if (!this.ready()) return;
       this.render(snapshot);
@@ -190,22 +192,31 @@ export class ReportChart {
               fill: true,
               tension: 0.32,
             },
-            {
-              label: snapshot.datasetLabels[1] ?? 'Remaining',
-              data: snapshot.secondaryValues,
-              borderColor: colours[1] ?? '#3b9b53',
-              backgroundColor: `${colours[1] ?? '#3b9b53'}18`,
-              pointBackgroundColor: colours[1] ?? '#3b9b53',
-              fill: true,
-              tension: 0.32,
-            },
+            ...(snapshot.secondaryValues.length
+              ? [
+                  {
+                    label: snapshot.datasetLabels[1] ?? 'Remaining',
+                    data: snapshot.secondaryValues,
+                    borderColor: colours[1] ?? '#3b9b53',
+                    backgroundColor: `${colours[1] ?? '#3b9b53'}18`,
+                    pointBackgroundColor: colours[1] ?? '#3b9b53',
+                    fill: true,
+                    tension: 0.32,
+                  },
+                ]
+              : []),
           ],
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
           interaction: { intersect: false, mode: 'index' },
-          plugins: { legend: { labels: { color: ink } } },
+          plugins: {
+            legend: { labels: { color: ink } },
+            tooltip: {
+              callbacks: { label: (context) => ` ${this.currency(Number(context.raw))}` },
+            },
+          },
           scales: {
             x: { border: { display: false }, grid: { display: false }, ticks: { color: muted } },
             y: {
@@ -290,13 +301,20 @@ export class ReportChart {
             grid: { color: line },
             ticks: {
               color: muted,
-              callback: (value) => this.compactCurrency(Number(value)),
+              ...(snapshot.kind === 'bar'
+                ? { callback: (value: string | number) => this.compactCurrency(Number(value)) }
+                : {}),
             },
           },
           y: {
             border: { display: false },
             grid: { display: false },
-            ticks: { color: ink },
+            ticks: {
+              color: ink,
+              ...(snapshot.kind === 'column'
+                ? { callback: (value: string | number) => this.compactCurrency(Number(value)) }
+                : {}),
+            },
           },
         },
       },
@@ -313,16 +331,17 @@ export class ReportChart {
   private currency(value: number): string {
     return new Intl.NumberFormat(preferredMoneyLocale(), {
       style: 'currency',
-      currency: preferredMoneyCurrency(),
+      currency: this.currencyCode() || preferredMoneyCurrency(),
       currencyDisplay: 'narrowSymbol',
-      maximumFractionDigits: 0,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     }).format(value);
   }
 
   private compactCurrency(value: number): string {
     return new Intl.NumberFormat(preferredMoneyLocale(), {
       style: 'currency',
-      currency: preferredMoneyCurrency(),
+      currency: this.currencyCode() || preferredMoneyCurrency(),
       currencyDisplay: 'narrowSymbol',
       notation: 'compact',
       maximumFractionDigits: 1,

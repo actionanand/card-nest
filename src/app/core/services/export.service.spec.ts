@@ -352,6 +352,26 @@ describe('ExportService own-account movements', () => {
         ?.value,
     ).toBe(formatMoney(6000, 'INR'));
   });
+  it('delivers the supplied spending-analysis document unchanged through the existing PDF pipeline', async () => {
+    const report: ExportDocument = {
+      title: 'CardNest spending analysis',
+      subtitle: '01-12-2026 - 02-12-2026',
+      generatedOn: '02-12-2026',
+      summary: [{ label: 'Net spending', value: formatMoney(12500, 'INR') }],
+      sections: [
+        {
+          title: 'Monthly spending',
+          headers: ['Month', 'Net'],
+          rows: [{ cells: ['Dec 2026', formatMoney(12500, 'INR')] }],
+        },
+      ],
+    };
+    await service.exportSpendingAnalysis(report, '2026-12-01', '2026-12-02');
+    expect(pdf).toHaveBeenCalledWith(
+      report,
+      'cardnest-spending-analysis-2026-12-01-to-2026-12-02.pdf',
+    );
+  });
   it('exports durable UPI Lite funded-principal reversals as dated expense contributions', () => {
     const loadDebit: CardTransaction = {
       ...payment,
