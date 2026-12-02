@@ -48,7 +48,9 @@ describe('Category Rules management', () => {
     const fixture = TestBed.createComponent(CategoriesPage);
     const page = fixture.componentInstance;
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Custom Category Rules');
+    expect(fixture.nativeElement.querySelector('#category-rules-title')?.textContent?.trim()).toBe(
+      'Custom Category Rules',
+    );
 
     page.openRule();
     page.ruleForm.patchValue({ text: 'MILKBASKET', categoryId: 'groceries' });

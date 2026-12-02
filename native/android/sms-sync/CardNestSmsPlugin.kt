@@ -35,8 +35,7 @@ class CardNestSmsPlugin : Plugin() {
         .putBoolean("cancelled",false).putString("error","").putString("permissionOutcome","granted")
       // Only the first successful opt-in initializes history. Re-enable resumes;
       // permission failures never touch the cursor, queue or financial database.
-      if (!p.contains("cursorDate")) edit.putLong("since",bounds.since).putLong("cursorDate",bounds.since)
-        .putLong("cursorId",-1).putBoolean("more",true)
+      if (!p.contains("cursorDate")) SmsScanLifecycle.initialize(edit, bounds.since, SmsTransactionParser.PARSER_VERSION)
       else if (p.getLong("completedAt",0) == 0L) edit.putBoolean("more",true)
       check(edit.commit()) { "SMS enable settings could not be saved." }
     })

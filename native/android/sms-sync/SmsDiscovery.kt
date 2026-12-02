@@ -23,19 +23,7 @@ object SmsDiscovery {
   fun begin(context: Context) = synchronized(lock) {
     val prefs = settings(context)
     if (!prefs.getBoolean("enabled",false) || !permitted(context)) throw SecurityException("SMS access unavailable")
-    val edit = prefs.edit().putBoolean("cancelled", false)
-    val incrementalMore = prefs.getBoolean("incrementalMore", prefs.getBoolean("more", false))
-    if (!incrementalMore && prefs.getLong("completedAt", 0) > 0) {
-      edit.putLong("cursorDate", maxOf(prefs.getLong("since", 0), prefs.getLong("cursorDate", 0) - 2L * 86400000)).putLong("cursorId", -1)
-    }
-    edit.putBoolean("incrementalMore", true).putBoolean("more", true)
-    if (SmsPageEngine.startHistory(rescanEnabled(context), prefs.getInt("historicalParserVersion", 0),
-      prefs.getInt("historyActiveVersion", 0), SmsTransactionParser.PARSER_VERSION)) {
-      edit.putInt("historyActiveVersion", SmsTransactionParser.PARSER_VERSION)
-        .putLong("historyCursorDate", maxOf(prefs.getLong("since", 0), prefs.getLong("retentionSince", 0)))
-        .putLong("historyCursorId", -1).putLong("historyEnd", System.currentTimeMillis())
-    }
-    check(edit.commit()) { "Scan state could not be saved" }
+    SmsScanLifecycle.begin(prefs, rescanEnabled(context), SmsTransactionParser.PARSER_VERSION, System.currentTimeMillis())
   }
   fun clear(context: Context) = synchronized(lock) {
     settings(context).edit().clear().commit()
@@ -62,8 +50,6 @@ object SmsDiscovery {
     val prefs = settings(context)
     if (!prefs.getBoolean("enabled", false) || !permitted(context)) throw SecurityException("SMS access unavailable")
     val batch = prefs.getInt("batch", 200).coerceIn(1, 500)
-    val historyActive = rescanEnabled(context) && prefs.getInt("historyActiveVersion", 0) == SmsTransactionParser.PARSER_VERSION &&
-      SmsPageEngine.requiresHistoryRescan(true, prefs.getInt("historicalParserVersion", 0), SmsTransactionParser.PARSER_VERSION)
     val historical = SmsPageEngine.scanHistory(rescanEnabled(context), prefs.getInt("historicalParserVersion", 0),
       prefs.getInt("historyActiveVersion", 0), SmsTransactionParser.PARSER_VERSION,
       prefs.getBoolean("incrementalMore", prefs.getBoolean("more", false)))
@@ -85,19 +71,8 @@ object SmsDiscovery {
             { received,providerId -> if (!prefs.edit().putLong(if (historical) "historyCursorDate" else "cursorDate",received).putLong(if (historical) "historyCursorId" else "cursorId",providerId).commit()) error("Cursor could not be saved") })
         } ?: throw IllegalStateException("SMS provider query unavailable")
     }
-    val incrementalPending = if (historical) false else progress.cancelled || progress.more
-    val historyPending = historyActive && !SmsPageEngine.historyComplete(historical, progress)
-    val more = incrementalPending || historyPending
-    val edit = prefs.edit().putInt("scanned", prefs.getInt("scanned", 0) + progress.scanned).putInt("found", prefs.getInt("found", 0) + progress.found)
-      .putInt("pages", prefs.getInt("pages", 0) + 1).putBoolean("incrementalMore", incrementalPending).putBoolean("more", more)
-      .putString("error", "")
-    if (SmsPageEngine.historyComplete(historical, progress)) {
-      edit.putInt("historicalParserVersion", SmsTransactionParser.PARSER_VERSION)
-        .remove("historyActiveVersion").remove("historyCursorDate").remove("historyCursorId").remove("historyEnd")
-    }
-    if (!incrementalPending && !progress.cancelled) edit.putLong("completedAt", System.currentTimeMillis())
-    check(edit.commit()) { "Scan state could not be saved" }
-    more
+    SmsScanLifecycle.completePage(prefs, rescanEnabled(context), SmsTransactionParser.PARSER_VERSION,
+      historical, progress, System.currentTimeMillis())
   }
 }
 
