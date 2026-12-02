@@ -281,6 +281,20 @@
   white-space: nowrap;
   font-size: 0.72rem;
 }
+@media (min-width: 1051px) {
+  .cleanup-zone > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .cleanup-controls {
+    flex: 0 0 auto;
+  }
+  .cleanup-controls app-select-picker {
+    width: 10.5rem;
+    min-width: 10.5rem;
+    flex: 0 0 10.5rem;
+  }
+}
 .danger {
   border-color: var(--danger);
   color: var(--danger);
