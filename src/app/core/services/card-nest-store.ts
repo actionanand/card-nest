@@ -3177,14 +3177,20 @@ export class CardNestStore {
 
   async loadCustomCategoryRules(): Promise<void> {
     if (!this.database.ready()) return;
-    const rules = await this.database.atomic((tx) => this.readCustomCategoryRules(tx));
-    this.customCategoryRules.set(
-      rules.map((rule) =>
-        this.categories().some((category) => category.id === rule.categoryId)
-          ? rule
-          : { ...rule, categoryId: 'other' },
-      ),
-    );
+    const rules = await this.database.atomic(async (tx) => {
+      const current = await this.readCustomCategoryRules(tx);
+      const categories = await tx.query<{ id: string }>('SELECT id FROM categories');
+      const ids = new Set(categories.map((category) => category.id));
+      if (current.some((rule) => !ids.has(rule.categoryId)) && !ids.has('other'))
+        throw new Error('Category integrity error: Other is missing.');
+      const normalized = current.map((rule) =>
+        ids.has(rule.categoryId) ? rule : { ...rule, categoryId: 'other' },
+      );
+      if (normalized.some((rule, index) => rule.categoryId !== current[index].categoryId))
+        await this.writeCustomCategoryRules(tx, normalized);
+      return normalized;
+    });
+    this.customCategoryRules.set(rules);
   }
 
   async saveCustomCategoryRule(rule: CustomCategoryRule): Promise<void> {

@@ -53,6 +53,46 @@
   justify-content: flex-end;
   padding-block: 0.75rem;
 }
+.custom-rules-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.custom-rules-heading h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+.custom-rules-description {
+  margin: 0.75rem 0;
+  color: var(--muted);
+}
+.category-list .rule-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.category-list .rule-row > .rule-copy {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.category-list .rule-row > .actions {
+  display: flex;
+}
+.rule-empty {
+  margin: 0;
+  padding: 1rem;
+  color: var(--muted);
+}
+.rule-form {
+  display: grid;
+  gap: 1rem;
+}
+.rule-form > label {
+  display: grid;
+  gap: 0.35rem;
+}
 .category-list article {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

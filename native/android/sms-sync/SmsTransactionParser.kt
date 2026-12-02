@@ -11,6 +11,7 @@ import java.util.Locale
 
 /** Offline discovery only. A result is evidence, never permission to write money. */
 object SmsTransactionParser {
+  const val PARSER_VERSION = 4
   enum class Kind {
     PURCHASE, BANK_DEBIT, BANK_CREDIT, BANK_TRANSFER, CARD_PAYMENT_RECEIVED, PAYMENT_INITIATED,
     CASHBACK, REFUND, PLUXEE_TOPUP, PLUXEE_PURCHASE, PLUXEE_FEE, FASTAG_TOLL, FASTAG_TOPUP,
@@ -27,7 +28,7 @@ object SmsTransactionParser {
     val eventTime: String, val timeZone: String, val cardNetwork: String?, val confidence: String,
     val earnedForPeriod: String?, val statementDate: String?, val merchantEvidence: String? = null,
     val balancePosition: String = "UNKNOWN", val eventTimeExplicit: Boolean = false,
-    val parserVersion: Int = 3, val legacyId: String? = null, val standingInstructionReference: String? = null,
+    val parserVersion: Int = PARSER_VERSION, val legacyId: String? = null, val standingInstructionReference: String? = null,
     /** Movement of the customer's own (primary) account, never the counterparty's. */
     val direction: String? = null, val counterpartyAccountDigits: String? = null,
     /** Review hint only: PURCHASE, INCOMING, ACCOUNT_TRANSFER, CARD_REPAYMENT, LOAN_REPAYMENT, CASH_WITHDRAWAL. */
@@ -36,7 +37,8 @@ object SmsTransactionParser {
     val amountDueMinor: Long? = null,
     val accountMask: String? = null,
     val counterpartyAccountMask: String? = null,
-    val fastagId: String? = null, val paymentChannel: String? = null
+    val fastagId: String? = null, val paymentChannel: String? = null,
+    val eventTimeFromReceipt: Boolean = false
   )
   private data class AccountIdentifier(val suffix: String, val mask: String)
 
@@ -248,8 +250,9 @@ object SmsTransactionParser {
     val statementDates = safe.replace(rx("([0-9]{1,2})(?:st|nd|rd|th)\\b"), "$1")
     val statementText = rx("statement\\s+(?:dated|date)\\s*:?\\s*($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
       ?: rx("statement\\s+(?:(?:was|is|has been)\\s+)?(?:issued|available)\\s+on\\s+($DATE_TIME)").find(statementDates)?.groupValues?.get(1)
+    val hdfcDate = if (hdfcUpiCard) rx("\\bby\\s+upi\\s+[0-9]{9,30}\\s+on\\s+([0-9]{1,2})-([0-9]{1,2})(?:-([0-9]{2,4}))?\\b").find(flat) else null
     val event = if (hdfcUpiCard) {
-      val date = rx("\\bby\\s+upi\\s+[0-9]{9,30}\\s+on\\s+([0-9]{1,2})-([0-9]{1,2})(?:-([0-9]{2,4}))?\\b").find(flat) ?: return null
+      val date = hdfcDate ?: return null
       val receipt = Instant.ofEpochMilli(receivedAtMillis).atZone(zone)
       if (date.groupValues[3].isNotEmpty()) event(flat.substring(date.groups[1]!!.range.first), receivedAtMillis, zone) ?: return null
       else try {
@@ -280,6 +283,7 @@ object SmsTransactionParser {
       merchantEvidence = (if (hdfcUpiCard) eventMerchant else merchant)?.trim()?.take(300),
       balancePosition = if (meal && has("(?:current\\s+)?meal wallet balance|current balance|(?:available|avl|wallet) bal(?:ance)?") && !has("before|opening balance")) "AFTER" else "UNKNOWN",
       eventTimeExplicit = event.third,
+      eventTimeFromReceipt = hdfcDate != null && hdfcDate.groupValues[3].isEmpty(),
       standingInstructionReference = rx("\\bSI Hub Id\\s+([A-Z0-9]{6,40})\\b").find(flat)?.groupValues?.get(1),
       direction = direction,
       counterpartyAccountDigits = counterpartyIdentifier?.suffix,

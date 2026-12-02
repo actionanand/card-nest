@@ -159,6 +159,7 @@ export function suggestCategory(
       (left, right) =>
         right.text.split(' ').length - left.text.split(' ').length ||
         right.text.length - left.text.length ||
+        Number(left.rule.field === 'EITHER') - Number(right.rule.field === 'EITHER') ||
         left.rule.id.localeCompare(right.rule.id, 'en'),
     )[0]?.rule;
   if (customWinner) {

@@ -91,6 +91,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "sms-discovery.db",
       put("accountMask", r.accountMask); put("counterpartyAccountMask", r.counterpartyAccountMask)
       put("purposeHint", r.purposeHint)
       put("eventTimeExplicit", r.eventTimeExplicit); put("parserVersion", r.parserVersion); put("legacyId", r.legacyId)
+      put("eventTimeFromReceipt", r.eventTimeFromReceipt)
     }
   }
 }

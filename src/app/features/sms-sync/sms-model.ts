@@ -50,6 +50,7 @@ export interface SmsEvidence {
   standingInstructionReference?: string;
   legacyId?: string;
   eventTimeExplicit?: boolean;
+  eventTimeFromReceipt?: boolean;
   eventTime?: string;
   timeZone?: string;
   cardNetwork?: string;
@@ -233,6 +234,8 @@ export function validEvidence(value: unknown): value is SmsEvidence {
       ['AFTER', 'BEFORE', 'UNKNOWN'].includes(String(item['balancePosition']))) &&
     (item['direction'] === undefined || ['DEBIT', 'CREDIT'].includes(String(item['direction']))) &&
     (item['paymentChannel'] === undefined || item['paymentChannel'] === 'UPI') &&
+    (item['eventTimeFromReceipt'] === undefined ||
+      typeof item['eventTimeFromReceipt'] === 'boolean') &&
     (item['counterpartyAccountDigits'] === undefined ||
       /^\d{3,5}$/.test(String(item['counterpartyAccountDigits']))) &&
     (item['fastagId'] === undefined || /^\d{1,32}$/.test(String(item['fastagId']))) &&

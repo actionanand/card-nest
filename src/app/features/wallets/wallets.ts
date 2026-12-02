@@ -1,5 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router, RouterLink } from '@angular/router';
 import { filter } from 'rxjs';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -287,9 +287,18 @@ export class WalletsPage {
       validators: [Validators.pattern(/^\d+(?:\.\d{1,2})?$/)],
     }),
   });
+  readonly consumerProviderId = toSignal(this.consumerForm.controls.providerId.valueChanges, {
+    initialValue: this.consumerForm.controls.providerId.value,
+  });
 
   constructor() {
     this.consumerForm.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => this.error.set(null));
+    this.consumerForm.controls.providerId.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe((provider) => {
+        if (provider === 'upi-lite')
+          this.consumerForm.controls.allowMealCouponFunding.setValue(false, { emitEvent: false });
+      });
     this.walletActivityForm.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => {
       this.walletActivityPurchasePreview.set(null);
       this.walletActivityPurchaseApprovedFor.set('');
@@ -885,7 +894,7 @@ export class WalletsPage {
       providerId: wallet.providerId as ConsumerWalletProviderId,
       customName: wallet.customName ?? '',
       nickname: wallet.nickname ?? '',
-      allowMealCouponFunding: wallet.allowMealCouponFunding === true,
+      allowMealCouponFunding: wallet.kind !== 'UPI_LITE' && wallet.allowMealCouponFunding === true,
       openingBalance: '0',
     });
     this.consumerOpen.set(true);

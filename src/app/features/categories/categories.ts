@@ -36,7 +36,7 @@ export class CategoriesPage {
       nonNullable: true,
       validators: [Validators.required, Validators.maxLength(100)],
     }),
-    field: new FormControl<CustomCategoryRule['field']>('MERCHANT', { nonNullable: true }),
+    field: new FormControl<CustomCategoryRule['field']>('EITHER', { nonNullable: true }),
     categoryId: new FormControl('other', { nonNullable: true, validators: Validators.required }),
   });
   readonly ruleFields: readonly AppSelectOption[] = [
@@ -191,7 +191,7 @@ export class CategoriesPage {
     this.ruleError.set('');
     this.ruleForm.reset({
       text: rule?.text ?? '',
-      field: rule?.field ?? 'MERCHANT',
+      field: rule?.field ?? 'EITHER',
       categoryId: rule?.categoryId ?? 'other',
     });
     this.ruleFormOpen.set(true);

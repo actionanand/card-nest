@@ -64,6 +64,11 @@ class SmsTransactionParserTest {
     assertEquals("2026-12-31", boundary.eventDate)
     assertEquals("14:30", boundary.eventTime)
     assertFalse(boundary.eventTimeExplicit)
+    assertTrue(boundary.eventTimeFromReceipt)
+    val queued = SmsQueue.json(boundary, "7")
+    assertFalse(queued.getBoolean("eventTimeExplicit"))
+    assertTrue(queued.getBoolean("eventTimeFromReceipt"))
+    assertEquals("UPI", queued.getString("paymentChannel"))
     val leapReceipt = java.time.Instant.parse("2024-03-01T10:00:00Z").toEpochMilli()
     assertEquals("2024-02-29", requireNotNull(SmsTransactionParser.parse(message("29-02"), leapReceipt)).eventDate)
     assertNull(SmsTransactionParser.parse(message("29-02"), januaryReceipt))
@@ -71,6 +76,7 @@ class SmsTransactionParserTest {
     assertEquals("2025-11-28", complete.eventDate)
     assertEquals("09:18:30", complete.eventTime)
     assertTrue(complete.eventTimeExplicit)
+    assertFalse(complete.eventTimeFromReceipt)
   }
 
   @Test fun pluxeeWhitespaceFixtureKeepsPurchaseAndBalance() {

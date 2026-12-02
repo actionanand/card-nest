@@ -562,7 +562,8 @@ export class ConsumerWalletService {
       kind: input.providerId === 'upi-lite' ? 'UPI_LITE' : 'STANDARD',
       customName: input.providerId === 'other' ? customName : undefined,
       nickname: nickname || undefined,
-      allowMealCouponFunding: input.allowMealCouponFunding === true,
+      allowMealCouponFunding:
+        input.providerId !== 'upi-lite' && input.allowMealCouponFunding === true,
       archived: false,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -655,7 +656,8 @@ export class ConsumerWalletService {
         customName: providerId === 'other' ? customName : undefined,
         nickname: nickname || undefined,
         allowMealCouponFunding:
-          input.allowMealCouponFunding ?? wallet.allowMealCouponFunding ?? false,
+          kind === 'STANDARD' &&
+          (input.allowMealCouponFunding ?? wallet.allowMealCouponFunding ?? false),
         updatedAt: new Date().toISOString(),
       };
       if (

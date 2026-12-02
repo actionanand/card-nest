@@ -2008,7 +2008,7 @@ export class SmsReviewService {
             currencyCode: 'INR',
             transactionDate,
             transactionTime:
-              item.eventTimeExplicit === true &&
+              (item.eventTimeExplicit === true || item.eventTimeFromReceipt === true) &&
               (item.kind !== 'PURCHASE' || transactionDate === item.eventDate)
                 ? item.eventTime
                 : undefined,

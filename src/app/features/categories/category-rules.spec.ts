@@ -48,18 +48,21 @@ describe('Category Rules management', () => {
     const fixture = TestBed.createComponent(CategoriesPage);
     const page = fixture.componentInstance;
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Category Rules');
+    expect(fixture.nativeElement.textContent).toContain('Custom Category Rules');
 
     page.openRule();
     page.ruleForm.patchValue({ text: 'MILKBASKET', categoryId: 'groceries' });
     await page.saveRule();
     expect(store.saveCustomCategoryRule).toHaveBeenCalledWith(
-      expect.objectContaining({ text: 'MILKBASKET', field: 'MERCHANT', categoryId: 'groceries' }),
+      expect.objectContaining({ text: 'MILKBASKET', field: 'EITHER', categoryId: 'groceries' }),
     );
     expect(snackbar.show).toHaveBeenCalledWith('Category rule created successfully.');
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('MILKBASKET');
     expect(fixture.nativeElement.textContent).toContain('Groceries');
+    const row = fixture.nativeElement.querySelector('.rule-row') as HTMLElement;
+    expect(row.querySelector('.rule-copy')?.textContent).toContain('Merchant or description');
+    expect(row.querySelectorAll('.actions button')).toHaveLength(2);
 
     const rule = rules()[0];
     page.openRule(rule);
@@ -98,6 +101,21 @@ describe('Category Rules management', () => {
     await page.saveRule();
     expect(page.ruleError()).toBe('A matching rule with this text already exists.');
     expect(page.ruleFormOpen()).toBe(true);
+    fixture.destroy();
+  });
+
+  it('defaults new rules to either field while preserving an edited rule field', () => {
+    const fixture = TestBed.createComponent(CategoriesPage);
+    const page = fixture.componentInstance;
+    page.openRule();
+    expect(page.ruleForm.controls.field.value).toBe('EITHER');
+    page.openRule({
+      id: 'existing',
+      text: 'Synthetic shop',
+      field: 'MERCHANT',
+      categoryId: 'other',
+    });
+    expect(page.ruleForm.controls.field.value).toBe('MERCHANT');
     fixture.destroy();
   });
 });

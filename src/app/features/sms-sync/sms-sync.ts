@@ -389,7 +389,9 @@ export class SmsSyncPage {
       const category = suggestCategory(
         {
           purpose,
-          merchant: bank ? candidate.item.merchant : this.editor.controls.merchant.value,
+          merchant: bank
+            ? this.bankEditor.controls.description.value
+            : this.editor.controls.merchant.value,
           description: bank
             ? this.bankEditor.controls.description.value
             : this.editor.controls.smsAdditionalComment.value,

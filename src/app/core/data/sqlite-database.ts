@@ -716,7 +716,9 @@ export class SqliteDatabase {
             const wallet: unknown = JSON.parse(row['payload']);
             if (
               this.isRecord(wallet) &&
-              wallet['fastagSourceId'] &&
+              (wallet['fastagSourceId'] ||
+                wallet['kind'] === 'UPI_LITE' ||
+                wallet['providerId'] === 'upi-lite') &&
               wallet['allowMealCouponFunding'] === true
             )
               row = {

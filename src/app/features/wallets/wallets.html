@@ -470,19 +470,21 @@
         /></label>
       }
       <label>Display nickname (optional)<input formControlName="nickname" maxlength="80" /></label>
-      <label class="meal-funding-toggle">
-        <span>Allow funding from meal coupon</span>
-        <input
-          type="checkbox"
-          role="switch"
-          formControlName="allowMealCouponFunding"
-          aria-describedby="meal-funding-help"
-        />
-        <span class="meal-funding-track" aria-hidden="true"><span></span></span>
-      </label>
-      <small id="meal-funding-help" class="form-note"
-        >Allow meal coupon transactions to be recorded as wallet funding.</small
-      >
+      @if (consumerProviderId() !== 'upi-lite') {
+        <label class="meal-funding-toggle">
+          <span>Allow funding from meal coupon</span>
+          <input
+            type="checkbox"
+            role="switch"
+            formControlName="allowMealCouponFunding"
+            aria-describedby="meal-funding-help"
+          />
+          <span class="meal-funding-track" aria-hidden="true"><span></span></span>
+        </label>
+        <small id="meal-funding-help" class="form-note"
+          >Allow meal coupon transactions to be recorded as wallet funding.</small
+        >
+      }
       @if (!editingConsumerWalletId()) {
         <label>
           Opening balance (₹)

@@ -21,7 +21,7 @@ class SmsRecurringNoticeTest {
       assertFalse(result.dateFallback)
       assertFalse(result.eventTimeExplicit)
       assertEquals("SYNTHSI12345", result.standingInstructionReference)
-      assertEquals(3, result.parserVersion)
+      assertEquals(SmsTransactionParser.PARSER_VERSION, result.parserVersion)
     }
     assertEquals("4321", a.cardDigits); assertEquals("54321", b.cardDigits)
     assertNotEquals(a.fingerprint, b.fingerprint)

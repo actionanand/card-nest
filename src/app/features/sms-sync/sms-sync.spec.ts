@@ -141,6 +141,35 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(fixture.componentInstance.editor.controls.paymentMethod.value).toBe('UPI');
     fixture.destroy();
   });
+  it('uses the edited bank description for built-in category matching', () => {
+    store.categories.set([
+      { id: 'other', name: 'Other', icon: 'category', archived: false, appliesTo: 'BOTH' },
+      {
+        id: 'groceries',
+        name: 'Groceries',
+        icon: 'groceries',
+        archived: false,
+        appliesTo: 'EXPENSE',
+      },
+      { id: 'dining', name: 'Dining', icon: 'restaurant', archived: false, appliesTo: 'EXPENSE' },
+    ]);
+    const candidate = demoCandidate();
+    candidate.kind = 'BANK_DEBIT';
+    candidate.item = {
+      ...candidate.item!,
+      kind: 'BANK_DEBIT',
+      direction: 'DEBIT',
+      purposeHint: 'PURCHASE',
+      merchant: 'Swiggy',
+    };
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    const page = fixture.componentInstance;
+    page.open(candidate);
+    page.bankEditor.controls.description.setValue('Blinkit');
+    page.suggestReviewCategory();
+    expect(page.bankEditor.controls.category.value).toBe('groceries');
+    fixture.destroy();
+  });
   it('requires explicit Wallet Loading approval and resets it after a financial detail changes', async () => {
     store.cards.set([demoCard]);
     consumerWalletEnabled.set(true);

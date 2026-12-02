@@ -89,21 +89,21 @@
       <app-icon name="refresh" /> Reset default categories
     </button>
   </div>
-  <section aria-labelledby="category-rules-title">
-    <div class="section-heading">
-      <h2 id="category-rules-title">Category Rules</h2>
+  <section class="custom-rules" aria-labelledby="category-rules-title">
+    <div class="custom-rules-heading">
+      <h2 id="category-rules-title">Custom Category Rules</h2>
       <button class="btn" type="button" (click)="openRule()">
         <app-icon name="plus" /> Add rule
       </button>
     </div>
-    <p>
+    <p class="custom-rules-description">
       Automatically assign categories to transactions using your own merchant names or transaction
       keywords.
     </p>
-    <div class="category-list">
+    <div class="panel category-list rule-list">
       @for (rule of store.customCategoryRules?.() ?? []; track rule.id) {
-        <article>
-          <div>
+        <article class="rule-row">
+          <div class="rule-copy">
             <strong>{{ rule.text }}</strong>
             <small
               >{{
@@ -136,7 +136,7 @@
           </div>
         </article>
       } @empty {
-        <p>No category rules.</p>
+        <p class="rule-empty">No custom category rules.</p>
       }
     </div>
   </section>
@@ -148,7 +148,7 @@
     [busy]="saving()"
     (closed)="ruleFormOpen.set(false)"
   >
-    <form [formGroup]="ruleForm" (ngSubmit)="saveRule()">
+    <form class="rule-form" [formGroup]="ruleForm" (ngSubmit)="saveRule()">
       <label
         >Match text<input
           formControlName="text"

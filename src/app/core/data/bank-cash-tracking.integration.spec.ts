@@ -44,6 +44,7 @@ import { DeviceCalendarClock } from '../services/device-date';
 import { walletLoadApprovalMatches } from '../services/wallet-loading';
 import { CategoriesPage } from '../../features/categories/categories';
 import { DashboardPage } from '../../features/dashboard/dashboard';
+import { WalletsPage } from '../../features/wallets/wallets';
 
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
@@ -1649,6 +1650,203 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       ).find((source) => source.id === id)?.balanceMinor;
     return { store, review, balance, stored };
   }
+
+  it('saves receipt-derived HDFC UPI time without marking the SMS time explicit', async () => {
+    const { store, review } = await boot();
+    const hdfc = { ...card, id: 'synthetic-hdfc', issuerName: 'HDFC', lastDigits: '8472' };
+    store.addCard(hdfc);
+    await settle();
+    const item = evidence({
+      kind: 'PURCHASE',
+      issuer: 'HDFC',
+      cardDigits: '8472',
+      accountDigits: undefined,
+      direction: undefined,
+      purposeHint: undefined,
+      eventDate: '2025-11-20',
+      eventAt: '2025-11-20T03:45:00Z',
+      receivedAt: Date.parse('2025-11-25T03:45:00Z'),
+      eventTime: '09:15',
+      eventTimeExplicit: false,
+      eventTimeFromReceipt: true,
+      paymentChannel: 'UPI',
+      merchant: '*ABCD@axl',
+    });
+    const candidate = await stage(item);
+    await review.approve(
+      candidate,
+      hdfc.id,
+      item.amountMinor,
+      item.merchant!,
+      '',
+      'PENDING',
+      false,
+      '',
+      0,
+      { paymentMethod: 'UPI', paymentMethodDetail: 'GPAY' },
+    );
+    const saved = store.transactions().find((transaction) => transaction.id === `sms-${item.id}`);
+    expect(saved).toMatchObject({
+      transactionDate: '2025-11-20',
+      transactionTime: '09:15',
+      paymentMethod: 'UPI',
+    });
+    expect(item.eventTimeExplicit).toBe(false);
+  });
+
+  it('historical SMS replay preserves reviewed states and corrected transaction details', async () => {
+    const { store, review } = await boot();
+    const preserved = purchase({
+      id: 'preserved-sms-transaction',
+      merchant: 'User corrected merchant',
+    });
+    await store.saveManualTransaction(preserved);
+    const stageEvidence = review as unknown as {
+      stage(items: readonly SmsEvidence[]): Promise<void>;
+    };
+    const states = ['IGNORED', 'DEFERRED', 'IMPORTED', 'REJECTED'] as const;
+    for (const [index, state] of states.entries()) {
+      const item = evidence({
+        id: String(index + 1).repeat(64),
+        providerId: String(701 + index),
+        sourceMessageId: String(701 + index),
+        kind: 'PURCHASE',
+        cardDigits: '4321',
+        accountDigits: undefined,
+      });
+      await stage(item, state);
+      await database.run('UPDATE sms_candidates SET transaction_id=? WHERE id=?', [
+        preserved.id,
+        item.id,
+      ]);
+      await stageEvidence.stage([
+        { ...item, id: String(index + 5).repeat(64), merchant: 'Parser replacement' },
+      ]);
+      expect(
+        rows('SELECT state,transaction_id,payload FROM sms_candidates WHERE id=?', [item.id])[0],
+      ).toMatchObject({ state, transaction_id: preserved.id, payload: JSON.stringify(item) });
+    }
+    expect(count('sms_candidates')).toBe(states.length);
+    expect(store.transactions().find((item) => item.id === preserved.id)?.merchant).toBe(
+      'User corrected merchant',
+    );
+  });
+
+  it('durably replaces missing Category Rules references without changing transactions', async () => {
+    const { store } = await boot();
+    const historical = purchase({ id: 'preserved-rule-transaction', categoryId: 'other' });
+    await store.saveManualTransaction(historical);
+    const before = financialState();
+    await database.run(
+      'INSERT INTO app_preferences(key,encrypted_value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value',
+      [
+        'custom_category_rules',
+        JSON.stringify([
+          {
+            id: 'missing-rule',
+            text: 'Synthetic shop',
+            field: 'MERCHANT',
+            categoryId: 'missing-category',
+          },
+        ]),
+      ],
+    );
+    await store.loadCustomCategoryRules();
+    expect(store.customCategoryRules()[0].categoryId).toBe('other');
+    await store.saveCustomCategoryRule({
+      id: 'second-rule',
+      text: 'Another shop',
+      field: 'MERCHANT',
+      categoryId: 'other',
+    });
+    await store.deleteCustomCategoryRule('second-rule');
+    const stored = JSON.parse(
+      String(
+        rows("SELECT encrypted_value FROM app_preferences WHERE key='custom_category_rules'")[0][
+          'encrypted_value'
+        ],
+      ),
+    );
+    expect(stored[0].categoryId).toBe('other');
+    const backup = JSON.parse(await database.exportBackupJson()) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    const pref = backup.tables
+      .find((table) => table.name === 'app_preferences')!
+      .rows.find((row) => row['key'] === 'custom_category_rules')!;
+    expect(JSON.parse(String(pref['encrypted_value']))[0].categoryId).toBe('other');
+    await store.addCategory({
+      id: 'missing-category',
+      name: 'Synthetic recreated category',
+      icon: 'category',
+      appliesTo: 'BOTH',
+      archived: false,
+    });
+    await store.loadCustomCategoryRules();
+    expect(store.customCategoryRules()[0].categoryId).toBe('other');
+    expect(financialState().slice(0, -2)).toEqual(before.slice(0, -2));
+    expect(financialState().at(-1)).toEqual(before.at(-1));
+  });
+
+  it('clears and hides meal funding for UPI Lite, including restored invalid data', async () => {
+    const { store } = await boot();
+    const wallets = TestBed.inject(ConsumerWalletService);
+    await wallets.initialise();
+    const lite = await wallets.registerWallet({
+      providerId: 'upi-lite',
+      allowMealCouponFunding: true,
+    });
+    expect(lite.allowMealCouponFunding).toBe(false);
+    await wallets.deleteWalletIfEmpty(lite.id);
+    const wallet = await wallets.registerWallet({
+      providerId: 'amazon-pay',
+      allowMealCouponFunding: true,
+    });
+    const fixture = TestBed.createComponent(WalletsPage);
+    fixture.detectChanges();
+    const page = fixture.componentInstance;
+    page.editConsumerWallet(wallet);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('[formControlName="allowMealCouponFunding"]'),
+    ).not.toBeNull();
+    page.consumerForm.controls.providerId.setValue('upi-lite');
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    expect(page.consumerForm.controls.providerId.value).toBe('upi-lite');
+    expect(page.consumerForm.controls.allowMealCouponFunding.value).toBe(false);
+    expect(
+      fixture.nativeElement.querySelector('[formControlName="allowMealCouponFunding"]'),
+    ).toBeNull();
+    await wallets.updateWalletNames(wallet.id, {
+      providerId: 'upi-lite',
+      customName: '',
+      nickname: '',
+      allowMealCouponFunding: true,
+    });
+    expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
+      false,
+    );
+    const backup = JSON.parse(await database.exportBackupJson()) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    const row = backup.tables
+      .find((table) => table.name === 'consumer_wallets')!
+      .rows.find((item) => item['id'] === wallet.id)!;
+    row['payload'] = JSON.stringify({
+      ...JSON.parse(String(row['payload'])),
+      allowMealCouponFunding: true,
+    });
+    fixture.destroy();
+    await database.restoreBackupJson(JSON.stringify(backup));
+    await store.initialisePreferences();
+    await wallets.initialise();
+    expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
+      false,
+    );
+    const restored = rows('SELECT payload FROM consumer_wallets WHERE id=?', [wallet.id]);
+    expect(JSON.parse(String(restored[0]['payload'])).allowMealCouponFunding).toBe(false);
+  });
 
   async function recurringEditor(repeat: 'INFINITE' | `${number}` = 'INFINITE') {
     const result = await boot();
