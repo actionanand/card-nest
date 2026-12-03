@@ -1008,11 +1008,19 @@
                       "
                       (change)="setCardWalletLoadingFromEvent($event)"
                     />
-                    <span>This debit explicitly funded a consumer or FASTag wallet</span>
+                    <span>{{
+                      candidate.kind === 'PLUXEE_PURCHASE'
+                        ? 'This Pluxee debit funded a food purchase wallet'
+                        : 'This debit explicitly funded a consumer or FASTag wallet'
+                    }}</span>
                   </label>
                   @if (editor.controls.walletLoading.value) {
                     <app-select-picker
-                      label="Consumer or FASTag wallet destination"
+                      [label]="
+                        candidate.kind === 'PLUXEE_PURCHASE'
+                          ? 'Food purchase wallet destination'
+                          : 'Consumer or FASTag wallet destination'
+                      "
                       formControlName="walletDestination"
                       [options]="walletLoadingOptions('CARD')"
                       [searchable]="true"
@@ -1033,7 +1041,11 @@
                         [disabled]="!walletLoadingFormValid('CARD')"
                         (change)="confirmWalletLoading('CARD', $event)"
                       />
-                      <span>I confirm this source debit funded the selected wallet.</span>
+                      <span>{{
+                        candidate.kind === 'PLUXEE_PURCHASE'
+                          ? 'I confirm this Pluxee debit funded the selected food purchase wallet.'
+                          : 'I confirm this source debit funded the selected wallet.'
+                      }}</span>
                     </label>
                   }
                 </fieldset>

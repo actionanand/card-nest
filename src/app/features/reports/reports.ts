@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { ExportPeriod } from '../../core/models/export';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { displayBankAccountSuffix } from '../../core/services/bank-account-identifier';
@@ -322,6 +322,11 @@ export class ReportsPage {
     });
   });
   readonly visibleTrend = computed(() => this.trend().slice(this.trendPage() * this.trendPageSize, (this.trendPage() + 1) * this.trendPageSize));
+  readonly trendPageCount = computed(() => Math.max(1, Math.ceil(this.trend().length / this.trendPageSize)));
+  readonly trendRange = computed(() => {
+    const total = this.trend().length;
+    return { start: total ? this.trendPage() * this.trendPageSize + 1 : 0, end: Math.min((this.trendPage() + 1) * this.trendPageSize, total), total };
+  });
   readonly trendLabels = computed(() => this.visibleTrend().map((item) => item.label));
   readonly expenseTrendValues = computed(() => this.visibleTrend().map((item) => item.expense / 100));
   readonly remainingTrendValues = computed(() => this.visibleTrend().map((item) => item.remaining / 100));
@@ -331,7 +336,7 @@ export class ReportsPage {
   );
   readonly selectedCategoryValues = computed(() => {
     const categoryId = this.selectedCategoryId();
-    return this.selectedReportCycles().map((cycle) =>
+    return this.visibleTrend().map((cycle) =>
       this.store
         .consolidatedSpending()
         .filter(
@@ -343,6 +348,13 @@ export class ReportsPage {
           .reduce((sum, item) => sum + item.amountMinor / 100, 0),
     );
   });
+
+  constructor() {
+    effect(() => {
+      const lastPage = this.trendPageCount() - 1;
+      if (this.trendPage() > lastPage) this.trendPage.set(lastPage);
+    });
+  }
 
   money(value: number): string {
     return formatMoney(value, 'INR');
@@ -356,6 +368,10 @@ export class ReportsPage {
     this.selectedCycleKey.set(value);
     this.trendPage.set(0);
     this.selectedCategoryId.set(null);
+  }
+
+  goToTrendPage(page: number): void {
+    this.trendPage.set(Math.max(0, Math.min(this.trendPageCount() - 1, page)));
   }
 
   exportPdf(): void {

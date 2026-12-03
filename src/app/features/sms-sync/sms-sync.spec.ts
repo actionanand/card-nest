@@ -124,6 +124,15 @@ describe('SMS review privacy and explicit approval UI', () => {
     page.setCardWalletLoading(true);
     page.editor.controls.walletDestination.setValue('eligible');
     fixture.detectChanges();
+    const walletLoading = fixture.nativeElement.querySelector(
+      '.wallet-loading-review',
+    ) as HTMLElement;
+    expect(walletLoading.textContent).toContain('This Pluxee debit funded a food purchase wallet');
+    expect(walletLoading.textContent).toContain('Food purchase wallet destination');
+    expect(walletLoading.textContent).toContain(
+      'I confirm this Pluxee debit funded the selected food purchase wallet.',
+    );
+    expect(walletLoading.textContent).not.toContain('FASTag');
     expect(page.walletLoadingFormValid('CARD')).toBe(true);
     expect(page.walletLoadingApproved('CARD')).toBe(false);
     page.editor.controls.amount.setValue('125');

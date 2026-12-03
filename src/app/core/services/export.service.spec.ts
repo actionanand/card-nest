@@ -10,6 +10,7 @@ import {
 import { ExportDocument } from '../models/export';
 import { CardNestStore } from './card-nest-store';
 import { ExportService } from './export.service';
+import { createCardNestPdf, PDF_BRAND_NAME, pdfDocumentDefinition } from './pdf-document';
 import { ConsumerWalletService } from './consumer-wallet.service';
 import { SnackbarService } from './snackbar.service';
 import { formatMoney } from './money';
@@ -203,6 +204,11 @@ describe('ExportService own-account movements', () => {
     expect(report.summary.find((item) => item.label === 'Expense')?.value).toBe(
       formatMoney(20700, 'INR'),
     );
+    expect(report.summary.find((item) => item.label === 'Calculation period')?.value).toContain(
+      '2026',
+    );
+    expect(report.charts?.map((chart) => chart.kind)).toEqual(['bar', 'bar']);
+    expect(report.charts?.[0].datasets[0].values.reduce((sum, value) => sum + value, 0)).toBe(207);
     service.exportTransactionSelection('CSV', entries, 'May 2026', '2026-05', may);
     const content = String(csv.mock.calls[0][0]);
     expect(content).toContain('"Payment group ID"');
@@ -372,6 +378,76 @@ describe('ExportService own-account movements', () => {
       'cardnest-spending-analysis-2026-12-01-to-2026-12-02.pdf',
     );
   });
+  it('labels every exported PDF metadata field as Card Nest and embeds only valid PNG charts', async () => {
+    const report: ExportDocument = {
+      title: 'Report',
+      subtitle: 'Period',
+      generatedOn: 'Today',
+      summary: [{ label: 'Net', value: '₹1.00' }],
+      sections: [
+        { title: '<b>Unsafe</b>', headers: ['A'], rows: [{ cells: ['<script>x</script>'] }] },
+      ],
+      charts: [
+        {
+          title: 'valid',
+          kind: 'line',
+          labels: ['Jan'],
+          currency: 'INR',
+          datasets: [],
+          image: 'data:image/png;base64,YWJj',
+        },
+        {
+          title: 'invalid',
+          kind: 'line',
+          labels: [],
+          currency: 'INR',
+          datasets: [],
+          image: 'data:image/png;base64," onerror="alert(1)',
+        },
+      ],
+    };
+    const definition = pdfDocumentDefinition(report);
+    expect(definition.info).toMatchObject({
+      author: PDF_BRAND_NAME,
+      creator: PDF_BRAND_NAME,
+      producer: PDF_BRAND_NAME,
+      keywords: PDF_BRAND_NAME,
+      subject: `${PDF_BRAND_NAME} financial report`,
+    });
+    expect(JSON.stringify(definition.content)).toContain('data:image/png;base64,YWJj');
+    expect(JSON.stringify(definition.content)).not.toContain('onerror');
+    expect(PDF_BRAND_NAME).toBe('Card Nest');
+  });
+  it('writes Card Nest author, creator and producer into the generated PDF file', async () => {
+    const pdf = await createCardNestPdf({
+      title: 'Card Nest test report',
+      subtitle: 'Synthetic',
+      generatedOn: 'Today',
+      summary: [{ label: 'Net spending', value: formatMoney(12500, 'INR') }],
+      sections: [
+        {
+          title: 'Rows',
+          headers: ['Item', 'Amount'],
+          rows: [{ cells: ['Synthetic', formatMoney(12500, 'INR')] }],
+        },
+      ],
+    });
+    const bytes = new Uint8Array(await pdf.getBuffer());
+    const text = new TextDecoder('latin1').decode(bytes);
+    expect(text.startsWith('%PDF-')).toBe(true);
+    const infoValue = (key: string): string | undefined => {
+      const reference = new RegExp(`/${key} (\\d+) 0 R`).exec(text);
+      return reference
+        ? new RegExp(`\\n${reference[1]} 0 obj\\n\\(([^)]*)\\)`).exec(text)?.[1]
+        : undefined;
+    };
+    for (const key of ['Author', 'Creator', 'Producer', 'Keywords']) {
+      expect(infoValue(key)).toBe(PDF_BRAND_NAME);
+    }
+    expect(infoValue('Subject')).toBe(`${PDF_BRAND_NAME} financial report`);
+    expect(infoValue('Title')).toBe('Card Nest test report');
+    expect(text).not.toMatch(/pdfmake|PDFKit/i);
+  }, 30000);
   it('exports durable UPI Lite funded-principal reversals as dated expense contributions', () => {
     const loadDebit: CardTransaction = {
       ...payment,

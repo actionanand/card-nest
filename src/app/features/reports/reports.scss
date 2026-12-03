@@ -116,7 +116,10 @@
   margin-bottom: 1rem;
   overflow-x: auto;
 }
-.report-trend-pages { display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem; padding: 0.75rem; }
+.report-trend-range { margin: 0.75rem 0 0; text-align: center; }
+.report-trend-pages { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5rem; padding: 0.75rem; }
+.report-trend-pages .page-icon { width: 2.75rem; height: 2.75rem; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.report-trend-pages .page-icon:disabled { opacity: 0.4; cursor: not-allowed; }
 .trend-table-wrap table {
   width: 100%;
   border-collapse: collapse;

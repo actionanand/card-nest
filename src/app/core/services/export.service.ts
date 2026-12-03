@@ -1,10 +1,12 @@
 import { Service, inject } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
 import { NativeExport } from './native-export';
+import { createCardNestPdf, PDF_BRAND_NAME } from './pdf-document';
 import { CardTransaction, ConsumerWalletEvent, SourceTransfer } from '../models/domain';
 import { transferLabel } from './source-balance';
 import {
   ExportDocument,
+  ExportChart,
   ExportFormat,
   ExportPeriod,
   ExportRow,
@@ -208,6 +210,78 @@ export class ExportService {
       (item) => this.store.sourceName(item.sourceId),
       totalSpent,
     );
+    const charts: ExportChart[] = [];
+    for (let offset = 0; cycles.length > 1 && offset < cycles.length; offset += 12) {
+      const visibleCycles = cycles.slice(offset, offset + 12);
+      const labels = visibleCycles.map((cycle) => cycle.label);
+      const incomes = visibleCycles.map((cycle) => this.cycleIncome(cycle) / 100);
+      const expenses = visibleCycles.map(
+        (cycle) => sumConsolidatedSpending(financialEntries, cycle.startDate, cycle.endDate) / 100,
+      );
+      const suffix =
+        cycles.length > 12
+          ? ` (${offset + 1}-${offset + visibleCycles.length} of ${cycles.length})`
+          : '';
+      charts.push({
+        title: `Expense vs remaining money${suffix}`,
+        kind: 'line',
+        labels,
+        currency: 'INR',
+        datasets: [
+          { label: 'Expense', values: expenses, colour: '#d84a42' },
+          {
+            label: 'Remaining',
+            values: incomes.map((income, index) => income - expenses[index]),
+            colour: '#3b9b53',
+          },
+        ],
+      });
+      charts.push({
+        title: `Income vs expense${suffix}`,
+        kind: 'comparison',
+        labels,
+        currency: 'INR',
+        datasets: [
+          { label: 'Income', values: incomes, colour: '#397bd1' },
+          { label: 'Expense', values: expenses, colour: '#d84a42' },
+        ],
+      });
+    }
+    for (const [title, name] of [
+      [
+        'Spending by category',
+        (entry: ConsolidatedSpendingEntry) => this.categoryName(entry.categoryId),
+      ],
+      [
+        'Spending by payment source',
+        (entry: ConsolidatedSpendingEntry) => this.store.sourceName(entry.sourceId),
+      ],
+    ] as const) {
+      const totals = new Map<string, number>();
+      for (const entry of financialEntries)
+        totals.set(name(entry), (totals.get(name(entry)) ?? 0) + entry.amountMinor);
+      const items = [...totals]
+        .filter(([, amount]) => amount !== 0)
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+      for (let offset = 0; offset < items.length; offset += 12) {
+        const page = items.slice(offset, offset + 12);
+        const suffix =
+          items.length > 12 ? ` (${offset + 1}-${offset + page.length} of ${items.length})` : '';
+        charts.push({
+          title: `${title}${suffix}`,
+          kind: 'bar',
+          labels: page.map(([label]) => label),
+          currency: 'INR',
+          datasets: [
+            {
+              label: 'Net spending',
+              values: page.map(([, amount]) => amount / 100),
+              colour: '#28684e',
+            },
+          ],
+        });
+      }
+    }
     const sections: ExportSection[] = [
       {
         title: 'Income and expense by budget cycle',
@@ -246,6 +320,12 @@ export class ExportService {
       subtitle: selectedCycle?.label ?? this.periodLabel(period),
       generatedOn: this.generatedOn(),
       summary: [
+        {
+          label: 'Calculation period',
+          value: `${this.displayDate(cycles[0].startDate)} - ${this.displayDate(cycles.at(-1)!.endDate)}`,
+        },
+        { label: 'Period type', value: 'Budget cycle' },
+        { label: 'Cycle start day', value: String(this.store.budgetCycleStartDay()) },
         { label: 'Tracked income', value: this.money(totalIncome) },
         { label: 'Expense', value: this.money(totalSpent) },
         {
@@ -265,6 +345,7 @@ export class ExportService {
         },
       ],
       sections,
+      charts,
     };
     void this.deliverPdf(
       document,
@@ -685,27 +766,107 @@ export class ExportService {
   }
 
   private async deliverPdf(document: ExportDocument, filename: string): Promise<void> {
+    let pdf: Awaited<ReturnType<typeof createCardNestPdf>>;
+    try {
+      pdf = await createCardNestPdf(await this.renderPdfCharts(document));
+    } catch {
+      this.snackbar.show('Unable to create the PDF.', 'WARNING');
+      return;
+    }
     if (this.isAndroid()) {
+      let data: string;
+      try {
+        data = await pdf.getBase64();
+      } catch {
+        this.snackbar.show('Unable to create the PDF.', 'WARNING');
+        return;
+      }
       await this.nativeExport(
-        () =>
-          NativeExport.exportPdf({
-            filename,
-            content: JSON.stringify(document),
-            title: document.title,
-          }),
+        () => NativeExport.exportPdf({ filename, data, title: PDF_BRAND_NAME }),
         'PDF',
       );
       return;
     }
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      this.snackbar.show('Allow pop-ups to create the PDF.', 'WARNING');
-      return;
+    try {
+      this.downloadFile(await pdf.getBlob(), filename);
+      this.snackbar.show('PDF downloaded.');
+    } catch {
+      this.snackbar.show('Unable to create the PDF.', 'WARNING');
     }
-    printWindow.document.write(this.documentHtml(document));
-    printWindow.document.close();
-    window.setTimeout(() => printWindow.print(), 350);
-    this.snackbar.show('PDF opened. Choose Save as PDF in the print dialog.');
+  }
+
+  private async renderPdfCharts(report: ExportDocument): Promise<ExportDocument> {
+    if (!report.charts?.length) return report;
+    const { default: Chart } = await import('chart.js/auto');
+    const palette = [
+      '#176b5b',
+      '#d45c3d',
+      '#2f6dba',
+      '#9c6a14',
+      '#7b5195',
+      '#328a74',
+      '#ba4964',
+      '#577f2d',
+      '#a65323',
+      '#4561a8',
+    ];
+    const charts: ExportChart[] = [];
+    for (const chart of report.charts) {
+      const canvas = globalThis.document.createElement('canvas');
+      canvas.width = 1200;
+      canvas.height = chart.kind === 'pie' || chart.kind === 'bar' ? 700 : 560;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Chart canvas is unavailable.');
+      const type = chart.kind === 'line' ? 'line' : chart.kind === 'pie' ? 'pie' : 'bar';
+      const instance = new Chart(context, {
+        type,
+        data: {
+          labels: [...chart.labels],
+          datasets: chart.datasets.map((dataset) => ({
+            label: dataset.label,
+            data: [...dataset.values],
+            borderColor: dataset.colour,
+            backgroundColor:
+              chart.kind === 'pie'
+                ? chart.labels.map(
+                    (_, index) => chart.segmentColours?.[index] ?? palette[index % palette.length],
+                  )
+                : dataset.colour,
+            borderDash: dataset.dashed ? [8, 5] : [],
+            pointRadius: dataset.dashed ? 0 : 3,
+            fill: false,
+            tension: 0.25,
+          })),
+        },
+        options: {
+          responsive: false,
+          animation: false,
+          indexAxis: chart.kind === 'bar' ? 'y' : 'x',
+          plugins: {
+            legend: {
+              display: chart.kind === 'pie' || chart.datasets.length > 1,
+              position: chart.kind === 'pie' ? 'right' : 'top',
+              labels: { color: '#14271e', font: { size: 15 } },
+            },
+            tooltip: { enabled: false },
+          },
+          ...(chart.kind === 'pie'
+            ? {}
+            : {
+                scales: {
+                  x: { ticks: { color: '#14271e', font: { size: 14 } } },
+                  y: { ticks: { color: '#14271e', font: { size: 14 } } },
+                },
+              }),
+        },
+      });
+      try {
+        charts.push({ ...chart, image: instance.toBase64Image('image/png') });
+      } finally {
+        instance.destroy();
+      }
+    }
+    return { ...report, charts };
   }
 
   private async deliverCsv(content: string, filename: string, title: string): Promise<void> {
@@ -713,7 +874,12 @@ export class ExportService {
       await this.nativeExport(() => NativeExport.exportCsv({ filename, content, title }), 'CSV');
       return;
     }
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+    this.downloadFile(new Blob([content], { type: 'text/csv;charset=utf-8' }), filename);
+    this.snackbar.show('CSV downloaded.');
+  }
+
+  private downloadFile(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = filename;
@@ -721,8 +887,7 @@ export class ExportService {
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    this.snackbar.show('CSV downloaded.');
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   private async nativeExport(
@@ -741,31 +906,6 @@ export class ExportService {
     } catch {
       this.snackbar.show(`Unable to export ${kind}.`, 'WARNING');
     }
-  }
-
-  private documentHtml(report: ExportDocument): string {
-    const sections = report.sections
-      .map(
-        (section) =>
-          `<section><div class="section-title"><h2>${this.html(section.title)}</h2>${
-            section.stats?.length
-              ? `<p>${section.stats.map((item) => `${this.html(item.label)}: <strong>${this.html(item.value)}</strong>`).join(' &nbsp; ')}</p>`
-              : ''
-          }</div><table><thead><tr>${section.headers.map((header) => `<th>${this.html(header)}</th>`).join('')}</tr></thead><tbody>${
-            section.rows.length
-              ? section.rows
-                  .map(
-                    (row) =>
-                      `<tr class="${row.state ?? 'normal'}">${row.cells.map((cell) => `<td>${this.html(cell)}</td>`).join('')}</tr>`,
-                  )
-                  .join('')
-              : `<tr><td colspan="${section.headers.length}">No data in this period.</td></tr>`
-          }</tbody></table></section>`,
-      )
-      .join('');
-    return `<!doctype html><html><head><meta charset="utf-8"><title>${this.html(report.title)}</title><style>
-@page{size:A4 portrait;margin:12mm}*{box-sizing:border-box}body{margin:0;color:#14271e;font:8.5px/1.35 Arial,sans-serif}.brand{padding-bottom:12px;border-bottom:3px solid #28684e}.brand h1{margin:0;font:700 21px Georgia,serif}.brand p{margin:4px 0 0;color:#587066}.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:7px;margin:12px 0}.summary div{padding:9px;border:1px solid #d8e2dc;border-radius:8px;background:#f5f8f5}.summary strong{display:block;color:#28684e;font-size:13px}.summary span{color:#587066}section{margin:13px 0;break-inside:auto}.section-title{display:flex;align-items:end;justify-content:space-between;gap:10px;margin-bottom:5px}.section-title h2{margin:0;font:700 14px Georgia,serif}.section-title p{margin:0;color:#587066}table{width:100%;border-collapse:collapse;table-layout:fixed}th{padding:6px 4px;background:#28684e;color:#fff;text-align:left}td{padding:5px 4px;border-bottom:1px solid #dfe7e2;overflow-wrap:anywhere}tr:nth-child(even) td{background:#f5f8f5}tr.credit td:last-child{color:#197447;font-weight:700}tr.warning td{color:#a1342e}.footer{margin-top:16px;padding-top:7px;border-top:1px solid #d8e2dc;color:#587066;text-align:center}thead{display:table-header-group}@media print{section{break-inside:auto}}
-</style></head><body><header class="brand"><h1>${this.html(report.title)}</h1><p>${this.html(report.subtitle)} &middot; Generated ${this.html(report.generatedOn)}</p></header><div class="summary">${report.summary.map((item) => `<div><strong>${this.html(item.value)}</strong><span>${this.html(item.label)}</span></div>`).join('')}</div>${sections}<footer class="footer">CardNest &middot; Private, local-first money tracking</footer></body></html>`;
   }
 
   private inPeriod(
@@ -891,15 +1031,6 @@ export class ExportService {
 
   private csvCell(value: string): string {
     return `"${value.replaceAll('"', '""')}"`;
-  }
-
-  private html(value: string): string {
-    return value
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;')
-      .replaceAll("'", '&#039;');
   }
 
   private isAndroid(): boolean {

@@ -29,7 +29,7 @@ test('backup delivery validates a complete encrypted envelope and writes only a 
 test('the chooser grants temporary read access through the existing nonexported provider', () => {
   const share = plugin.slice(
     plugin.indexOf('private void share('),
-    plugin.indexOf('private void writePdf'),
+    plugin.indexOf('private static class SavedExport'),
   );
   assert.ok(share.includes('Intent.ACTION_SEND'));
   assert.ok(share.includes('Intent.EXTRA_STREAM'));

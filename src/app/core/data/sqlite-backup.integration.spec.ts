@@ -3257,6 +3257,7 @@ describe('Durable first-run data, additive read migration and private portable b
       },
     }));
     vi.mocked(CapacitorSQLite.execute).mockImplementation(async (options) => {
+      if (!options.statements) throw new Error('Execute: Must provide raw SQL statements');
       if (options.transaction) sql.exec('BEGIN');
       try {
         sql.exec(options.statements!);
@@ -3300,6 +3301,31 @@ describe('Durable first-run data, additive read migration and private portable b
   afterEach(() => {
     sql.close();
     vi.restoreAllMocks();
+  });
+  it('restores an encrypted backup and clears data when no wallet events exist', async () => {
+    await database.initialise();
+    await database.run(
+      "INSERT INTO app_preferences(key,encrypted_value) VALUES('restore-test','original')",
+    );
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('Blob', NodeBlob);
+    try {
+      const backups = TestBed.inject(BackupService);
+      const backup = await backups.create('synthetic-restore-passphrase');
+      await database.run(
+        "UPDATE app_preferences SET encrypted_value='changed' WHERE key='restore-test'",
+      );
+      await backups.restore(backup.contents, 'synthetic-restore-passphrase');
+      expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='restore-test'")).toEqual([
+        { encrypted_value: 'original' },
+      ]);
+      await database.deleteAllData();
+      expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='restore-test'")).toEqual(
+        [],
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it('round-trips consumer-wallet events, FIFO allocations, FASTag identity and cloned recharge history', async () => {
     await database.initialise();

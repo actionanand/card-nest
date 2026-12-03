@@ -127,10 +127,13 @@
           }
         </tbody>
       </table>
+      <p class="report-trend-range" aria-live="polite">Cycles {{ trendRange().start }}&ndash;{{ trendRange().end }} of {{ trendRange().total }}</p>
       <div class="report-trend-pages">
-        <button class="btn" type="button" [disabled]="trendPage() === 0" (click)="trendPage.set(trendPage() - 1)">Previous</button>
-        <span>Page {{ trendPage() + 1 }}</span>
-        <button class="btn" type="button" [disabled]="(trendPage() + 1) * trendPageSize >= trend().length" (click)="trendPage.set(trendPage() + 1)">Next</button>
+        <button class="btn page-icon" type="button" aria-label="First report page" title="First page" [disabled]="trendPage() === 0" (click)="goToTrendPage(0)"><app-icon name="chevrons_left" /></button>
+        <button class="btn page-icon" type="button" aria-label="Previous report page" title="Previous page" [disabled]="trendPage() === 0" (click)="goToTrendPage(trendPage() - 1)"><app-icon name="chevron_left" /></button>
+        <span>Page {{ trendPage() + 1 }} of {{ trendPageCount() }}</span>
+        <button class="btn page-icon" type="button" aria-label="Next report page" title="Next page" [disabled]="trendPage() + 1 >= trendPageCount()" (click)="goToTrendPage(trendPage() + 1)"><app-icon name="chevron_right" /></button>
+        <button class="btn page-icon" type="button" aria-label="Last report page" title="Last page" [disabled]="trendPage() + 1 >= trendPageCount()" (click)="goToTrendPage(trendPageCount() - 1)"><app-icon name="chevrons_right" /></button>
       </div>
     </div>
   }

@@ -148,15 +148,16 @@ The native scheduler follows the proven reference-app pattern but batches CardNe
 
 ## Native PDF and CSV export
 
-The browser build opens a portrait A4 print-ready report for **Save as PDF** and downloads CSV with the browser download API. Android does not open a browser tab. The generated `CardNestExport` Capacitor plugin:
+The browser and Android builds generate the same PDF in Angular with `pdfmake` (lazy-loaded), so PDF metadata is identical on both platforms. The browser downloads PDF and CSV with the Blob download API. Android does not open a browser tab. The generated `CardNestExport` Capacitor plugin:
 
-1. Receives structured report sections from Angular.
-2. Draws paginated portrait A4 pages at 595 x 842 PDF points with Android `PdfDocument`.
-3. Writes PDF or UTF-8 CSV output only to the app's private cache.
-4. Exposes that one file through a non-exported `FileProvider`.
-5. Opens Android's native chooser so the user can save or share it.
+1. Receives the finished PDF as base64 (or the UTF-8 CSV text) from Angular and verifies the `%PDF-` signature.
+2. Writes the file only to the app's private cache; the plugin no longer draws PDFs itself.
+3. Exposes that one file through a non-exported `FileProvider`.
+4. Opens Android's native chooser so the user can save or share it.
 
-The cache provider grants read access only to the chosen receiving app. Exports contain masked source/card descriptions and never include full card numbers, CVVs, PINs, encrypted secret fields, or notification data. No storage permission and no additional npm package are required.
+PDF author, creator, producer, subject and keywords are set from `PDF_BRAND_NAME` in `src/app/core/services/pdf-document.ts` (currently `Card Nest`). Change that single constant to rename them everywhere.
+
+The cache provider grants read access only to the chosen receiving app. Exports contain masked source/card descriptions and never include full card numbers, CVVs, PINs, encrypted secret fields, or notification data. No storage permission is required.
 
 ## Local Android workflow
 

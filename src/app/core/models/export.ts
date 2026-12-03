@@ -19,10 +19,26 @@ export interface ExportSection {
   readonly rows: readonly ExportRow[];
 }
 
+export interface ExportChart {
+  readonly title: string;
+  readonly kind: 'line' | 'column' | 'bar' | 'pie' | 'comparison';
+  readonly labels: readonly string[];
+  readonly datasets: readonly {
+    readonly label: string;
+    readonly values: readonly number[];
+    readonly colour: string;
+    readonly dashed?: boolean;
+  }[];
+  readonly segmentColours?: readonly string[];
+  readonly currency: string;
+  readonly image?: string;
+}
+
 export interface ExportDocument {
   readonly title: string;
   readonly subtitle: string;
   readonly generatedOn: string;
   readonly summary: readonly ExportSummaryItem[];
   readonly sections: readonly ExportSection[];
+  readonly charts?: readonly ExportChart[];
 }

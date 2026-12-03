@@ -415,18 +415,20 @@ export class SqliteDatabase {
     const orderedEvents = this.orderWalletEventsForRestore(
       (eventRows.values ?? []) as Record<string, unknown>[],
     );
-    await CapacitorSQLite.execute({
-      database: this.databaseName,
-      transaction: false,
-      statements: orderedEvents
-        .slice()
-        .reverse()
-        .map(
-          (event) =>
-            `DELETE FROM consumer_wallet_events WHERE id='${String(event['id']).replaceAll("'", "''")}'`,
-        )
-        .join(';\n'),
-    });
+    if (orderedEvents.length) {
+      await CapacitorSQLite.execute({
+        database: this.databaseName,
+        transaction: false,
+        statements: orderedEvents
+          .slice()
+          .reverse()
+          .map(
+            (event) =>
+              `DELETE FROM consumer_wallet_events WHERE id='${String(event['id']).replaceAll("'", "''")}'`,
+          )
+          .join(';\n'),
+      });
+    }
     await CapacitorSQLite.run({
       database: this.databaseName,
       statement: 'DELETE FROM consumer_wallets',
