@@ -223,6 +223,33 @@ describe('ExportService own-account movements', () => {
     );
   });
 
+  it('exports the exact overview cycles, including empty months and their chart values', () => {
+    transactionEntries.set([
+      {
+        ...payment,
+        id: 'synthetic-purchase',
+        type: 'PURCHASE',
+        transactionDate: '2026-05-10',
+        amountMinor: 12500,
+        categoryId: 'other',
+      },
+    ]);
+    const cycles = [
+      { key: '2026-03-01', label: 'March', startDate: '2026-03-01', endDate: '2026-03-31', offset: 2 },
+      { key: '2026-04-01', label: 'April', startDate: '2026-04-01', endDate: '2026-04-30', offset: 1 },
+      { key: '2026-05-01', label: 'May', startDate: '2026-05-01', endDate: '2026-05-31', offset: 0 },
+    ];
+    service.exportStatistics('THREE', undefined, cycles);
+    const report = pdf.mock.calls[0][0] as ExportDocument;
+    expect(report.sections[0].rows.map((row) => row.cells[0])).toEqual(['March', 'April', 'May']);
+    expect(report.charts?.[0].labels).toEqual(['March', 'April', 'May']);
+    expect(report.charts?.[0].datasets[0].values).toEqual([0, 0, 125]);
+    expect(report.summary.find((item) => item.label === 'Expense')?.value).toBe(
+      formatMoney(12500, 'INR'),
+    );
+    expect(pdf.mock.calls[0][1]).toBe('cardnest-stats-three.pdf');
+  });
+
   it('exports a transfers-only month by its range and source filter, each movement once', () => {
     service.exportTransactionSelection('CSV', [], 'May 2026', '2026-05', {
       ...may,

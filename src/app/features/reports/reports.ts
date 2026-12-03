@@ -90,7 +90,9 @@ export class ReportsPage {
     const period = this.selectedRangePeriod();
     if (!period) return [this.selectedCycle()];
     const count = period === 'ALL' ? this.availableCycles().length : this.periodCount(period);
-    return this.availableCycles().slice(0, count).reverse();
+    // Fixed-length presets include empty historical cycles, just like the PDF.
+    if (period === 'ALL') return [...this.availableCycles()].reverse();
+    return Array.from({ length: count }, (_, index) => this.cycleForOffset(count - index - 1));
   });
 
   readonly selectedPeriodLabel = computed(() => {
@@ -381,7 +383,7 @@ export class ReportsPage {
     }
     const period = this.selectedRangePeriod();
     if (period) {
-      this.exporter.exportStatistics(period);
+      this.exporter.exportStatistics(period, undefined, this.selectedReportCycles());
       return;
     }
     this.exporter.exportStatisticsForCycle(this.selectedCycle());

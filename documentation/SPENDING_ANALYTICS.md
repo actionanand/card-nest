@@ -4,6 +4,8 @@ The Stats & Budget page has three sections: Overview, Spending analysis, and Bud
 
 ## Periods
 
+Overview fixed-length presets show all 3, 6 or 12 requested budget cycles, including cycles with no recorded spending. All recorded cycles still begin with the earliest recorded history. Overview PDF export uses the exact same resolved cycles as the screen, regardless of chart pagination.
+
 Calendar month boundaries are the first and last local calendar dates. By default, spending analysis uses the globally configured budget-cycle start day; the Filters popup can instead select calendar months. Reset returns the draft to the global cycle default. For example, a cycle starting on the 25th runs through the 24th of the following month. Last 3, 6, and 12 month presets include the current partial month/cycle and preceding periods. Current and previous period comparisons use equal elapsed dates for an incomplete current period. Custom date boundaries are inclusive. Month ranges include both selected months; in cycle mode each selected month identifies the cycle's start month. All time begins at the earliest available consolidated spending date and includes the latest available date (or today when later). Dates use the device-local calendar and the global display date format.
 
 ## Filters

@@ -168,8 +168,12 @@ export class ExportService {
     void this.deliverPdf(document, `${filename}.pdf`);
   }
 
-  exportStatistics(period: ExportPeriod, selectedCycle?: StatisticsCycleRange): void {
-    const cycles = selectedCycle ? [selectedCycle] : this.cycles(period);
+  exportStatistics(
+    period: ExportPeriod,
+    selectedCycle?: StatisticsCycleRange,
+    selectedCycles?: readonly StatisticsCycleRange[],
+  ): void {
+    const cycles = selectedCycle ? [selectedCycle] : selectedCycles ?? this.cycles(period);
     const financialEntries = this.store
       .consolidatedSpending()
       .filter((entry) =>
@@ -317,7 +321,11 @@ export class ExportService {
     ];
     const document: ExportDocument = {
       title: 'CardNest spending and budget report',
-      subtitle: selectedCycle?.label ?? this.periodLabel(period),
+      subtitle:
+        selectedCycle?.label ??
+        (period === 'ALL'
+          ? this.periodLabel(period)
+          : `${this.displayDate(cycles[0].startDate)} - ${this.displayDate(cycles.at(-1)!.endDate)}`),
       generatedOn: this.generatedOn(),
       summary: [
         {
