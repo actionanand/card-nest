@@ -47,6 +47,7 @@ describe('Parking Memo dialogs and sections', () => {
     eligibleActivities: () => [],
     chargeActivity: () => undefined,
     activityRange: () => ({ from: '2026-12-11', to: '2026-12-13' }),
+    isActivityAssigned: vi.fn(() => false),
   };
   beforeEach(() => {
     vi.clearAllMocks();
@@ -193,19 +194,109 @@ describe('Parking Memo dialogs and sections', () => {
     expect(page.vehicleForm.controls.registrationNumber.value).toBe('KA 01 AB 1234');
   });
 
-  it('uses IST for default parking date/time and interprets entered times as IST', async () => {
+  it.each([
+    ['Asia/Kolkata', '2026-12-13', '01:30'],
+    ['UTC', '2026-12-12', '20:00'],
+    ['America/Los_Angeles', '2026-12-12', '12:00'],
+    ['Europe/London', '2026-12-12', '20:00'],
+  ])(
+    'uses the %s device timezone for default and entered parking times',
+    async (timeZone, date, time) => {
+      const native = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
+        this: Intl.DateTimeFormat,
+      ) {
+        return { ...native.call(this), timeZone } as Intl.ResolvedDateTimeFormatOptions;
+      });
+      const fixture = TestBed.createComponent(ParkingMemo);
+      fixture.detectChanges();
+      const page = fixture.componentInstance;
+      const instant = new Date('2026-12-12T20:00:00Z');
+      expect(page.localDate(instant)).toBe(date);
+      expect(page.localTime(instant)).toBe(time);
+      page.openPark();
+      page.parkForm.patchValue({ placeName: 'Mall', date, time });
+      await page.submitParking();
+      expect(service.parkVehicle).toHaveBeenCalledWith(
+        expect.objectContaining({ startTimestamp: '2026-12-12T20:00:00.000Z' }),
+      );
+      vi.restoreAllMocks();
+    },
+  );
+
+  it('defaults a Self vehicle changing ownership to one week and preserves explicit policies', () => {
     const fixture = TestBed.createComponent(ParkingMemo);
-    fixture.detectChanges();
     const page = fixture.componentInstance;
-    const instant = new Date('2026-12-12T20:00:00Z');
-    expect(page.localDate(instant)).toBe('2026-12-13');
-    expect(page.localTime(instant)).toBe('01:30');
-    page.openPark();
-    page.parkForm.patchValue({ placeName: 'Mall', date: '2026-12-13', time: '01:30' });
-    await page.submitParking();
-    expect(service.parkVehicle).toHaveBeenCalledWith(
-      expect.objectContaining({ startTimestamp: '2026-12-12T20:00:00.000Z' }),
-    );
+    page.openVehicle(vehicle);
+    page.vehicleForm.controls.ownership.setValue('RENTED');
+    expect(page.vehicleForm.controls.archiveDuration.value).toBe('1_WEEK');
+    page.openVehicle({ ...vehicle, ownership: 'RELATIVE', archiveDuration: '2_WEEKS' });
+    expect(page.vehicleForm.controls.archiveDuration.value).toBe('2_WEEKS');
+    page.openVehicle({ ...vehicle, ownership: 'RENTED', archiveDuration: 'KEEP_ACTIVE' });
+    expect(page.vehicleForm.controls.archiveDuration.value).toBe('KEEP_ACTIVE');
+  });
+
+  it('shows automatic archive indicators only for manual Relative/Rented vehicles', () => {
+    const fixture = TestBed.createComponent(ParkingMemo);
+    const page = fixture.componentInstance;
+    const now = Date.now();
+    page.elapsedNow.set(now);
+    const rented = (deadlineMs: number): ParkingVehicle => ({
+      ...vehicle,
+      ownership: 'RENTED',
+      archiveDuration: '1_WEEK',
+      archiveDeadline: new Date(deadlineMs).toISOString(),
+    });
+    expect(page.archiveIndicator(rented(now + 5 * 86_400_000))).toMatch(/^Archives in [45] days$/);
+    expect(page.archiveIndicator(rented(now - 1000))).toBe('Archives today');
+    expect(
+      page.archiveIndicator({ ...vehicle, ownership: 'RELATIVE', archiveDuration: 'KEEP_ACTIVE' }),
+    ).toBe('Keep active');
+    expect(page.archiveIndicator(vehicle)).toBeNull();
+    expect(
+      page.archiveIndicator({ ...rented(now + 86_400_000), fastagSourceId: 'tag' }),
+    ).toBeNull();
+    sessions.set([
+      {
+        id: 'parked',
+        vehicleId: 'manual',
+        active: true,
+        snapshot: { ...vehicle },
+        placeName: 'Depot',
+        startTimestamp: new Date(now - 3600_000).toISOString(),
+        chargeStatus: 'UNASSIGNED',
+        createdAt: 'now',
+        updatedAt: 'now',
+      },
+    ]);
+    expect(page.archiveIndicator(rented(now - 1000))).toBe('Archives after parking closes');
+  });
+
+  it('treats manual and FASTag profiles with the same registration as one parked vehicle', () => {
+    const manual = { ...vehicle, normalizedRegistration: 'INT123' };
+    const tag: ParkingVehicle = {
+      ...vehicle,
+      id: 'tag-profile',
+      fastagSourceId: 'tag',
+      normalizedRegistration: 'INT123',
+    };
+    vehicles.set([manual, tag]);
+    sessions.set([
+      {
+        id: 'parked',
+        vehicleId: 'manual',
+        active: true,
+        snapshot: { ...vehicle },
+        placeName: 'Depot',
+        startTimestamp: new Date(Date.now() - 60_000).toISOString(),
+        chargeStatus: 'UNASSIGNED',
+        createdAt: 'now',
+        updatedAt: 'now',
+      },
+    ]);
+    const page = TestBed.createComponent(ParkingMemo).componentInstance;
+    expect(page.hasActiveParking(tag)).toBe(true);
+    expect(page.availableVehicles()).toEqual([]);
   });
 
   it('shows history as one collapsed summary line with details on expand', async () => {
@@ -231,7 +322,7 @@ describe('Parking Memo dialogs and sections', () => {
     ) as HTMLDetailsElement;
     expect(details.open).toBe(false);
     expect(details.querySelector('summary')?.textContent).toContain('Depot');
-    expect(details.querySelector('summary')?.textContent).toContain('No charge');
+    expect(details.querySelector('summary')?.textContent).toContain('Not assigned');
   });
 
   it('preserves start timestamp seconds on metadata-only parking edits', async () => {

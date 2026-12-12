@@ -66,6 +66,75 @@ export function currentLocalCalendar(instant = new Date()): LocalCalendar {
   }
 }
 
+function timeZoneOffsetMs(instant: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    calendar: 'gregory',
+    numberingSystem: 'latn',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(instant));
+  const value = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const wall = Date.UTC(
+    value('year'),
+    value('month') - 1,
+    value('day'),
+    value('hour'),
+    value('minute'),
+    value('second'),
+  );
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * Converts a wall-clock date/time in a timezone to an instant. Repeated DST times resolve to the
+ * earlier instant; skipped DST times move forward by the transition gap.
+ */
+export function zonedWallTimeToInstant(
+  dateIso: string,
+  time: string,
+  timeZone = resolveDeviceTimeZone(),
+): Date {
+  const [year, month, day] = dateIso.split('-').map(Number);
+  const [hour, minute, second = 0] = time.split(':').map(Number);
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (!Number.isFinite(wall)) return new Date(Number.NaN);
+  try {
+    const dayMs = 86_400_000;
+    const offsets = [
+      timeZoneOffsetMs(wall - dayMs, timeZone),
+      timeZoneOffsetMs(wall + dayMs, timeZone),
+    ];
+    const valid = offsets
+      .map((offset) => wall - offset)
+      .filter((candidate, index) => timeZoneOffsetMs(candidate, timeZone) === offsets[index]);
+    return new Date(valid.length ? Math.min(...valid) : wall - Math.min(...offsets));
+  } catch {
+    return new Date(wall - IST_OFFSET_MS);
+  }
+}
+
+/** Whole calendar days from one ISO date to another, independent of DST. */
+export function calendarDayDifference(fromIso: string, toIso: string): number {
+  const toUtc = (iso: string) => {
+    const [year, month, day] = iso.split('-').map(Number);
+    return Date.UTC(year, month - 1, day);
+  };
+  return Math.round((toUtc(toIso) - toUtc(fromIso)) / 86_400_000);
+}
+
+/** ISO calendar date shifted by whole days, independent of DST. */
+export function addIsoCalendarDays(iso: string, days: number): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 @Service()
 export class DeviceCalendarClock {
   readonly calendar = signal(currentLocalCalendar());

@@ -286,6 +286,21 @@
   background: var(--surface-alt);
   font-size: 0.78rem;
 }
+.vehicle-chips .archive-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.archive-chip app-icon {
+  width: 13px;
+  height: 13px;
+}
+.activity-options button.assigned {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
 .vehicle-warning {
   margin: 0;
   padding: 0.45rem 0.6rem;

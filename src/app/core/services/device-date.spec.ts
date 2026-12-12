@@ -1,5 +1,57 @@
 import { TestBed } from '@angular/core/testing';
-import { currentLocalCalendar, DeviceCalendarClock, resolveDeviceTimeZone } from './device-date';
+import {
+  addIsoCalendarDays,
+  calendarDayDifference,
+  currentLocalCalendar,
+  DeviceCalendarClock,
+  resolveDeviceTimeZone,
+  zonedWallTimeToInstant,
+} from './device-date';
+
+describe('device wall-clock conversion', () => {
+  const nativeOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['Asia/Kolkata', '2026-12-13', '01:30', '2026-12-12T20:00:00.000Z'],
+    ['UTC', '2026-12-13', '01:30', '2026-12-13T01:30:00.000Z'],
+    ['America/Los_Angeles', '2026-12-12', '17:00', '2026-12-13T01:00:00.000Z'],
+    ['America/New_York', '2026-07-01', '09:15', '2026-07-01T13:15:00.000Z'],
+    // Skipped spring-forward times move forward; repeated fall-back times use the earlier instant.
+    ['America/New_York', '2026-03-08', '02:30', '2026-03-08T07:30:00.000Z'],
+    ['America/New_York', '2026-11-01', '01:30', '2026-11-01T05:30:00.000Z'],
+    ['Europe/London', '2026-03-29', '01:30', '2026-03-29T01:30:00.000Z'],
+    ['Europe/London', '2026-10-25', '01:30', '2026-10-25T00:30:00.000Z'],
+  ])('converts %s %s %s to one unambiguous instant', (timeZone, date, time, expected) => {
+    expect(zonedWallTimeToInstant(date, time, timeZone).toISOString()).toBe(expected);
+  });
+
+  it('defaults to the device timezone and round-trips with the device calendar', () => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
+      this: Intl.DateTimeFormat,
+    ) {
+      return {
+        ...nativeOptions.call(this),
+        timeZone: 'America/Los_Angeles',
+      } as Intl.ResolvedDateTimeFormatOptions;
+    });
+    const instant = zonedWallTimeToInstant('2026-12-31', '23:45');
+    expect(instant.toISOString()).toBe('2027-01-01T07:45:00.000Z');
+    expect(currentLocalCalendar(instant)).toMatchObject({
+      dateIso: '2026-12-31',
+      timeOfDay: '23:45:00',
+    });
+    expect(Number.isNaN(zonedWallTimeToInstant('', '').getTime())).toBe(true);
+  });
+
+  it('does calendar-day arithmetic without DST drift', () => {
+    expect(addIsoCalendarDays('2026-03-08', 1)).toBe('2026-03-09');
+    expect(addIsoCalendarDays('2026-12-31', 1)).toBe('2027-01-01');
+    expect(addIsoCalendarDays('2026-03-01', -1)).toBe('2026-02-28');
+    expect(calendarDayDifference('2026-03-07', '2026-03-09')).toBe(2);
+    expect(calendarDayDifference('2026-11-02', '2026-10-31')).toBe(-2);
+  });
+});
 
 describe('device-local calendar with IST fallback', () => {
   const nativeOptions = Intl.DateTimeFormat.prototype.resolvedOptions;

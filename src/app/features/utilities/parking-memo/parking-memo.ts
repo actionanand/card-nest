@@ -7,7 +7,12 @@ import { AppIcon } from '../../../shared/app-icon';
 import { AppSelectOption, AppSelectPicker } from '../../../shared/app-select-picker';
 import { SnackbarService } from '../../../core/services/snackbar.service';
 import { DateFormatService } from '../../../core/services/date-format.service';
-import { indiaTimeOfDay, indiaTodayIso } from '../../../core/services/india-date';
+import {
+  calendarDayDifference,
+  currentLocalCalendar,
+  resolveDeviceTimeZone,
+  zonedWallTimeToInstant,
+} from '../../../core/services/device-date';
 import { ParkingMemoService, EligibleParkingActivity } from './parking-memo.service';
 import {
   ParkingArchiveDuration,
@@ -70,14 +75,19 @@ export class ParkingMemo implements OnInit, OnDestroy {
   readonly editingSession = signal<ParkingSession | null>(null);
   readonly historyVehicleOptions = computed(() => {
     const profiles = new Map<string, string>();
-    for (const session of this.parking.history())
+    for (const session of this.parking.history()) {
+      const current = this.parking
+        .vehicles()
+        .find((vehicle) => vehicle.id === this.historyVehicleKey(session));
       profiles.set(
-        session.snapshot.vehicleId ?? session.id,
-        session.snapshot.displayName ||
+        this.historyVehicleKey(session),
+        (current && this.vehicleName(current)) ||
+          session.snapshot.displayName ||
           session.snapshot.registrationNumber ||
           session.snapshot.ownerName ||
           'Vehicle',
       );
+    }
     return [
       { value: '', label: 'All vehicles' },
       ...Array.from(profiles, ([value, label]) => ({ value, label })),
@@ -167,10 +177,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
   readonly historyResults = computed(() => {
     const search = this.historySearch().trim().toLowerCase();
     return this.parking.history().filter((session) => {
-      if (
-        this.historyVehicle() &&
-        (session.snapshot.vehicleId ?? session.id) !== this.historyVehicle()
-      )
+      if (this.historyVehicle() && this.historyVehicleKey(session) !== this.historyVehicle())
         return false;
       if (!search) return true;
       const values = [
@@ -219,8 +226,34 @@ export class ParkingMemo implements OnInit, OnDestroy {
     }
   }
 
+  /** Linked profiles move sessions to the surviving vehicle; deleted vehicles fall back to the snapshot. */
+  historyVehicleKey(session: ParkingSession): string {
+    return session.vehicleId ?? session.snapshot.vehicleId ?? session.id;
+  }
+
+  /** Same registration under a manual and a FASTag profile is one physical vehicle. */
   hasActiveParking(vehicle: ParkingVehicle): boolean {
-    return this.parking.activeSessions().some((session) => session.vehicleId === vehicle.id);
+    return this.parking.activeSessions().some((session) => {
+      if (session.vehicleId === vehicle.id) return true;
+      if (!vehicle.normalizedRegistration) return false;
+      const parked = this.parking.vehicles().find((item) => item.id === session.vehicleId);
+      return parked?.normalizedRegistration === vehicle.normalizedRegistration;
+    });
+  }
+
+  archiveIndicator(vehicle: ParkingVehicle): string | null {
+    if (vehicle.fastagSourceId || vehicle.ownership === 'SELF' || vehicle.archived) return null;
+    if (vehicle.archiveDuration === 'KEEP_ACTIVE' || !vehicle.archiveDeadline) return 'Keep active';
+    const deadline = new Date(vehicle.archiveDeadline);
+    if (deadline.getTime() <= this.elapsedNow())
+      return this.hasActiveParking(vehicle) ? 'Archives after parking closes' : 'Archives today';
+    const days = calendarDayDifference(
+      this.localDate(new Date(this.elapsedNow())),
+      this.localDate(deadline),
+    );
+    if (days <= 0) return 'Archives today';
+    if (days === 1) return 'Archives tomorrow';
+    return `Archives in ${days} days`;
   }
 
   matchingFastag(vehicle: ParkingVehicle): ParkingVehicle | undefined {
@@ -244,17 +277,18 @@ export class ParkingMemo implements OnInit, OnDestroy {
     );
   }
 
-  /** Parking dates and times are always entered and shown in IST, whatever the device zone. */
+  /** Parking dates and times are entered and shown in the device's current timezone. */
   localDate(date = new Date()): string {
-    return indiaTodayIso(date);
+    return currentLocalCalendar(date).dateIso;
   }
 
   localTime(date = new Date()): string {
-    return indiaTimeOfDay(date).slice(0, 5);
+    return currentLocalCalendar(date).timeOfDay.slice(0, 5);
   }
 
-  private istTimestamp(date: string, time: string): string {
-    return new Date(`${date}T${time}:00+05:30`).toISOString();
+  private deviceTimestamp(date: string, time: string): string {
+    const instant = zonedWallTimeToInstant(date, time);
+    return Number.isNaN(instant.getTime()) ? '' : instant.toISOString();
   }
 
   uppercaseRegistration(): void {
@@ -287,7 +321,10 @@ export class ParkingMemo implements OnInit, OnDestroy {
       model: vehicle?.model ?? '',
       colour: vehicle?.colour ?? '',
       ownership: vehicle?.ownership ?? 'SELF',
-      archiveDuration: vehicle?.archiveDuration ?? '1_WEEK',
+      archiveDuration:
+        !vehicle || vehicle.ownership === 'SELF' || vehicle.fastagSourceId
+          ? '1_WEEK'
+          : vehicle.archiveDuration,
     });
     this.vehicleFormOpen.set(true);
   }
@@ -374,7 +411,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
           value.date === this.localDate(originalStart) &&
           value.time === this.localTime(originalStart)
             ? editing.startTimestamp
-            : this.istTimestamp(value.date, value.time),
+            : this.deviceTimestamp(value.date, value.time),
       };
       if (editing) await this.parking.editActiveSession(editing.id, input);
       else await this.parking.parkVehicle(input);
@@ -484,6 +521,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     const session = this.chargeCandidate();
     const selection = this.chargeSelection();
     if (!session || !selection || !this.chargeConfirmed()) return;
+    if (selection !== 'FREE' && this.parking.isActivityAssigned(selection, session.id)) return;
     this.saving.set(true);
     try {
       await this.parking.assignCharge(
@@ -512,10 +550,10 @@ export class ParkingMemo implements OnInit, OnDestroy {
     return options.find((option) => option.value === value)?.label ?? '';
   }
 
-  /** Accepts an ISO calendar date or a full timestamp; timestamps are read in IST. */
+  /** Accepts an ISO calendar date or a full timestamp; timestamps use the device calendar. */
   formatDate(value?: string): string {
     if (!value) return '';
-    return this.dates.format(value.length > 10 ? indiaTodayIso(new Date(value)) : value);
+    return this.dates.format(value.length > 10 ? this.localDate(new Date(value)) : value);
   }
 
   chargeState(session: ParkingSession): 'UNASSIGNED' | 'FREE' | 'ASSIGNED' | 'UNAVAILABLE' {
@@ -526,9 +564,9 @@ export class ParkingMemo implements OnInit, OnDestroy {
 
   chargeSummary(session: ParkingSession): string {
     const state = this.chargeState(session);
-    if (state === 'UNASSIGNED') return 'No charge';
-    if (state === 'FREE') return 'Free';
-    if (state === 'UNAVAILABLE') return 'Unavailable';
+    if (state === 'UNASSIGNED') return 'Not assigned';
+    if (state === 'FREE') return 'Free parking';
+    if (state === 'UNAVAILABLE') return 'Charge unavailable';
     const activity = this.parking.chargeActivity(session)!;
     return `${(activity.amountMinor / 100).toFixed(2)} ${activity.currencyCode}`;
   }
@@ -541,12 +579,12 @@ export class ParkingMemo implements OnInit, OnDestroy {
     if (!value) return '';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return '';
-    const time = date.toLocaleTimeString('en-IN', {
+    const time = date.toLocaleTimeString(undefined, {
       hour: 'numeric',
       minute: '2-digit',
-      timeZone: 'Asia/Kolkata',
+      timeZone: resolveDeviceTimeZone(),
     });
-    return `${this.dates.format(indiaTodayIso(date))} ${time}`;
+    return `${this.dates.format(this.localDate(date))} ${time}`;
   }
 
   private reportError(error: unknown, fallback: string): void {
@@ -580,7 +618,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     return this.closeDate.value === this.localDate(initial) &&
       this.closeTime.value === this.localTime(initial)
       ? this.defaultClosingTimestamp
-      : this.istTimestamp(this.closeDate.value, this.closeTime.value);
+      : this.deviceTimestamp(this.closeDate.value, this.closeTime.value);
   }
 
   formatDuration(session: ParkingSession): string {

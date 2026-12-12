@@ -5,7 +5,7 @@ import { PARKING_RETENTION_SQL } from '../../../core/data/migrations';
 import { CardNestStore } from '../../../core/services/card-nest-store';
 import { ConsumerWalletService } from '../../../core/services/consumer-wallet.service';
 import { APP_ENVIRONMENT } from '../../../core/services/app-environment';
-import { indiaTodayIso } from '../../../core/services/india-date';
+import { addIsoCalendarDays, currentLocalCalendar } from '../../../core/services/device-date';
 import { CardTransaction, ConsumerWalletEvent, PaymentSource } from '../../../core/models/domain';
 import {
   ParkingArchiveDuration,
@@ -49,6 +49,8 @@ export interface EligibleParkingActivity {
   readonly date: string;
   readonly time?: string;
   readonly method: string;
+  /** Card transaction a wallet purchase was recorded against, if any. */
+  readonly linkedTransactionId?: string;
 }
 
 @Service()
@@ -569,6 +571,17 @@ export class ParkingMemoService {
           [input.vehicleId],
         );
         if (existing.length) throw new Error('This vehicle already has an active parking session.');
+        if (vehicle.normalizedRegistration) {
+          const samePhysicalVehicle = await tx.query<{ id: string }>(
+            `SELECT s.id FROM parking_sessions s JOIN parking_vehicles v ON v.id=s.vehicle_id
+             WHERE s.active=1 AND v.normalized_registration=? LIMIT 1`,
+            [vehicle.normalizedRegistration],
+          );
+          if (samePhysicalVehicle.length)
+            throw new Error(
+              'A vehicle with this registration number is already parked under another profile.',
+            );
+        }
 
         const timestamp = new Date().toISOString();
         const id = crypto.randomUUID();
@@ -720,26 +733,41 @@ export class ParkingMemoService {
     );
   }
 
-  /** Calendar date in IST, matching how CardNest records transaction dates. */
+  /** Calendar date on the device for an instant, matching recorded transaction dates. */
   localDate(timestamp: string): string {
-    return indiaTodayIso(new Date(timestamp));
+    return currentLocalCalendar(new Date(timestamp)).dateIso;
   }
 
   activityRange(session: ParkingSession): { from: string; to: string } {
     return {
-      from: this.addLocalDays(this.localDate(session.startTimestamp), -1),
-      to: this.addLocalDays(this.localDate(session.closingTimestamp ?? session.startTimestamp), 1),
+      from: addIsoCalendarDays(this.localDate(session.startTimestamp), -1),
+      to: addIsoCalendarDays(this.localDate(session.closingTimestamp ?? session.startTimestamp), 1),
     };
   }
 
   private addLocalDays(date: string, days: number): string {
-    const [year, month, day] = date.split('-').map(Number);
-    const value = new Date(year, month - 1, day);
-    value.setDate(value.getDate() + days);
-    const nextYear = value.getFullYear();
-    const nextMonth = String(value.getMonth() + 1).padStart(2, '0');
-    const nextDay = String(value.getDate()).padStart(2, '0');
-    return `${nextYear}-${nextMonth}-${nextDay}`;
+    return addIsoCalendarDays(date, days);
+  }
+
+  /** True when another retained parking session already uses this financial activity. */
+  isActivityAssigned(activity: EligibleParkingActivity, exceptSessionId?: string): boolean {
+    return this.sessions().some(
+      (session) =>
+        session.id !== exceptSessionId &&
+        session.chargeStatus === 'ASSIGNED' &&
+        ((session.chargeSourceType === activity.kind && session.chargeSourceId === activity.id) ||
+          (!!activity.linkedTransactionId &&
+            session.chargeSourceType === 'CARD_TRANSACTION' &&
+            session.chargeSourceId === activity.linkedTransactionId) ||
+          (activity.kind === 'CARD_TRANSACTION' &&
+            session.chargeSourceType === 'CONSUMER_WALLET_EVENT' &&
+            this.wallets
+              .events()
+              .some(
+                (event) =>
+                  event.id === session.chargeSourceId && event.sourceTransactionId === activity.id,
+              ))),
+    );
   }
 
   private cardActivity(transaction: CardTransaction): EligibleParkingActivity {
@@ -769,6 +797,7 @@ export class ParkingMemoService {
       date: event.eventDate,
       time: event.eventTime,
       method: wallet?.nickname || wallet?.customName || 'Consumer wallet',
+      linkedTransactionId: event.sourceTransactionId,
     };
   }
 
@@ -877,6 +906,11 @@ export class ParkingMemoService {
       const linked = rows.find((row) => row.id === linkedId);
       if (!manual || manual.fastag_source_id || !linked?.fastag_source_id)
         throw new Error('Choose a manual vehicle and a FASTag profile.');
+      if (
+        !manual.normalized_registration ||
+        manual.normalized_registration !== linked.normalized_registration
+      )
+        throw new Error('Only vehicles with the same registration number can be linked.');
       const active = await tx.query<{ id: string }>(
         'SELECT id FROM parking_sessions WHERE active=1 AND vehicle_id IN (?,?)',
         [manualId, linkedId],
@@ -890,11 +924,21 @@ export class ParkingMemoService {
       ]);
       await tx.run('DELETE FROM parking_vehicles WHERE id=?', [linkedId]);
       const timestamp = new Date().toISOString();
-      const next = {
+      const next: ParkingVehicle = {
         ...profile,
+        ownerName: profile.ownerName.trim() || discovered.ownerName,
+        vehicleType: profile.vehicleType || discovered.vehicleType,
+        displayName: profile.displayName || discovered.displayName,
+        make: profile.make || discovered.make,
+        model: profile.model || discovered.model,
+        colour: profile.colour || discovered.colour,
+        fastagSourceId: discovered.fastagSourceId,
         registrationNumber: discovered.registrationNumber,
+        normalizedRegistration: discovered.normalizedRegistration,
         archiveDuration: 'KEEP_ACTIVE',
         archiveDeadline: undefined,
+        archived: discovered.archived,
+        updatedAt: timestamp,
       };
       await tx.run(
         'UPDATE parking_vehicles SET fastag_source_id=?,normalized_registration=?,archived=?,payload=?,updated_at=? WHERE id=?',

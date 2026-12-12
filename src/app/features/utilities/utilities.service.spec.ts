@@ -170,30 +170,32 @@ describe('Indian Utilities service', () => {
       customerId: '00004567',
       mobileNumber: '+91-9876543210',
     });
+    const start = addCalendarDays(indiaTodayIso(), -5);
     const recharge = await utilities.saveTvRecharge({
       profileId: profile.id,
       amountMinor: 25000,
-      startDate: '2026-11-09',
+      startDate: start,
       durationDays: 30,
       notes: 'Synthetic recharge',
     });
     expect(recharge).toMatchObject({
       profileId: profile.id,
-      startDate: '2026-11-09',
-      endDate: addCalendarDays('2026-11-09', 29),
+      startDate: start,
+      endDate: addCalendarDays(start, 29),
       amountMinor: 25000,
     });
+    const extendedEnd = addCalendarDays(start, 67);
     const extended = await utilities.saveTvRecharge({
       ...recharge,
-      endDate: '2027-01-15',
+      endDate: extendedEnd,
     });
     expect(extended.id).toBe(recharge.id);
-    expect(extended.endDate).toBe('2027-01-15');
+    expect(extended.endDate).toBe(extendedEnd);
     await expect(
       utilities.saveTvRecharge({
         profileId: profile.id,
-        startDate: '2026-11-10',
-        endDate: '2026-11-09',
+        startDate: addCalendarDays(start, 1),
+        endDate: start,
       }),
     ).rejects.toThrow('on or after');
     expect(database.atomic).toHaveBeenCalled();

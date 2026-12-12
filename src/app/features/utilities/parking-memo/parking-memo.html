@@ -196,6 +196,9 @@
                   @if (vehicle.ownership !== 'SELF') {
                     <span>{{ optionLabel(ownershipOptions, vehicle.ownership) }}</span>
                   }
+                  @if (archiveIndicator(vehicle); as indicator) {
+                    <span class="archive-chip"><app-icon name="archive" /> {{ indicator }}</span>
+                  }
                 </div>
               }
               @if (!vehicle.ownerName || !vehicle.vehicleType) {
@@ -435,7 +438,7 @@
                 </dl>
                 <div class="charge-row">
                   @if (session.chargeStatus === 'UNASSIGNED') {
-                    <span>Charge not assigned</span>
+                    <span>Not assigned</span>
                   } @else if (session.chargeStatus === 'FREE') {
                     <strong>Free parking · ₹0</strong>
                   } @else if (parking.chargeActivity(session); as activity) {
@@ -450,7 +453,7 @@
                       </p>
                     </div>
                   } @else {
-                    <span>Previously linked transaction unavailable</span>
+                    <span>Charge unavailable: the linked transaction no longer exists</span>
                   }
                   <div class="history-actions">
                     @if (session.chargeStatus === 'UNASSIGNED') {
@@ -711,11 +714,14 @@
             ><small>No payment was made for this parking</small>
           </button>
           @for (activity of eligibleActivities(); track activity.kind + ':' + activity.id) {
+            @let assigned = parking.isActivityAssigned(activity, session.id);
             <button
               type="button"
               role="radio"
               [attr.aria-checked]="selectedChargeId() === activity.id"
               [class.selected]="selectedChargeId() === activity.id"
+              [class.assigned]="assigned"
+              [disabled]="assigned"
               (click)="chargeSelection.set(activity)"
             >
               <strong>{{ activity.merchant }}</strong
@@ -723,7 +729,8 @@
                 >{{ activity.amountMinor / 100 | number: '1.2-2' }}
                 {{ activity.currencyCode }}</span
               ><small
-                >{{ formatDate(activity.date) }} {{ activity.time }} · {{ activity.method }}</small
+                >{{ formatDate(activity.date) }} {{ activity.time }} · {{ activity.method
+                }}{{ assigned ? ' · Already assigned to another parking' : '' }}</small
               >
             </button>
           } @empty {

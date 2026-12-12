@@ -11,6 +11,13 @@ import { ParkingMemoService } from './parking-memo.service';
 import { ParkingSession, ParkingVehicleInput } from './parking-memo-model';
 
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+const nativeOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+const useTimeZone = (timeZone: string) =>
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
+    this: Intl.DateTimeFormat,
+  ) {
+    return { ...nativeOptions.call(this), timeZone } as Intl.ResolvedDateTimeFormatOptions;
+  });
 
 describe('Parking Memo durable lifecycle and financial references', () => {
   let sql: Sqlite;
@@ -96,6 +103,7 @@ describe('Parking Memo durable lifecycle and financial references', () => {
     parking = TestBed.inject(ParkingMemoService);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     TestBed.resetTestingModule();
     sql.close();
   });
@@ -175,6 +183,67 @@ describe('Parking Memo durable lifecycle and financial references', () => {
       fastagSourceId: 'tag',
       colour: 'Red',
     });
+  });
+  it('validates matching registrations when linking and fills missing metadata from FASTag', async () => {
+    const mismatch = await parking.saveVehicle(input({ registrationNumber: 'ZZ 9999' }));
+    const manual = await parking.saveVehicle(
+      input({ registrationNumber: 'ab-12-34', colour: 'Red', displayName: undefined }),
+    );
+    setupFastag();
+    await parking.refresh();
+    const discovered = parking.vehicles().find((vehicle) => vehicle.fastagSourceId)!;
+    await parking.saveVehicle(
+      input({
+        vehicleType: 'BUS',
+        displayName: 'Fleet bus',
+        make: 'Tata',
+        colour: 'Blue',
+        ownership: 'SELF',
+      }),
+      discovered.id,
+    );
+    await expect(parking.linkFastagVehicle(mismatch.id, discovered.id)).rejects.toThrow(
+      'same registration',
+    );
+    const history = await parking.parkVehicle({
+      vehicleId: discovered.id,
+      placeName: 'Depot',
+      startTimestamp: start(),
+    });
+    await parking.closeParking(history.id, new Date().toISOString());
+    await parking.linkFastagVehicle(manual.id, discovered.id);
+    const merged = parking.vehicles().find((vehicle) => vehicle.id === manual.id)!;
+    expect(merged).toMatchObject({
+      fastagSourceId: 'tag',
+      registrationNumber: 'AB 12-34',
+      colour: 'Red',
+      vehicleType: 'CYCLE',
+      displayName: 'Fleet bus',
+      make: 'Tata',
+      archiveDuration: 'KEEP_ACTIVE',
+    });
+    expect(parking.history()[0]).toMatchObject({ id: history.id, vehicleId: manual.id });
+    expect(parking.history()[0].snapshot.vehicleId).toBe(discovered.id);
+  });
+  it('blocks simultaneous parking of manual and FASTag profiles with the same registration', async () => {
+    const manual = await parking.saveVehicle(input({ registrationNumber: 'AB 1234' }));
+    setupFastag();
+    await parking.refresh();
+    const tag = parking.vehicles().find((vehicle) => vehicle.fastagSourceId)!;
+    await parking.saveVehicle(input({ vehicleType: 'FOUR_WHEELER' }), tag.id);
+    const session = await parking.parkVehicle({
+      vehicleId: manual.id,
+      placeName: 'Mall',
+      startTimestamp: start(),
+    });
+    await expect(
+      parking.parkVehicle({ vehicleId: tag.id, placeName: 'Office', startTimestamp: start() }),
+    ).rejects.toThrow('already parked under another profile');
+    await expect(parking.linkFastagVehicle(manual.id, tag.id)).rejects.toThrow('Close active');
+    await parking.closeParking(session.id, new Date().toISOString());
+    await parking.parkVehicle({ vehicleId: tag.id, placeName: 'Office', startTimestamp: start() });
+    expect(parking.activeSessions()).toHaveLength(1);
+    expect(parking.vehicles()).toHaveLength(2);
   });
   it.each([
     ['1_DAY', 1],
@@ -309,6 +378,7 @@ describe('Parking Memo durable lifecycle and financial references', () => {
   });
 
   it('uses local calendar days across midnight and multi-day parking, excluding loads and income', () => {
+    useTimeZone('Asia/Kolkata');
     const session: ParkingSession = {
       id: 'range',
       active: false,
@@ -361,6 +431,71 @@ describe('Parking Memo durable lifecycle and financial references', () => {
       closingTimestamp: new Date('2026-12-10T23:59:00+05:30').toISOString(),
     };
     expect(parking.activityRange(sameDay)).toEqual({ from: '2026-12-09', to: '2026-12-11' });
+  });
+
+  it.each([
+    ['Asia/Kolkata', '2026-12-12', '2026-12-14'],
+    ['UTC', '2026-12-11', '2026-12-13'],
+    ['America/Los_Angeles', '2026-12-11', '2026-12-13'],
+    ['Pacific/Auckland', '2026-12-12', '2026-12-14'],
+  ])(
+    'derives transaction date ranges from the %s device calendar without shifting stored instants',
+    (timeZone, from, to) => {
+      useTimeZone(timeZone);
+      const session: ParkingSession = {
+        id: 'zone',
+        active: false,
+        snapshot: { ownerName: 'Driver', vehicleType: 'BUS' },
+        placeName: 'Depot',
+        startTimestamp: '2026-12-12T20:00:00.000Z',
+        closingTimestamp: '2026-12-12T21:00:00.000Z',
+        chargeStatus: 'UNASSIGNED',
+        createdAt: 'now',
+        updatedAt: 'now',
+      };
+      expect(parking.activityRange(session)).toEqual({ from, to });
+      expect(session.startTimestamp).toBe('2026-12-12T20:00:00.000Z');
+    },
+  );
+
+  it('marks financial activity already assigned to another parking, including wallet representations', async () => {
+    const vehicle = await parking.saveVehicle(input());
+    const first = await parking.parkVehicle({
+      vehicleId: vehicle.id,
+      placeName: 'A',
+      startTimestamp: start(),
+    });
+    await parking.closeParking(first.id, new Date().toISOString());
+    const date = parking.localDate(first.startTimestamp);
+    sql.exec(
+      "INSERT INTO categories(id,name,icon,applies_to) VALUES('assigned-test','Assigned test','car','BOTH')",
+    );
+    sql
+      .prepare(
+        "INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES('paid','assigned-test','PURCHASE',100,'INR',?,'{}','now','now')",
+      )
+      .run(date);
+    await parking.assignCharge(first.id, { kind: 'CARD_TRANSACTION', sourceId: 'paid' });
+    const card = {
+      kind: 'CARD_TRANSACTION' as const,
+      id: 'paid',
+      merchant: 'Garage',
+      amountMinor: 100,
+      currencyCode: 'INR',
+      date,
+      method: 'Cash',
+    };
+    expect(parking.isActivityAssigned(card)).toBe(true);
+    expect(parking.isActivityAssigned(card, first.id)).toBe(false);
+    expect(
+      parking.isActivityAssigned({
+        ...card,
+        kind: 'CONSUMER_WALLET_EVENT',
+        id: 'wallet-copy',
+        linkedTransactionId: 'paid',
+      }),
+    ).toBe(true);
+    expect(parking.isActivityAssigned({ ...card, id: 'other' })).toBe(false);
   });
 
   it('assigns wallet purchases, blocks duplicate activities, reflects amount edits and rejects out-of-range activity', async () => {
