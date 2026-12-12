@@ -5,6 +5,10 @@ export interface DatabaseMigration {
   readonly statements: readonly string[];
 }
 
+export const PARKING_RETENTION_SQL = `DELETE FROM parking_sessions WHERE active=0 AND id IN (
+  SELECT id FROM parking_sessions WHERE active=0 ORDER BY closing_timestamp DESC,id DESC LIMIT -1 OFFSET ?
+)`;
+
 export const CLASSIFY_LEGACY_ADJUSTMENTS = `UPDATE card_transactions SET payload=json_set(payload,'$.adjustmentPurpose',CASE WHEN EXISTS (
         SELECT 1 FROM sms_candidates c JOIN sms_reconciliation r ON r.candidate_id=c.id
         JOIN transaction_links l ON l.transaction_id=card_transactions.id AND l.relationship_type='ADJUSTMENT'
@@ -224,6 +228,26 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
     statements: [
       `ALTER TABLE consumer_wallet_events ADD COLUMN funding_source_kind_v2 TEXT CHECK(funding_source_kind_v2 IS NULL OR funding_source_kind_v2 IN ('CARD','BANK','MEAL'))`,
       `UPDATE consumer_wallet_events SET funding_source_kind_v2=funding_source_kind WHERE funding_source_kind IS NOT NULL`,
+    ],
+  },
+  {
+    version: 21,
+    statements: [
+      `CREATE TABLE parking_vehicles (id TEXT PRIMARY KEY NOT NULL, fastag_source_id TEXT, normalized_registration TEXT, archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)), payload TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+      `CREATE UNIQUE INDEX idx_parking_vehicle_fastag_source ON parking_vehicles(fastag_source_id) WHERE fastag_source_id IS NOT NULL`,
+      `CREATE UNIQUE INDEX idx_parking_vehicle_registration ON parking_vehicles(normalized_registration) WHERE fastag_source_id IS NULL AND normalized_registration IS NOT NULL AND normalized_registration <> ''`,
+      `CREATE INDEX idx_parking_vehicles_archived ON parking_vehicles(archived,updated_at DESC)`,
+      `CREATE TABLE parking_sessions (id TEXT PRIMARY KEY NOT NULL, vehicle_id TEXT, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), start_timestamp TEXT NOT NULL, closing_timestamp TEXT, charge_status TEXT NOT NULL DEFAULT 'UNASSIGNED' CHECK(charge_status IN ('UNASSIGNED','ASSIGNED','FREE','UNAVAILABLE')), charge_source_type TEXT CHECK(charge_source_type IS NULL OR charge_source_type IN ('CARD_TRANSACTION','CONSUMER_WALLET_EVENT')), charge_source_id TEXT, vehicle_snapshot TEXT NOT NULL CHECK(json_valid(vehicle_snapshot)), payload TEXT NOT NULL CHECK(json_valid(payload)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(vehicle_id) REFERENCES parking_vehicles(id) ON DELETE SET NULL, CHECK((active=1 AND closing_timestamp IS NULL AND vehicle_id IS NOT NULL AND charge_status='UNASSIGNED') OR (active=0 AND closing_timestamp IS NOT NULL AND closing_timestamp>=start_timestamp)), CHECK(charge_status<>'ASSIGNED' OR (charge_source_type IS NOT NULL AND charge_source_id IS NOT NULL)), CHECK(charge_status NOT IN ('UNASSIGNED','FREE') OR (charge_source_type IS NULL AND charge_source_id IS NULL)))`,
+      `CREATE UNIQUE INDEX idx_parking_active_vehicle ON parking_sessions(vehicle_id) WHERE active=1 AND vehicle_id IS NOT NULL`,
+      `CREATE UNIQUE INDEX idx_parking_charge_assignment ON parking_sessions(charge_source_type,charge_source_id) WHERE charge_status='ASSIGNED' AND charge_source_type IS NOT NULL AND charge_source_id IS NOT NULL`,
+      `CREATE INDEX idx_parking_sessions_active ON parking_sessions(active,start_timestamp DESC)`,
+      `CREATE INDEX idx_parking_sessions_history ON parking_sessions(closing_timestamp DESC,id)`,
+      `CREATE TRIGGER parking_charge_lock BEFORE UPDATE OF charge_status,charge_source_type,charge_source_id ON parking_sessions
+       WHEN (OLD.charge_status='FREE' OR (OLD.charge_status='ASSIGNED' AND (
+         (OLD.charge_source_type='CARD_TRANSACTION' AND EXISTS(SELECT 1 FROM card_transactions WHERE id=OLD.charge_source_id)) OR
+         (OLD.charge_source_type='CONSUMER_WALLET_EVENT' AND EXISTS(SELECT 1 FROM consumer_wallet_events WHERE id=OLD.charge_source_id)))))
+         AND (NEW.charge_status IS NOT OLD.charge_status OR NEW.charge_source_type IS NOT OLD.charge_source_type OR NEW.charge_source_id IS NOT OLD.charge_source_id)
+       BEGIN SELECT RAISE(ABORT,'Parking charge is finalized'); END`,
     ],
   },
 ];

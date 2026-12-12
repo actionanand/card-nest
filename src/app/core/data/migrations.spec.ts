@@ -3,6 +3,48 @@ import { DATABASE_MIGRATIONS } from './migrations';
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
 describe('SMS upgrade of an existing version-6 database', () => {
+  it('upgrades schema 20 to Parking Memo with active-session and history-preserving constraints', () => {
+    const sql = new DatabaseSync(':memory:');
+    try {
+      sql.exec('PRAGMA foreign_keys=ON');
+      for (const migration of DATABASE_MIGRATIONS.filter((item) => item.version <= 20))
+        for (const statement of migration.statements) sql.exec(statement);
+      sql.exec("INSERT INTO app_preferences VALUES('parking-migration-test','unchanged')");
+      for (const statement of DATABASE_MIGRATIONS.find((item) => item.version === 21)!.statements)
+        sql.exec(statement);
+      expect(
+        sql
+          .prepare("SELECT encrypted_value FROM app_preferences WHERE key='parking-migration-test'")
+          .get()?.['encrypted_value'],
+      ).toBe('unchanged');
+      sql.exec("INSERT INTO parking_vehicles VALUES('manual',NULL,'INT123',0,'{}','now','now')");
+      sql.exec(
+        "INSERT INTO parking_sessions(id,vehicle_id,start_timestamp,vehicle_snapshot,payload,created_at,updated_at) VALUES('active','manual','2026-12-12T10:00:00Z','{}','{}','now','now')",
+      );
+      expect(() =>
+        sql.exec(
+          "INSERT INTO parking_sessions(id,vehicle_id,start_timestamp,vehicle_snapshot,payload,created_at,updated_at) VALUES('duplicate','manual','2026-12-12T10:01:00Z','{}','{}','now','now')",
+        ),
+      ).toThrow();
+      expect(() => sql.exec("DELETE FROM parking_vehicles WHERE id='manual'")).toThrow();
+      sql.exec(
+        "UPDATE parking_sessions SET active=0,closing_timestamp='2026-12-12T11:00:00Z',charge_status='FREE' WHERE id='active'",
+      );
+      expect(() =>
+        sql.exec("UPDATE parking_sessions SET charge_status='UNASSIGNED' WHERE id='active'"),
+      ).toThrow();
+      sql.exec("DELETE FROM parking_vehicles WHERE id='manual'");
+      expect(
+        sql
+          .prepare("SELECT vehicle_id,vehicle_snapshot FROM parking_sessions WHERE id='active'")
+          .get(),
+      ).toMatchObject({ vehicle_id: null, vehicle_snapshot: '{}' });
+      expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      sql.close();
+    }
+  });
+
   it('adds consumer-wallet tables to schema v14 without changing source preferences', () => {
     const sql = new DatabaseSync(':memory:');
     try {
@@ -258,7 +300,7 @@ describe('SMS upgrade of an existing version-6 database', () => {
         provider: 'OTHER',
       });
       expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-      expect(DATABASE_MIGRATIONS.at(-1)?.version).toBe(20);
+      expect(DATABASE_MIGRATIONS.at(-1)?.version).toBe(21);
     } finally {
       sql.close();
     }

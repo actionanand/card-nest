@@ -12,6 +12,7 @@ import { DateFormatService } from './core/services/date-format.service';
 import { CardExpiryService } from './core/services/card-expiry.service';
 import { UtilitiesService } from './features/utilities/utilities.service';
 import { BankActivityService } from './features/bank-activity/bank-activity.service';
+import { ParkingMemoService } from './features/utilities/parking-memo/parking-memo.service';
 
 describe('existing application initialization completion', () => {
   it('still completes independent app startup when the store reports its preserved scheduling failure', async () => {
@@ -41,6 +42,7 @@ describe('existing application initialization completion', () => {
           DateFormatService,
           CardExpiryService,
           BankActivityService,
+          ParkingMemoService,
         ].map((token) => ({
           provide: token,
           useValue: { initialise: vi.fn().mockResolvedValue(undefined) },

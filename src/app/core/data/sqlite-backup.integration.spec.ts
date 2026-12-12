@@ -39,6 +39,7 @@ import { BankActivityService } from '../../features/bank-activity/bank-activity.
 import { addCalendarDays } from '../../features/utilities/utilities-calculations';
 import { CATEGORY_REGISTRY } from './category-definitions';
 import { CONSUMER_WALLET_PROVIDERS } from '../../features/wallets/consumer-wallet-providers';
+import { ParkingMemoService } from '../../features/utilities/parking-memo/parking-memo.service';
 
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
@@ -65,6 +66,156 @@ vi.mock('@capacitor-community/sqlite', () => ({
 describe('Durable first-run data, additive read migration and private portable backups', () => {
   let sql: DatabaseSyncType;
   let database: SqliteDatabase;
+  it('round-trips Parking Memo vehicles, active sessions, archived metadata, history and financial references', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    await TestBed.inject(ConsumerWalletService).initialise();
+    const parking = TestBed.inject(ParkingMemoService);
+    const vehicle = await parking.saveVehicle({
+      ownerName: 'Parking driver',
+      vehicleType: 'TRUCK',
+      ownership: 'RENTED',
+      archiveDuration: '1_WEEK',
+      registrationNumber: 'INT-123',
+    });
+    const started = new Date(Date.now() - 3600000).toISOString();
+    const session = await parking.parkVehicle({
+      vehicleId: vehicle.id,
+      placeName: 'Parking garage',
+      parkingLocation: 'P2',
+      note: 'Near lift',
+      startTimestamp: started,
+    });
+    await parking.closeParking(session.id, new Date().toISOString());
+    await parking.assignCharge(session.id, { kind: 'FREE' });
+    await parking.archiveVehicle(vehicle.id);
+    const activeVehicle = await parking.saveVehicle({
+      ownerName: 'Active driver',
+      vehicleType: 'CYCLE',
+      ownership: 'SELF',
+      archiveDuration: 'KEEP_ACTIVE',
+    });
+    await parking.parkVehicle({
+      vehicleId: activeVehicle.id,
+      placeName: 'Station',
+      startTimestamp: started,
+    });
+    const exported = await database.exportBackupJson();
+    const backup = JSON.parse(exported) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    expect(backup.tables.findIndex((table) => table.name === 'parking_vehicles')).toBeLessThan(
+      backup.tables.findIndex((table) => table.name === 'parking_sessions'),
+    );
+    const before = sql.prepare('SELECT * FROM card_transactions ORDER BY id').all();
+    await database.restoreBackupJson(exported);
+    await parking.refresh();
+    expect(parking.activeSessions()).toHaveLength(1);
+    expect(parking.archivedVehicles()[0]).toMatchObject({
+      id: vehicle.id,
+      archiveDeadline: vehicle.archiveDeadline,
+    });
+    expect(parking.history()[0]).toMatchObject({
+      id: session.id,
+      chargeStatus: 'FREE',
+      parkingLocation: 'P2',
+      note: 'Near lift',
+    });
+    expect(sql.prepare('SELECT * FROM card_transactions ORDER BY id').all()).toEqual(before);
+    expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    await database.restoreBackupJson(exported);
+    await parking.refresh();
+    expect(parking.activeSessions()).toHaveLength(1);
+    expect(parking.vehicles()).toHaveLength(2);
+  });
+
+  it('accepts older backups without parking tables and rolls back duplicate active parking restores', async () => {
+    await database.initialise();
+    const parking = TestBed.inject(ParkingMemoService);
+    const vehicle = await parking.saveVehicle({
+      ownerName: 'Driver',
+      vehicleType: 'BUS',
+      ownership: 'SELF',
+      archiveDuration: 'KEEP_ACTIVE',
+    });
+    await parking.parkVehicle({
+      vehicleId: vehicle.id,
+      placeName: 'Depot',
+      startTimestamp: new Date(Date.now() - 1000).toISOString(),
+    });
+    const backup = JSON.parse(await database.exportBackupJson()) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    const sessions = backup.tables.find((table) => table.name === 'parking_sessions')!;
+    sessions.rows.push({ ...sessions.rows[0], id: 'duplicate-active-session' });
+    await expect(database.restoreBackupJson(JSON.stringify(backup))).rejects.toThrow();
+    await parking.refresh();
+    expect(parking.activeSessions()).toHaveLength(1);
+    backup.tables = backup.tables.filter((table) => !table.name.startsWith('parking_'));
+    await database.restoreBackupJson(JSON.stringify(backup));
+    await parking.refresh();
+    expect(parking.sessions()).toHaveLength(0);
+    expect(parking.vehicles()).toHaveLength(0);
+  });
+
+  it('restores assigned parking references and enforces completed history retention without touching finance', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    const parking = TestBed.inject(ParkingMemoService);
+    const vehicle = await parking.saveVehicle({
+      ownerName: 'Reference driver',
+      vehicleType: 'FOUR_WHEELER',
+      ownership: 'SELF',
+      archiveDuration: 'KEEP_ACTIVE',
+    });
+    const started = new Date(Date.now() - 3600000).toISOString();
+    const session = await parking.parkVehicle({
+      vehicleId: vehicle.id,
+      placeName: 'Garage',
+      startTimestamp: started,
+    });
+    await parking.closeParking(session.id, new Date().toISOString());
+    sql
+      .prepare(
+        "INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES('parking-expense','other','PURCHASE',1250,'USD',?,'{}','now','now')",
+      )
+      .run(parking.localDate(started));
+    await parking.assignCharge(session.id, {
+      kind: 'CARD_TRANSACTION',
+      sourceId: 'parking-expense',
+    });
+    const backup = JSON.parse(await database.exportBackupJson()) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    const table = backup.tables.find((entry) => entry.name === 'parking_sessions')!;
+    const original = table.rows[0];
+    for (let index = 0; index < 102; index++)
+      table.rows.push({
+        ...original,
+        id: `older-parking-${index}`,
+        start_timestamp: '2000-01-01T00:00:00.000Z',
+        closing_timestamp: '2000-01-01T01:00:00.000Z',
+        charge_status: 'UNASSIGNED',
+        charge_source_type: null,
+        charge_source_id: null,
+      });
+    await database.restoreBackupJson(JSON.stringify(backup));
+    await parking.refresh();
+    expect(parking.history()).toHaveLength(100);
+    expect(parking.history().find((record) => record.id === session.id)).toMatchObject({
+      chargeStatus: 'ASSIGNED',
+      chargeSourceType: 'CARD_TRANSACTION',
+      chargeSourceId: 'parking-expense',
+    });
+    expect(
+      sql.prepare("SELECT amount_minor FROM card_transactions WHERE id='parking-expense'").get()?.[
+        'amount_minor'
+      ],
+    ).toBe(1250);
+  });
+
   it('records and reverses opted-in meal wallet funding atomically', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);

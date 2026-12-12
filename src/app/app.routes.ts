@@ -79,6 +79,11 @@ export const routes: Routes = [
       import('./features/utilities/utilities').then((item) => item.UtilitiesPage),
   },
   {
+    path: 'parking-memo',
+    loadComponent: () =>
+      import('./features/utilities/parking-memo/parking-memo').then((item) => item.ParkingMemo),
+  },
+  {
     path: 'bank-activity',
     loadComponent: () =>
       import('./features/bank-activity/bank-activity').then((item) => item.BankActivityPage),

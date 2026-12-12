@@ -62,6 +62,9 @@
             ><app-icon name="wallet" /> Wallets</a
           >
         }
+        <a routerLink="/parking-memo" routerLinkActive="active" (click)="mobileMenuOpen.set(false)"
+          ><app-icon name="parking" /> Parking Memo</a
+        >
         @if (utilities.showIndianUtilities()) {
           <a routerLink="/utilities" routerLinkActive="active" (click)="mobileMenuOpen.set(false)"
             ><app-icon name="mobile" /> Indian Utilities</a
@@ -142,6 +145,9 @@
       @if (consumerWallets.showWalletNavigation()) {
         <a routerLink="/wallets" routerLinkActive="active"><app-icon name="wallet" /> Wallets</a>
       }
+      <a routerLink="/parking-memo" routerLinkActive="active"
+        ><app-icon name="parking" /> Parking Memo</a
+      >
       @if (utilities.showIndianUtilities()) {
         <a routerLink="/utilities" routerLinkActive="active"
           ><app-icon name="mobile" /> Indian Utilities</a

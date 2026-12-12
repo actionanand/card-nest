@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { computed, signal } from '@angular/core';
 import { UtilitiesPage } from './utilities';
 import { UtilitiesService } from './utilities.service';
@@ -147,6 +148,7 @@ describe('Indian Utilities page', () => {
     TestBed.configureTestingModule({
       imports: [UtilitiesPage],
       providers: [
+        provideRouter([]),
         { provide: UtilitiesService, useValue: mock },
         { provide: WhatsAppService, useValue: { open: vi.fn(), choose: vi.fn() } },
         { provide: SnackbarService, useValue: snackbar },

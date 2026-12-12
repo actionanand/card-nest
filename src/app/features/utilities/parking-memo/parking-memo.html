@@ -1,0 +1,775 @@
+<div class="page parking-page">
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">Utilities</p>
+      <h1>Parking Memo</h1>
+      <p class="subtitle">Track parked vehicles and keep parking history offline.</p>
+    </div>
+  </header>
+
+  <nav class="section-tabs" aria-label="Parking Memo sections">
+    <button type="button" [class.active]="section() === 'ACTIVE'" (click)="section.set('ACTIVE')">
+      Active Parking <span>{{ parking.activeSessions().length }}</span>
+    </button>
+    <button
+      type="button"
+      [class.active]="section() === 'VEHICLES'"
+      (click)="section.set('VEHICLES')"
+    >
+      Vehicles <span>{{ parking.activeVehicles().length }}</span>
+    </button>
+    <button type="button" [class.active]="section() === 'HISTORY'" (click)="section.set('HISTORY')">
+      History <span>{{ parking.history().length }}</span>
+    </button>
+  </nav>
+
+  @if (parking.loading()) {
+    <p role="status">Loading parking data...</p>
+  }
+  @if (parking.error(); as message) {
+    <p class="form-error" role="alert">{{ message }}</p>
+    <button class="btn" type="button" (click)="parking.refresh()">Retry</button>
+  }
+
+  @if (section() === 'ACTIVE') {
+    <section class="section-block">
+      <div class="section-heading">
+        <div>
+          <h2>Active Parking</h2>
+          <p>{{ parking.activeSessions().length }} parked now</p>
+        </div>
+        <button
+          class="btn btn-primary"
+          type="button"
+          (click)="openPark()"
+          [disabled]="parking.loading() || !availableVehicles().length"
+          [title]="
+            availableVehicles().length ? 'Park a vehicle' : 'Register or free up a vehicle first'
+          "
+        >
+          <app-icon name="plus" /> Park Vehicle
+        </button>
+      </div>
+
+      @if (!parking.activeSessions().length) {
+        <div class="empty-state">
+          <app-icon name="parking" />
+          <h3>No active parking sessions</h3>
+          <p>Park a registered vehicle when you arrive.</p>
+          @if (availableVehicles().length) {
+            <button class="btn btn-primary" type="button" (click)="openPark()">Park Vehicle</button>
+          } @else {
+            <button class="btn btn-primary" type="button" (click)="openVehicle()">
+              Register vehicle
+            </button>
+          }
+        </div>
+      } @else {
+        <div class="parking-grid">
+          @for (session of parking.activeSessions(); track session.id) {
+            <article class="parking-card">
+              <div class="vehicle-line">
+                <span class="vehicle-icon"
+                  ><app-icon [name]="vehicleIcon(session.snapshot)"
+                /></span>
+                <div>
+                  <h3>
+                    {{
+                      session.snapshot.displayName ||
+                        session.snapshot.registrationNumber ||
+                        'Vehicle'
+                    }}
+                  </h3>
+                  @if (session.snapshot.registrationNumber) {
+                    <p>{{ session.snapshot.registrationNumber }}</p>
+                  }
+                </div>
+                <span class="status-badge">Parked</span>
+              </div>
+              @if (session.snapshot.colour) {
+                <p class="vehicle-meta">Colour · {{ session.snapshot.colour }}</p>
+              }
+              @if (session.snapshot.fastagSourceId) {
+                <span class="fastag-badge">FASTag linked</span>
+              }
+              <dl class="parking-details">
+                <div>
+                  <dt>Place</dt>
+                  <dd>{{ session.placeName }}</dd>
+                </div>
+                @if (session.parkingLocation) {
+                  <div>
+                    <dt>Location</dt>
+                    <dd>{{ session.parkingLocation }}</dd>
+                  </div>
+                }
+                @if (session.note) {
+                  <div>
+                    <dt>Note</dt>
+                    <dd>{{ session.note }}</dd>
+                  </div>
+                }
+                <div>
+                  <dt>Started</dt>
+                  <dd>{{ formatTimestamp(session.startTimestamp) }}</dd>
+                </div>
+                <div>
+                  <dt>Elapsed</dt>
+                  <dd class="elapsed">{{ elapsed(session) }}</dd>
+                </div>
+              </dl>
+              <div class="card-actions">
+                <button
+                  class="icon-button"
+                  type="button"
+                  aria-label="Edit active parking"
+                  title="Edit parking"
+                  [disabled]="saving()"
+                  (click)="openEditParking(session)"
+                >
+                  <app-icon name="edit" />
+                </button>
+                <button class="btn" type="button" (click)="openClose(session)">
+                  Close Parking
+                </button>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+
+  @if (section() === 'VEHICLES') {
+    <section class="section-block">
+      <div class="section-heading">
+        <div>
+          <h2>Vehicles</h2>
+          <p>{{ parking.activeVehicles().length }} active profiles</p>
+        </div>
+        <button class="btn btn-primary" type="button" (click)="openVehicle()">
+          <app-icon name="plus" /> Add Vehicle
+        </button>
+      </div>
+
+      @if (!parking.activeVehicles().length) {
+        <div class="empty-state">
+          <app-icon name="car" />
+          <h3>No active vehicles</h3>
+          <p>Add a vehicle or set up a FASTag wallet.</p>
+        </div>
+      } @else {
+        <div class="vehicle-grid">
+          @for (vehicle of parking.activeVehicles(); track vehicle.id) {
+            <article class="vehicle-card" [class.is-parked]="hasActiveParking(vehicle)">
+              <div class="vehicle-card-head">
+                <span class="vehicle-icon"><app-icon [name]="vehicleIcon(vehicle)" /></span>
+                <div class="vehicle-title">
+                  <h3>{{ vehicleName(vehicle) }}</h3>
+                  <p>
+                    {{ vehicle.ownerName || 'Owner not set' }} ·
+                    {{ optionLabel(vehicleTypeOptions, vehicle.vehicleType) || 'Type not set' }}
+                  </p>
+                </div>
+                <div class="vehicle-badges">
+                  @if (hasActiveParking(vehicle)) {
+                    <span class="status-badge">Parked</span>
+                  }
+                  @if (vehicle.fastagSourceId) {
+                    <span class="fastag-badge">FASTag</span>
+                  }
+                </div>
+              </div>
+              @if (vehicle.registrationNumber) {
+                <span class="plate">{{ vehicle.registrationNumber }}</span>
+              }
+              @if (
+                vehicle.make || vehicle.model || vehicle.colour || vehicle.ownership !== 'SELF'
+              ) {
+                <div class="vehicle-chips">
+                  @if (vehicle.make || vehicle.model) {
+                    <span>{{ vehicle.make }} {{ vehicle.model }}</span>
+                  }
+                  @if (vehicle.colour) {
+                    <span>{{ vehicle.colour }}</span>
+                  }
+                  @if (vehicle.ownership !== 'SELF') {
+                    <span>{{ optionLabel(ownershipOptions, vehicle.ownership) }}</span>
+                  }
+                </div>
+              }
+              @if (!vehicle.ownerName || !vehicle.vehicleType) {
+                <p class="vehicle-warning">Complete owner and vehicle type before parking.</p>
+              }
+              <div class="card-actions">
+                <button
+                  class="btn btn-primary"
+                  type="button"
+                  [disabled]="hasActiveParking(vehicle) || saving()"
+                  (click)="openPark(vehicle)"
+                >
+                  Park
+                </button>
+                <button
+                  class="icon-button"
+                  type="button"
+                  aria-label="Edit vehicle"
+                  title="Edit"
+                  (click)="openVehicle(vehicle)"
+                >
+                  <app-icon name="edit" />
+                </button>
+                @if (!vehicle.fastagSourceId) {
+                  @if (matchingFastag(vehicle); as linked) {
+                    <button
+                      class="btn"
+                      type="button"
+                      [disabled]="hasActiveParking(vehicle) || saving()"
+                      (click)="linkFastag(vehicle, linked)"
+                    >
+                      Link FASTag
+                    </button>
+                  }
+                  <button
+                    class="icon-button"
+                    type="button"
+                    aria-label="Archive vehicle"
+                    [title]="hasActiveParking(vehicle) ? 'Close active parking first' : 'Archive'"
+                    [disabled]="hasActiveParking(vehicle) || saving()"
+                    (click)="archiveVehicle(vehicle)"
+                  >
+                    <app-icon name="archive" />
+                  </button>
+                  <button
+                    class="icon-button danger"
+                    type="button"
+                    aria-label="Delete vehicle"
+                    [title]="hasActiveParking(vehicle) ? 'Close active parking first' : 'Delete'"
+                    [disabled]="hasActiveParking(vehicle) || saving()"
+                    (click)="deleteVehicle(vehicle)"
+                  >
+                    <app-icon name="delete" />
+                  </button>
+                }
+              </div>
+              @if (hasActiveParking(vehicle) && !vehicle.fastagSourceId) {
+                <p class="vehicle-note">Close active parking before archiving or deleting.</p>
+              }
+            </article>
+          }
+        </div>
+      }
+
+      @if (archivedManualVehicles().length) {
+        <section class="archived-section">
+          <h2>Archived Vehicles</h2>
+          <div class="vehicle-grid">
+            @for (vehicle of archivedManualVehicles(); track vehicle.id) {
+              @if (!vehicle.fastagSourceId) {
+                <article class="vehicle-card archived">
+                  <div class="vehicle-line">
+                    <span class="vehicle-icon"><app-icon [name]="vehicleIcon(vehicle)" /></span>
+                    <div>
+                      <h3>{{ vehicleName(vehicle) }}</h3>
+                      <p>{{ vehicle.ownerName }}</p>
+                    </div>
+                  </div>
+                  @if (vehicle.registrationNumber) {
+                    <span class="plate">{{ vehicle.registrationNumber }}</span>
+                  }
+                  <div class="card-actions">
+                    <button class="btn" type="button" (click)="reactivateVehicle(vehicle)">
+                      Reactivate
+                    </button>
+                    <button
+                      class="icon-button"
+                      type="button"
+                      aria-label="Edit vehicle"
+                      title="Edit"
+                      (click)="openVehicle(vehicle)"
+                    >
+                      <app-icon name="edit" />
+                    </button>
+                    <button
+                      class="icon-button danger"
+                      type="button"
+                      aria-label="Delete vehicle permanently"
+                      title="Delete permanently"
+                      (click)="deleteVehicle(vehicle)"
+                    >
+                      <app-icon name="delete" />
+                    </button>
+                  </div>
+                </article>
+              }
+            }
+          </div>
+        </section>
+      }
+      @if (unavailableFastagVehicles().length) {
+        <section class="archived-section">
+          <h2>Unavailable FASTag vehicles</h2>
+          <div class="vehicle-grid">
+            @for (vehicle of unavailableFastagVehicles(); track vehicle.id) {
+              <article class="vehicle-card">
+                <div class="vehicle-line">
+                  <span class="vehicle-icon"><app-icon [name]="vehicleIcon(vehicle)" /></span>
+                  <div>
+                    <h3>{{ vehicleName(vehicle) }}</h3>
+                    <p>{{ vehicle.registrationNumber }}</p>
+                  </div>
+                  <span class="fastag-badge">FASTag linked</span>
+                </div>
+                <p class="vehicle-meta">
+                  Availability is controlled from Wallets. Active parking and history are preserved.
+                </p>
+                <div class="card-actions">
+                  <button
+                    class="icon-button"
+                    type="button"
+                    aria-label="Edit FASTag vehicle metadata"
+                    title="Edit metadata"
+                    (click)="openVehicle(vehicle)"
+                  >
+                    <app-icon name="edit" />
+                  </button>
+                </div>
+              </article>
+            }
+          </div>
+        </section>
+      }
+    </section>
+  }
+
+  @if (section() === 'HISTORY') {
+    <section class="section-block">
+      <div class="section-heading">
+        <div>
+          <h2>Parking History</h2>
+          <p>Completed parking sessions</p>
+        </div>
+      </div>
+      <div class="history-filters">
+        <label class="search-field"
+          ><span class="sr-only">Search parking history</span><app-icon name="search" /><input
+            type="search"
+            [value]="historySearch()"
+            (input)="historySearch.set($any($event.target).value)"
+            placeholder="Search vehicle, place, location or note"
+        /></label>
+        <app-select-picker
+          label="Vehicle filter"
+          [value]="historyVehicle()"
+          (valueChange)="historyVehicle.set($event)"
+          [options]="historyVehicleOptions()"
+        />
+      </div>
+      @if (!historyResults().length) {
+        <div class="empty-state">
+          <app-icon name="transactions" />
+          <h3>No parking history</h3>
+          <p>Completed parking sessions appear here.</p>
+        </div>
+      } @else {
+        <div class="history-list">
+          @for (session of historyResults(); track session.id) {
+            <details class="history-card">
+              <summary>
+                <span class="vehicle-icon small"
+                  ><app-icon [name]="vehicleIcon(session.snapshot)"
+                /></span>
+                <span class="history-line">
+                  <strong>{{
+                    session.snapshot.displayName || session.snapshot.registrationNumber || 'Vehicle'
+                  }}</strong>
+                  · {{ session.placeName }} · {{ formatDate(session.closingTimestamp) }} ·
+                  {{ formatDuration(session) }}
+                </span>
+                <span class="charge-pill" [attr.data-status]="chargeState(session)">{{
+                  chargeSummary(session)
+                }}</span>
+                <app-icon class="history-chevron" name="chevron_down" />
+              </summary>
+              <div class="history-body">
+                <div class="history-main">
+                  @if (session.snapshot.registrationNumber) {
+                    <span class="plate">{{ session.snapshot.registrationNumber }}</span>
+                  }
+                  @if (session.snapshot.colour) {
+                    <p>Colour · {{ session.snapshot.colour }}</p>
+                  }
+                  @if (session.snapshot.fastagSourceId) {
+                    <span class="fastag-badge">FASTag linked</span>
+                  }
+                </div>
+                <dl class="parking-details">
+                  <div>
+                    <dt>Place</dt>
+                    <dd>{{ session.placeName }}</dd>
+                  </div>
+                  @if (session.parkingLocation) {
+                    <div>
+                      <dt>Location</dt>
+                      <dd>{{ session.parkingLocation }}</dd>
+                    </div>
+                  }
+                  @if (session.note) {
+                    <div>
+                      <dt>Note</dt>
+                      <dd>{{ session.note }}</dd>
+                    </div>
+                  }
+                  <div>
+                    <dt>Started</dt>
+                    <dd>{{ formatTimestamp(session.startTimestamp) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Closed</dt>
+                    <dd>{{ formatTimestamp(session.closingTimestamp) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Duration</dt>
+                    <dd>{{ formatDuration(session) }}</dd>
+                  </div>
+                </dl>
+                <div class="charge-row">
+                  @if (session.chargeStatus === 'UNASSIGNED') {
+                    <span>Charge not assigned</span>
+                  } @else if (session.chargeStatus === 'FREE') {
+                    <strong>Free parking · ₹0</strong>
+                  } @else if (parking.chargeActivity(session); as activity) {
+                    <div>
+                      <strong
+                        >{{ activity.amountMinor / 100 | number: '1.2-2' }}
+                        {{ activity.currencyCode }}</strong
+                      >
+                      <p>
+                        {{ activity.merchant }} · {{ activity.method }} · {{ activity.date }}
+                        {{ activity.time }}
+                      </p>
+                    </div>
+                  } @else {
+                    <span>Previously linked transaction unavailable</span>
+                  }
+                  <div class="history-actions">
+                    @if (session.chargeStatus === 'UNASSIGNED') {
+                      <button
+                        class="icon-button"
+                        type="button"
+                        aria-label="Assign parking charge"
+                        title="Assign charge"
+                        (click)="openCharge(session)"
+                      >
+                        <app-icon name="edit" />
+                      </button>
+                    } @else if (chargeState(session) === 'UNAVAILABLE') {
+                      <button class="btn" type="button" (click)="openCharge(session)">
+                        Assign replacement
+                      </button>
+                    }
+                    <button
+                      class="icon-button danger"
+                      type="button"
+                      aria-label="Delete parking history record"
+                      title="Delete record"
+                      (click)="deleteHistory(session)"
+                    >
+                      <app-icon name="delete" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          }
+        </div>
+      }
+    </section>
+  }
+
+  @if (vehicleFormOpen()) {
+    <app-profile-modal
+      [title]="editingVehicleId() ? 'Edit vehicle' : 'Add vehicle'"
+      [busy]="saving()"
+      (closed)="closeVehicleForm()"
+    >
+      <form class="vehicle-form" [formGroup]="vehicleForm" (submit)="saveVehicle()">
+        <div class="form-grid">
+          <label
+            >Owner / User name *<input
+              formControlName="ownerName"
+              maxlength="80"
+              required
+              placeholder="Owner or user name"
+          /></label>
+          <app-select-picker
+            label="Vehicle type *"
+            formControlName="vehicleType"
+            [options]="vehicleTypeOptions"
+          />
+          <label
+            >Vehicle registration number
+            @if (editingFastagVehicle()) {
+              <span class="field-lock"><app-icon name="lock" /> Controlled by FASTag</span>
+            }
+            <input
+              class="registration-input"
+              formControlName="registrationNumber"
+              maxlength="40"
+              autocapitalize="characters"
+              autocomplete="off"
+              spellcheck="false"
+              (input)="uppercaseRegistration()"
+              [readOnly]="editingFastagVehicle()"
+              placeholder="International or local registration"
+          /></label>
+          <label
+            >Vehicle name / Nickname<input
+              formControlName="displayName"
+              maxlength="80"
+              placeholder="My car / Delivery bike"
+          /></label>
+          <label
+            >Make / Brand<input
+              formControlName="make"
+              maxlength="80"
+              placeholder="Toyota, Honda, etc."
+          /></label>
+          <label
+            >Model<input formControlName="model" maxlength="80" placeholder="Corolla, Activa, etc."
+          /></label>
+          <label
+            >Colour<input formControlName="colour" maxlength="40" placeholder="Blue, Silver, etc."
+          /></label>
+          <app-select-picker
+            label="Ownership"
+            formControlName="ownership"
+            [options]="ownershipOptions"
+          />
+          @if (vehicleForm.controls.ownership.value !== 'SELF' && !editingFastagVehicle()) {
+            <app-select-picker
+              label="Automatically archive after"
+              formControlName="archiveDuration"
+              [options]="archiveDurationOptions"
+            />
+          }
+        </div>
+        @if (error()) {
+          <p class="form-error" role="alert">{{ error() }}</p>
+        }
+        <div class="modal-actions">
+          <button class="btn" type="button" [disabled]="saving()" (click)="closeVehicleForm()">
+            Cancel</button
+          ><button
+            class="btn btn-primary"
+            type="submit"
+            [disabled]="saving() || vehicleForm.invalid"
+          >
+            Save
+          </button>
+        </div>
+      </form>
+    </app-profile-modal>
+  }
+
+  @if (parkFormOpen()) {
+    <app-profile-modal
+      [title]="editingSession() ? 'Edit parking' : 'Park vehicle'"
+      [busy]="saving()"
+      (closed)="closeParkForm()"
+    >
+      <form class="vehicle-form" [formGroup]="parkForm" (submit)="submitParking()">
+        <div class="form-grid">
+          @if (!editingSession()) {
+            <app-select-picker
+              label="Vehicle *"
+              formControlName="vehicleId"
+              [options]="vehicleOptions()"
+            />
+          }
+          <label
+            >Place name *<input
+              formControlName="placeName"
+              maxlength="120"
+              required
+              placeholder="Mall, office, airport"
+          /></label>
+          <label
+            >Parking location<input
+              formControlName="parkingLocation"
+              maxlength="120"
+              placeholder="B1, P1, Pillar C12, Slot 42"
+          /></label>
+          <label
+            >Note<textarea
+              formControlName="note"
+              maxlength="300"
+              placeholder="Optional note"
+            ></textarea>
+          </label>
+          <label>Parking date<input type="date" formControlName="date" required /></label>
+          <label>Parking time<input type="time" formControlName="time" required /></label>
+        </div>
+        @if (!editingSession() && !availableVehicles().length) {
+          <p class="form-error">
+            No available vehicles. Register one before parking or close an active session.
+          </p>
+          <button class="btn" type="button" (click)="closeParkForm(); openVehicle()">
+            Register vehicle
+          </button>
+        }
+        @if (error()) {
+          <p class="form-error" role="alert">{{ error() }}</p>
+        }
+        <div class="modal-actions">
+          <button class="btn" type="button" [disabled]="saving()" (click)="closeParkForm()">
+            Cancel</button
+          ><button
+            class="btn btn-primary"
+            type="submit"
+            [disabled]="
+              saving() || parkForm.invalid || (!editingSession() && !availableVehicles().length)
+            "
+          >
+            {{ editingSession() ? 'Save parking' : 'Park Vehicle' }}
+          </button>
+        </div>
+      </form>
+    </app-profile-modal>
+  }
+
+  @if (closeCandidate(); as session) {
+    <app-profile-modal title="Close parking" [busy]="saving()" (closed)="closeParkingForm()">
+      <div class="close-details">
+        <h3>
+          {{ session.snapshot.displayName || session.snapshot.registrationNumber || 'Vehicle' }}
+        </h3>
+        @if (session.snapshot.registrationNumber) {
+          <p>{{ session.snapshot.registrationNumber }}</p>
+        }
+        <p><strong>Place:</strong> {{ session.placeName }}</p>
+        <p><strong>Started:</strong> {{ formatTimestamp(session.startTimestamp) }}</p>
+        <div class="form-grid">
+          <label>Closing date<input type="date" [formControl]="closeDate" /></label
+          ><label>Closing time<input type="time" [formControl]="closeTime" /></label>
+        </div>
+        <p><strong>Total duration:</strong> {{ closingDuration(session) }}</p>
+        @if (error()) {
+          <p class="form-error" role="alert">{{ error() }}</p>
+        }
+        <div class="modal-actions">
+          <button class="btn" type="button" [disabled]="saving()" (click)="closeParkingForm()">
+            Cancel</button
+          ><button
+            class="btn btn-primary"
+            type="button"
+            [disabled]="saving()"
+            (click)="confirmClose()"
+          >
+            Close Parking
+          </button>
+        </div>
+      </div>
+    </app-profile-modal>
+  }
+
+  @if (chargeCandidate(); as session) {
+    <app-profile-modal
+      title="Assign parking charge"
+      [busy]="saving()"
+      (closed)="chargeCandidate.set(null)"
+    >
+      <div class="charge-dialog">
+        <section class="charge-summary">
+          <strong>{{ session.placeName }}</strong>
+          <span
+            >{{ formatTimestamp(session.startTimestamp) }} →
+            {{ formatTimestamp(session.closingTimestamp) }}</span
+          >
+          <small
+            >Showing purchases from {{ formatDate(parking.activityRange(session).from) }} to
+            {{ formatDate(parking.activityRange(session).to) }}</small
+          >
+        </section>
+        <label class="search-field"
+          ><span class="sr-only">Search eligible purchases</span><app-icon name="search" /><input
+            type="search"
+            [value]="chargeSearch()"
+            (input)="chargeSearch.set($any($event.target).value)"
+            placeholder="Search merchant or amount"
+        /></label>
+        <div class="activity-options" role="radiogroup" aria-label="Parking charge">
+          <button
+            type="button"
+            role="radio"
+            class="free-option"
+            [attr.aria-checked]="chargeSelection() === 'FREE'"
+            [class.selected]="chargeSelection() === 'FREE'"
+            (click)="chargeSelection.set('FREE')"
+          >
+            <strong>Free parking</strong><span class="amount">₹0</span
+            ><small>No payment was made for this parking</small>
+          </button>
+          @for (activity of eligibleActivities(); track activity.kind + ':' + activity.id) {
+            <button
+              type="button"
+              role="radio"
+              [attr.aria-checked]="selectedChargeId() === activity.id"
+              [class.selected]="selectedChargeId() === activity.id"
+              (click)="chargeSelection.set(activity)"
+            >
+              <strong>{{ activity.merchant }}</strong
+              ><span class="amount"
+                >{{ activity.amountMinor / 100 | number: '1.2-2' }}
+                {{ activity.currencyCode }}</span
+              ><small
+                >{{ formatDate(activity.date) }} {{ activity.time }} · {{ activity.method }}</small
+              >
+            </button>
+          } @empty {
+            <p class="activity-empty">No eligible purchases in this date range.</p>
+          }
+        </div>
+        <label class="confirm-lock"
+          ><input
+            type="checkbox"
+            [checked]="chargeConfirmed()"
+            (change)="chargeConfirmed.set($any($event.target).checked)"
+          /><span>I understand this parking charge cannot be changed once assigned.</span></label
+        >
+        @if (error()) {
+          <p class="form-error" role="alert">{{ error() }}</p>
+        }
+        <div class="modal-actions">
+          <button
+            class="btn"
+            type="button"
+            [disabled]="saving()"
+            (click)="chargeCandidate.set(null)"
+          >
+            Cancel</button
+          ><button
+            class="btn btn-primary"
+            type="button"
+            [disabled]="saving() || !chargeSelection() || !chargeConfirmed()"
+            (click)="assignCharge()"
+          >
+            Assign charge
+          </button>
+        </div>
+      </div>
+    </app-profile-modal>
+  }
+
+  @if (confirmation(); as candidate) {
+    <app-confirmation-dialog
+      [title]="candidate.title"
+      [message]="candidate.message"
+      [confirmLabel]="candidate.confirmLabel"
+      [busy]="saving()"
+      [error]="error()"
+      (confirmed)="performConfirmation()"
+      (cancelled)="confirmation.set(null); error.set(null)"
+    />
+  }
+</div>

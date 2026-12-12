@@ -18,6 +18,7 @@ import { routes } from './app.routes';
 import { UtilitiesService } from './features/utilities/utilities.service';
 import { BankActivityService } from './features/bank-activity/bank-activity.service';
 import { ConsumerWalletService } from './core/services/consumer-wallet.service';
+import { ParkingMemoService } from './features/utilities/parking-memo/parking-memo.service';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -36,6 +37,7 @@ export const appConfig: ApplicationConfig = {
       const utilities = inject(UtilitiesService);
       const bankActivity = inject(BankActivityService);
       const consumerWallets = inject(ConsumerWalletService);
+      const parking = inject(ParkingMemoService);
       const initialiseStorage = database
         .initialise()
         .then(() =>
@@ -53,6 +55,7 @@ export const appConfig: ApplicationConfig = {
         .then(() => appLock.initialise());
       return initialiseStorage
         .then(() => consumerWallets.initialise().catch(() => undefined))
+        .then(() => parking.initialise())
         .then(() => {
           notifications.setUtilityReminders(utilities.reminderTargets());
           return notifications.initialise(store.cards(), (cardId) => store.cardDueAmount(cardId));

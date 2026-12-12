@@ -53,6 +53,40 @@ src/app/
   shared/       Reusable presentation building blocks
 ```
 
+## Parking Memo
+
+Open **Parking Memo** from the navigation menu. It remains available when Indian
+Utilities is disabled and works offline on Web and Android without GPS, new
+permissions, external services, or a separate financial ledger.
+
+- Register two-wheelers, four-wheelers, buses, trucks or cycles. Owner/User name and
+  type are required; international registration numbers are optional. Edit manual
+  vehicle metadata in the profile popup.
+- Existing FASTag vehicles are discovered by stable payment-source ID. Complete
+  missing owner/type metadata before parking. Registration and availability remain
+  controlled from Wallets. Confirm linking a matching manual profile to preserve its
+  metadata and parking history.
+- Self vehicles stay active indefinitely. Relative's and Rented vehicles default to
+  a one-week policy, with 1/3/7/14/30-day and Keep active options. Unrelated edits
+  preserve deadlines. Expired policies defer until parking closes. Manual
+  archive/reactivate/delete actions require confirmation; FASTag profiles are exempt.
+- Park with a place, optional free-text location/note and local start date/time.
+  Edit active parking or close it through a timestamp confirmation. Only one active
+  session per vehicle is allowed; closing never creates an expense.
+- Search and filter history, including archived/deleted vehicles. The latest 100
+  completed records are retained globally by closing time and stable ID. Configure
+  `parkingHistoryLimit` in the build environments.
+- Assign an existing card/bank/cash/FASTag/wallet purchase within the parking period
+  plus one local calendar day at each end, or finalize Free parking. Charges lock
+  after acknowledgement. Linked details reflect transaction edits; deleted financial
+  references allow replacement. Parking actions never change balances or transactions.
+
+Migration **21** adds `parking_vehicles` and `parking_sessions`. Portable/encrypted
+backups include metadata, deadlines, snapshots, active sessions, archived vehicles,
+history and charge references. Older backups without parking tables remain valid.
+See [database schema](documentation/DATABASE_SCHEMA.md) and
+[console reference](documentation/CARD_NEST_DATABASE_CONSOLE_REFERENCE.md).
+
 ## Cloning Guide
 
 1.  Clone only the remote primary HEAD (default: origin/main)

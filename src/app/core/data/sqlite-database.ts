@@ -1,7 +1,11 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
 import { Capacitor } from '@capacitor/core';
 import { inject, Service, signal } from '@angular/core';
-import { CLASSIFY_LEGACY_ADJUSTMENTS, DATABASE_MIGRATIONS } from './migrations';
+import {
+  CLASSIFY_LEGACY_ADJUSTMENTS,
+  DATABASE_MIGRATIONS,
+  PARKING_RETENTION_SQL,
+} from './migrations';
 import { clearPlatformDiscovery, prunePlatformDiscovery } from './platform-data';
 import { INITIAL_DATA_KEY } from './app-initialization';
 import { reconcileCategoryCatalog } from './category-catalog';
@@ -80,9 +84,13 @@ const BACKUP_TABLES = [
   'consumer_wallet_credit_provenance_segments',
   'consumer_wallet_expense_reversals',
   'consumer_wallet_split_members',
+  'parking_vehicles',
+  'parking_sessions',
 ] as const;
 
 const DELETE_TABLES = [
+  'parking_sessions',
+  'parking_vehicles',
   'category_catalog_state',
   'category_catalog_conflicts',
   'bank_activity_candidates',
@@ -204,6 +212,12 @@ export class SqliteDatabase {
         database: this.databaseName,
         statement: 'INSERT OR IGNORE INTO app_preferences(key,encrypted_value) VALUES(?,?)',
         values: [INITIAL_DATA_KEY, pristine ? 'PENDING' : 'EXISTING'],
+        transaction: false,
+      });
+      await CapacitorSQLite.run({
+        database: this.databaseName,
+        statement: PARKING_RETENTION_SQL,
+        values: [this.environment.parkingHistoryLimit ?? 100],
         transaction: false,
       });
       this.ready.set(true);
@@ -742,6 +756,12 @@ export class SqliteDatabase {
       }
       await flushInserts();
       if (options.reconcile !== false) {
+        await CapacitorSQLite.run({
+          database: this.databaseName,
+          statement: PARKING_RETENTION_SQL,
+          values: [this.environment.parkingHistoryLimit ?? 100],
+          transaction: false,
+        });
         for (const statement of RECONCILE_BANK_ACTIVITY_LATEST) {
           await CapacitorSQLite.run({
             database: this.databaseName,

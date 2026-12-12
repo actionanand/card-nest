@@ -45,6 +45,52 @@ console.table(
 
 The JSON probe must return `1` and `{"x":2}`. If JSON functions are unavailable, stop before using the queries below. The repository documents a JavaScript JSON parsing alternative for read-only inspection. `readonly: false` selects the existing connection; SELECT does not write data.
 
+## Parking Memo (Schema 21)
+
+Parking tables were added in migration 21 after the schema-20 baseline above. Run
+these read-only queries after the setup block. Do not inspect full FASTag identifiers.
+
+```js
+console.table(
+  await cardNestQuery(`SELECT id, archived,
+  json_extract(payload,'$.ownerName') AS owner,
+  json_extract(payload,'$.vehicleType') AS vehicle_type,
+  json_extract(payload,'$.registrationNumber') AS registration,
+  json_extract(payload,'$.displayName') AS name,
+  json_extract(payload,'$.archiveDuration') AS archive_policy,
+  json_extract(payload,'$.archiveDeadline') AS archive_deadline,
+  fastag_source_id IS NOT NULL AS fastag_linked
+  FROM parking_vehicles ORDER BY archived,updated_at DESC,id`),
+);
+
+console.table(
+  await cardNestQuery(`SELECT id,vehicle_id,start_timestamp,
+  json_extract(vehicle_snapshot,'$.displayName') AS original_vehicle,
+  json_extract(vehicle_snapshot,'$.registrationNumber') AS original_registration,
+  json_extract(payload,'$.placeName') AS place,
+  json_extract(payload,'$.parkingLocation') AS location
+  FROM parking_sessions WHERE active=1 ORDER BY start_timestamp DESC,id`),
+);
+
+console.table(
+  await cardNestQuery(`SELECT id,vehicle_id,start_timestamp,
+  closing_timestamp,charge_status,charge_source_type,
+  json_extract(payload,'$.placeName') AS place
+  FROM parking_sessions WHERE active=0
+  ORDER BY closing_timestamp DESC,id DESC LIMIT 100`),
+);
+
+console.table(
+  await cardNestQuery(`SELECT active,COUNT(*) AS records
+  FROM parking_sessions GROUP BY active`),
+);
+console.table(await cardNestQuery('PRAGMA foreign_key_check'));
+```
+
+History survives vehicle deletion because `vehicle_id` becomes NULL and the original
+snapshot remains. Charges reference existing financial records. Retention deletes only
+completed parking sessions, never active sessions, vehicles or financial rows.
+
 ## 2. Reusable transaction query
 
 The main ledger table `card_transactions` includes credit card and non-card payment-source transactions. The latter can have a NULL `card_id`; `payload.cardId` retains the actual source identifier. Merchant or title is `payload.merchant`; Notes is `payload.notes`. There is no general `description` field on CardTransaction. A real `description` exists on source transfers, separately.

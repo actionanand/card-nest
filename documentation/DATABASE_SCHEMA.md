@@ -1,5 +1,36 @@
 # CardNest SQLite schema and database inspection
 
+## Parking Memo (Migration 21)
+
+Migration 21 is additive over production schema 20; historical migrations are unchanged.
+
+| Table              | Columns                                                                                                                                                                                              | Payload and relationships                                                                                                                                                                                                                                                             |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parking_vehicles` | `id`, optional `fastag_source_id`, optional `normalized_registration`, `archived`, `payload`, `created_at`, `updated_at`                                                                             | Payload stores owner name, vehicle type, displayed registration, nickname, make, model, colour, ownership, archive duration and persisted deadline. FASTag association is a soft reference to the payment-source preference, not a sensitive tag identifier.                          |
+| `parking_sessions` | `id`, nullable `vehicle_id`, `active`, `start_timestamp`, nullable `closing_timestamp`, `charge_status`, optional `charge_source_type`/`charge_source_id`, `vehicle_snapshot`, `payload`, timestamps | Payload stores place, location and note. Immutable JSON snapshot preserves original vehicle details. `vehicle_id` references vehicles with `ON DELETE SET NULL`, never cascade deletion. Financial references are soft links to existing card transactions or consumer-wallet events. |
+
+Partial unique indexes enforce one profile per FASTag source, normalized manual
+registration uniqueness, one active session per vehicle, and one finalized assignment
+per financial activity among retained sessions. Other indexes cover availability,
+active sessions and completed-history ordering.
+
+Timestamps are persisted ISO instants; charge eligibility compares recorded financial
+`YYYY-MM-DD` dates with device-local calendar dates from parking timestamps. Monetary
+amounts are never copied into a separate ledger: linked amounts/details are read from
+current financial records. Free parking is finalized; missing financial references are
+displayed as unavailable and can be replaced.
+
+Closing, deferred automatic archiving and completed-history cleanup run in one
+transaction. Retention defaults to 100 (`parkingHistoryLimit`), ordered by closing
+timestamp and ID descending; active sessions and vehicle profiles are excluded.
+Startup, foreground, opening the feature and open-page refresh also evaluate policies.
+
+Portable backups restore vehicles before sessions and delete sessions before vehicles.
+They preserve snapshots, deadlines, archive state and financial references. Older
+backups omit both tables and remain valid. Restore enforces retention atomically;
+uniqueness constraints reject duplicate active sessions with rollback. Parking cleanup
+and vehicle deletion never delete financial transactions or wallet events.
+
 Migration 8 adds nullable `sms_candidates.read_at` and an index on read state/event time. This is CardNest inbox attention state, independent of financial review state and transaction bindings. Existing terminal decisions start read; pending, deferred and error items remain unread. Portable backups preserve the flag while excluding extracted SMS payloads. See [the refinement validation audit](./SMS_FINAL_REFINEMENT_VALIDATION.md) for migration, restore, restart and concurrency coverage.
 
 Migration 7 adds `sms_candidates` (unique processing identities, indexed state/event time and optional ledger binding), `sms_reconciliation` (explicit decisions and targets), and `sms_sync_state` (retention metadata). Portable backups omit extracted candidate payloads while retaining dedup tombstones and approved financial entries. Native staging is a separate Keystore-encrypted private queue and never opens the Capacitor database. See [SMS_SYNC.md](./SMS_SYNC.md) for recovery and privacy behavior.

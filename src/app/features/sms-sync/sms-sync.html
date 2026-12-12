@@ -66,12 +66,12 @@
           </button>
         </div>
       </div>
-      <p class="muted">Last complete sync: {{ date(sync.status()?.completedAt ?? 0) }}</p>
-      @if (sync.canScan() && sync.status()?.backgroundPending) {
-        <p role="status">Background catch-up is pending. Scan now resumes it.</p>
-      }
+      <p class="muted">
+        Last synced:
+        {{ sync.status()?.completedAt ? date(sync.status()!.completedAt) : 'Not yet' }}
+      </p>
       <details>
-        <summary><span>Access and scan details</span><app-icon name="chevron_down" /></summary>
+        <summary><span>Sync settings</span><app-icon name="chevron_down" /></summary>
         <label class="sync-switch-row" for="sms-sync-toggle">
           <span class="switch-copy"
             ><strong>SMS sync</strong
@@ -94,30 +94,17 @@
             "
             (change)="toggleSync($event)"
             aria-label="SMS sync"
-            aria-describedby="sms-sync-description sms-access-state"
+            aria-describedby="sms-sync-description"
           />
           <span class="switch-track" aria-hidden="true"><span></span></span>
         </label>
-        <p id="sms-access-state" role="status">
-          @if (sync.status()?.permission === 'granted') {
-            SMS permission granted. Synchronization is {{ sync.syncEnabled() ? 'on' : 'off' }}.
-          } @else {
-            {{ accessTitle() }}. Synchronization is off.
-          }
-        </p>
-        <p>
-          {{
-            sync.requestingPermission()
-              ? "Waiting for Android's SMS permission response."
-              : sync.status()?.permissionMessage
-          }}
-        </p>
-        <p>
-          Inbox access requires Android SMS permissions. Retries resume the saved cursor; scans use
-          bounded pages. Detected events can include repeats and previously reviewed items.
-        </p>
-        <div class="actions">
-          @if (sync.status()?.settingsRecommended) {
+        @if (sync.requestingPermission()) {
+          <p role="status">Waiting for Android's SMS permission response.</p>
+        } @else if (sync.status() && sync.status()?.permission !== 'granted') {
+          <p role="status">{{ accessTitle() }}.</p>
+        }
+        @if (sync.status()?.settingsRecommended) {
+          <div class="actions">
             <button
               class="btn"
               type="button"
@@ -126,16 +113,8 @@
             >
               Open app settings
             </button>
-          }
-        </div>
-        <p>
-          Pages {{ sync.status()?.pages ?? 0 }} · Handoff replays ignored this session:
-          {{ sync.duplicates() }}
-        </p>
-        <p>
-          Durable cursor: {{ date(sync.status()?.cursorDate ?? 0) }} /
-          {{ sync.status()?.cursorId ?? '—' }}
-        </p>
+          </div>
+        }
       </details>
       @if (sync.status()?.error) {
         <p role="alert">{{ sync.status()?.error }}</p>
