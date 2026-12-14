@@ -62,6 +62,7 @@
     "@capacitor/filesystem": "^8.1.2",
     "@capacitor/local-notifications": "^8.2.0",
     "@lucide/angular": "^1.23.0",
+    "@ng-ar/dropbox-sync": "^22.0.0",
     "chart.js": "^4.5.1",
     "jeep-sqlite": "^2.8.0",
     "pdfmake": "^0.3.15",
