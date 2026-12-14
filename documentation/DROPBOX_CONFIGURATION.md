@@ -1,6 +1,6 @@
 # CardNest Dropbox configuration
 
-This commit prepares build configuration only. The Dropbox npm dependency, runtime integration, OAuth callback route, SQLite adapter and native registration are still pending. Production cloud backup remains disabled. No existing manual .cnbak backup code has changed.
+The browser pilot includes the published Dropbox dependency, OAuth callback route and read-only SQLite restore preview. Native registration and actual restore remain pending. Production cloud backup remains disabled. No existing manual .cnbak backup code has changed.
 
 ## Registration
 
@@ -9,7 +9,7 @@ Create a scoped Dropbox app with App Folder access named CardNest, and grant acc
 - https://actionanand.github.io/card-nest/dropbox/callback
 - http://localhost:3028/dropbox/callback
 
-The browser uses OAuth PKCE. The native Android SDK will use db-<app key> instead. Implement the callback route and a static Pages entry point preserving the authorization query before enabling the browser feature.
+The browser uses OAuth PKCE. The native Android SDK will use db-<app key> instead. The browser pilot implements the callback route and uses the Pages 404 entry point to preserve the authorization query.
 
 The actual authorized Dropbox root is determined by the registration, not by the environment name. The API paths are relative to that root. CARDNEST_APP_NAME is the common display name, Capacitor app name and backup filename prefix. Namespaces and directories are stable identities, not dynamically derived from a display name.
 
@@ -59,7 +59,7 @@ The installed npm dependency is now pinned to 22.0.0 with the compatible Lucide 
 Settings > Backup & data > Dropbox Sync (test) opens the actual library panel.
 The local development and explicit hosted Pages test builds enable it only for the
 test namespace/directory. A normal production build stays disabled. The Pages
-workflow currently selects production,dropbox-test to allow authorized testing
+workflow explicitly runs `npm run build:gh -- --configuration=production,dropbox-test` (the npm argument separator is required). It fails before deployment if the repository key is missing/invalid or the generated browser JavaScript does not contain the key and test directory. The hosted pilot allows authorized testing
 on the registered HTTPS callback. The existing copied 404.html boots the Angular
 router at the exact callback path without altering its OAuth query; verify the
 live callback in Dropbox. Do not use actual financial data.

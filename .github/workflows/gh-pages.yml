@@ -31,7 +31,26 @@ jobs:
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
         # Explicit hosted pilot; normal production builds remain gated.
-        run: npm run build:gh --configuration=production,dropbox-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "${DROPBOX_APP_KEY:-}" =~ ^[a-z0-9]{15}$ ]]; then
+            echo "::error::The hosted Dropbox pilot requires a valid DROPBOX_APP_KEY repository secret."
+            exit 1
+          fi
+          npm run build:gh -- --configuration=production,dropbox-test
+          node --input-type=module <<'NODE'
+          import { readdirSync, readFileSync } from 'node:fs';
+          const dir = 'dist/card-nest/browser';
+          const scripts = readdirSync(dir).filter(name => name.endsWith('.js'))
+            .map(name => readFileSync(`${dir}/${name}`, 'utf8'));
+          const key = process.env.DROPBOX_APP_KEY;
+          if (!scripts.some(script => script.includes(key)) ||
+              !scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
+            throw new Error('Hosted Dropbox pilot configuration is missing from the browser bundle.');
+          }
+          console.log('Hosted Dropbox pilot configuration verified (app key not printed).');
+          NODE
 
       - name: Copy error files to redirect to home
         run: npm run copy-error-page
