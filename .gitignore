@@ -52,3 +52,6 @@ Thumbs.db
 
 # Generated Dropbox public client configuration
 /src/environments/dropbox-key.generated.ts
+
+# Local Dropbox public app key (development only)
+/.env.dropbox.local

@@ -1,7 +1,15 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 
 // The app key is a public OAuth client ID. Never supply an app secret or token.
-const key = (process.env.DROPBOX_APP_KEY ?? '').trim();
+// Only local dev-server commands may read the ignored developer file.
+// An explicit environment variable (including an empty value) takes precedence.
+const localFile = new URL('../.env.dropbox.local', import.meta.url);
+const localKey = process.argv.includes('--local') &&
+  process.env.DROPBOX_APP_KEY === undefined && existsSync(localFile)
+  ? parseEnv(readFileSync(localFile, 'utf8')).DROPBOX_APP_KEY
+  : undefined;
+const key = (process.env.DROPBOX_APP_KEY ?? localKey ?? '').trim();
 if (key && !/^[a-z0-9]{15}$/.test(key)) {
   throw new Error('DROPBOX_APP_KEY must be a 15-character lowercase alphanumeric app key.');
 }

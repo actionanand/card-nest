@@ -46,7 +46,9 @@ export DROPBOX_APP_KEY
 npm run develop
 ```
 
-Run npm run configure:dropbox before invoking ng directly if the key changes. Do not commit the generated file. The settings alone do not expose a Connect button or create backups.
+For repeated local development, create the ignored repository-root file `.env.dropbox.local` containing exactly `DROPBOX_APP_KEY=YOUR_PUBLIC_APP_KEY` (replace the placeholder with the real app key). Then `npm run develop`, `npm start` and `npm run watch` automatically read it at startup. An explicitly exported environment variable takes precedence, even if empty. Other builds, tests and CI do not read this file; they continue to use only the environment variable. Restart the server after changing the file. Do not commit the local file or generated TypeScript file. Never store an app secret, access token or backup password in this file.
+
+For a direct local Angular CLI invocation, run `npm run configure:dropbox -- --local` first, then use `npx ng serve --port 3028`. Open `http://localhost:3028/dropbox` using the exact registered origin. `npm start` defaults to port 4200; use port 3028 or separately register/configure the matching redirect URI.
 
 ## Next stage
 
