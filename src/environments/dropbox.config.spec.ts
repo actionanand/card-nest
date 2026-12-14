@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { environment as production } from './environment';
+// Import the concrete files: Angular replaces ./environment during development tests.
+import { environment as production } from './environment.production';
 import { environment as development } from './environment.development';
 import { CARDNEST_APP_NAME } from './dropbox.config';
 import { DROPBOX_APP_KEY } from './dropbox-key.generated';
