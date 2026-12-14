@@ -28,6 +28,8 @@ jobs:
         run: echo "name=$(node -p "require('./package.json').name")" >> $GITHUB_OUTPUT
 
       - name: Build Angular app for GitHub Pages
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
         run: npm run build:gh --configuration=production
 
       - name: Copy error files to redirect to home
