@@ -24,6 +24,11 @@ test('synced Android assets contain the guarded review feature and native bridge
   );
 });
 
+test('browser-only Dropbox pilot does not register the API 26 native plugin', () => {
+  assert.doesNotMatch(read('android/capacitor.settings.gradle'), /dropbox-sync/i);
+  assert.doesNotMatch(read(`${root}/main/assets/capacitor.plugins.json`), /NgArDropboxSync/);
+});
+
 test('SMS and persisted-job manifest entry points are permission protected', () => {
   for (const permission of ['READ_SMS', 'RECEIVE_SMS', 'RECEIVE_BOOT_COMPLETED'])
     assert.equal(

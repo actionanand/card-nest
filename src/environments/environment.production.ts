@@ -9,6 +9,7 @@ export const environment: AppEnvironment = {
   dropboxSync: createDropboxEnvironment({
     // Keep disabled until the CardNest adapters and live tests are approved.
     enabled: false,
+    webPilot: false,
     namespace: 'cardnest',
     directory: '/cardnest-managed-backups',
     redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',

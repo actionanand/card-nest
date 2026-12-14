@@ -9,6 +9,7 @@ export const environment: AppEnvironment = {
   dropboxSync: createDropboxEnvironment({
     // Development may opt in when a valid app key is supplied.
     enabled: true,
+    webPilot: true,
     namespace: 'cardnest-test',
     directory: '/cardnest-managed-test-backups',
     redirectUri: 'http://localhost:3028/dropbox/callback',

@@ -3,7 +3,10 @@ import type { DropboxEnvironment } from './environment.model';
 
 export const CARDNEST_APP_NAME = 'CardNest';
 
-type DropboxTarget = Pick<DropboxEnvironment, 'enabled' | 'namespace' | 'directory' | 'redirectUri'>;
+type DropboxTarget = Pick<
+  DropboxEnvironment,
+  'enabled' | 'webPilot' | 'namespace' | 'directory' | 'redirectUri'
+>;
 
 /**
  * The app key grants access to the registered App Folder. The display name

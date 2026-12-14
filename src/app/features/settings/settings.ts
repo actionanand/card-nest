@@ -33,6 +33,7 @@ import {
 import { AppIcon } from '../../shared/app-icon';
 import { SnackbarService } from '../../core/services/snackbar.service';
 import { BackupService } from '../../core/services/backup.service';
+import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import { ExportService } from '../../core/services/export.service';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { AppDateFormat, DateFormatService } from '../../core/services/date-format.service';
@@ -150,6 +151,13 @@ export class SettingsPage {
   private readonly themes = inject(ThemeService);
   private readonly snackbar = inject(SnackbarService);
   private readonly backups = inject(BackupService);
+  readonly dropboxPilot =
+    Capacitor.getPlatform() === 'web' && !!inject(APP_ENVIRONMENT).dropboxSync?.webPilot;
+
+  openDropboxSync(): void {
+    if (this.dropboxPilot) void this.router.navigate(['/dropbox']);
+  }
+
   private readonly exporter = inject(ExportService);
   readonly dateFormats = inject(DateFormatService);
   readonly theme = this.themes.theme;

@@ -51,3 +51,38 @@ Run npm run configure:dropbox before invoking ng directly if the key changes. Do
 ## Next stage
 
 Add the published Angular package and compatible Lucide peer, register the Android host at application startup with the same config and callback scheme, address the API 26 minimum, implement durable SQLite revision/restore guards, and validate actual OAuth and backup/restore using test data. Keep test and production directories separate even for test APKs (an Android test build needs an explicit test environment selection). Native Gradle/manifest registration is not implemented in this commit. Existing manual backup/restore stays on .cnbak until a separate backward-compatible migration to the common .bkcn format.
+
+
+## Browser integration pilot
+
+The installed npm dependency is now pinned to 22.0.0 with the compatible Lucide peer.
+Settings > Backup & data > Dropbox Sync (test) opens the actual library panel.
+The local development and explicit hosted Pages test builds enable it only for the
+test namespace/directory. A normal production build stays disabled. The Pages
+workflow currently selects production,dropbox-test to allow authorized testing
+on the registered HTTPS callback. The existing copied 404.html boots the Angular
+router at the exact callback path without altering its OAuth query; verify the
+live callback in Dropbox. Do not use actual financial data.
+
+Confirm that the browser profile contains synthetic records and verify the app
+PIN (if configured) before opening the panel. Browser tokens live in service
+memory. OAuth redirects reload the app; reauthorize the local test gate on
+return. Leaving the page discards the service session. Lock/background cancels
+the operation, stops foreground scheduling, and hides the panel.
+
+The adapter exports a consistent portable SQLite snapshot through the existing
+write queue and read transaction, with deterministic row order, a session-local
+mutation counter and SHA-256 fingerprint. It delegates encryption and remote
+verification to the library. Download/decrypt preview checks the current schema
+and complete table list but never replaces or merges the database. This is a
+backup test, not a validated recovery implementation. Do not treat a successful
+preview as proof of a transactional restore. The existing manual .cnbak backup
+remains the supported recovery method. Browser pruning is intentionally omitted
+from the runtime config. No size override is passed; the library's technical
+capacity limit remains.
+
+The native plugin is excluded using Capacitor's Android plugin allowlist until
+API 26 support, native host registration, durable revision fencing, restore and
+WorkManager validation are implemented. This preserves the existing Android
+API 24 release and the other native integrations. No production native or cloud
+data migration takes place here.

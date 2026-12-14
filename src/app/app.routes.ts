@@ -1,4 +1,7 @@
-import { CanDeactivateFn, Routes } from '@angular/router';
+import { inject } from '@angular/core';
+import { CanDeactivateFn, CanMatchFn, Routes } from '@angular/router';
+import { Capacitor } from '@capacitor/core';
+import { APP_ENVIRONMENT } from './core/services/app-environment';
 import { platformRoutes } from './platform-routes';
 
 interface DirtyTransactionEditor {
@@ -7,6 +10,12 @@ interface DirtyTransactionEditor {
 
 const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (component) =>
   component.canDeactivate();
+
+const browserDropboxPilot: CanMatchFn = () =>
+  Capacitor.getPlatform() === 'web' && !!inject(APP_ENVIRONMENT).dropboxSync?.webPilot;
+
+const loadDropbox = () =>
+  import('./features/dropbox-sync/dropbox-sync').then((item) => item.CardNestDropboxPage);
 
 export const routes: Routes = [
   ...platformRoutes,
@@ -96,5 +105,7 @@ export const routes: Routes = [
     path: 'payables',
     loadComponent: () => import('./features/payables/payables').then((item) => item.PayablesPage),
   },
+  { path: 'dropbox/callback', canMatch: [browserDropboxPilot], loadComponent: loadDropbox },
+  { path: 'dropbox', pathMatch: 'full', canMatch: [browserDropboxPilot], loadComponent: loadDropbox },
   { path: '**', redirectTo: '' },
 ];

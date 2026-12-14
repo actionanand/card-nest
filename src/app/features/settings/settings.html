@@ -614,6 +614,19 @@
           restore from local storage or an Android document provider. Keep your backup passphrase
           separately.
         </p>
+        @if (dropboxPilot) {
+          <div class="data-actions">
+            <button
+              class="btn"
+              type="button"
+              [disabled]="!database.ready()"
+              (click)="openDropboxSync()"
+            >
+              <app-icon name="cloud_backup" /> Dropbox Sync (test)
+            </button>
+          </div>
+          <p class="fine-print">Encrypted Dropbox backups in the isolated test folder.</p>
+        }
         <div class="cleanup-zone">
           <div>
             <strong>Keep recent history only</strong>

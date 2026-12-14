@@ -21,7 +21,7 @@ jobs:
           node-version: '24.16.0'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Extract repository name from package.json
         id: package
@@ -30,7 +30,8 @@ jobs:
       - name: Build Angular app for GitHub Pages
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-        run: npm run build:gh --configuration=production
+        # Explicit hosted pilot; normal production builds remain gated.
+        run: npm run build:gh --configuration=production,dropbox-test
 
       - name: Copy error files to redirect to home
         run: npm run copy-error-page

@@ -1,5 +1,7 @@
 export interface DropboxEnvironment {
   readonly enabled: boolean;
+  /** Explicit, test-only browser integration; not native registration. */
+  readonly webPilot: boolean;
   readonly appName: string;
   readonly appKey: string;
   readonly namespace: string;

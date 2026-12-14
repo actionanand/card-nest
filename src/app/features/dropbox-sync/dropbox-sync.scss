@@ -1,0 +1,17 @@
+:host { display: block; }
+.dropbox-page { display: grid; gap: 1rem; max-width: 54rem; margin-inline: auto; }
+.pilot-info { display: grid; gap: .8rem; padding: 1rem; }
+.pilot-info h2, .pilot-info p { margin: 0; overflow-wrap: anywhere; }
+.pilot-info p { color: var(--muted); }
+.access-form { display: grid; gap: .75rem; }
+.access-form label { display: grid; gap: .35rem; font-weight: 600; }
+.access-form label.consent { display: flex; align-items: start; gap: .5rem; }
+input[type='password'] {
+  font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: .65rem;
+  box-sizing: border-box; width: 100%; min-height: 44px; padding: .65rem;
+}
+input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type='checkbox'] { accent-color: var(--accent); }
+.pilot-info p.error { color: var(--danger); }
+ng-ar-dropbox-sync { min-width: 0; --ng-ar-ds-font: inherit; }

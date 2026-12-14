@@ -135,11 +135,14 @@ export class SqliteDatabase {
   private readonly isWeb = Capacitor.getPlatform() === 'web';
   private readonly environment = inject(APP_ENVIRONMENT);
   private writeQueue: Promise<void> = Promise.resolve();
+  // Session-local mutation fence for browser snapshot preparation only.
+  private backupRevision = 0;
   readonly ready = signal(false);
   readonly unavailableReason = signal<string | null>(null);
   readonly discoveryCleanupWarning = signal<string | null>(null);
 
   async initialise(): Promise<void> {
+    this.backupRevision++;
     try {
       if (this.isWeb) await this.initialiseWebStore();
       const version = DATABASE_MIGRATIONS.at(-1)?.version ?? 1;
@@ -249,6 +252,7 @@ export class SqliteDatabase {
   async run(statement: string, values: readonly unknown[] = []): Promise<number> {
     if (!this.ready()) throw new Error('SQLite database is unavailable.');
     const operation = this.writeQueue.then(async () => {
+      this.backupRevision++;
       const result = await CapacitorSQLite.run({
         database: this.databaseName,
         statement,
@@ -275,10 +279,104 @@ export class SqliteDatabase {
     return this.exclusive(() => this.exportPortableBackupJson());
   }
 
+  /** Browser pilot: consistent portable snapshot, fenced against the ledger write queue. */
+  async exportDropboxSnapshot(signal: AbortSignal): Promise<{ json: string; revision: string }> {
+    if (!this.isWeb || !this.ready()) throw new Error('Browser SQLite storage is unavailable.');
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      if (!this.ready()) throw new Error('SQLite storage is unavailable.');
+      const revision = String(this.backupRevision);
+      await CapacitorSQLite.beginTransaction({ database: this.databaseName });
+      try {
+        const snapshot = JSON.parse(await this.exportPortableBackupJson()) as PortableBackup;
+        // Stable table and row serialization: SELECT * has no guaranteed row ordering.
+        const tables = snapshot.tables.map((table) => ({
+          name: table.name,
+          rows: table.rows
+            .map((row) =>
+              JSON.stringify(Object.fromEntries(Object.keys(row).sort().map((key) => [key, row[key]]))),
+            )
+            .sort()
+            .map((row) => JSON.parse(row) as Record<string, unknown>),
+        }));
+        const json = JSON.stringify({ ...snapshot, tables });
+        signal.throwIfAborted();
+        await CapacitorSQLite.commitTransaction({ database: this.databaseName });
+        return { json, revision };
+      } catch (error: unknown) {
+        await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+        throw error;
+      }
+    });
+  }
+
+  /** Inspect a current-schema cloud backup without changing any ledger data. */
+  async inspectDropboxBackup(
+    json: string,
+    signal: AbortSignal,
+  ): Promise<{ tables: number; cards: number; transactions: number }> {
+    if (!this.isWeb || !this.ready()) throw new Error('Browser SQLite storage is unavailable.');
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      const value: unknown = JSON.parse(json);
+      if (
+        !this.isRecord(value) ||
+        value['format'] !== 'cardnest-portable-sqlite' ||
+        value['version'] !== 1 ||
+        value['databaseVersion'] !== DATABASE_MIGRATIONS.at(-1)?.version ||
+        !Array.isArray(value['tables'])
+      ) {
+        throw new Error('Unsupported CardNest backup format or database version.');
+      }
+      const names = new Set<string>();
+      const counts = new Map<string, number>();
+      for (const table of value['tables'] as unknown[]) {
+        signal.throwIfAborted();
+        if (
+          !this.isRecord(table) ||
+          typeof table['name'] !== 'string' ||
+          !BACKUP_TABLES.some((name) => name === table['name']) ||
+          names.has(table['name']) ||
+          !Array.isArray(table['rows'])
+        ) {
+          throw new Error('Invalid CardNest backup table.');
+        }
+        const name = table['name'];
+        names.add(name);
+        const rows: unknown[] = table['rows'];
+        const schema = await CapacitorSQLite.query({
+          database: this.databaseName,
+          statement: `PRAGMA table_info(${name})`,
+          values: [],
+        });
+        const columns = new Set((schema.values ?? []).map((column) => String(column['name'])));
+        if (!columns.size || rows.some((row) =>
+          !this.isRecord(row) ||
+          Object.keys(row).length !== columns.size ||
+          Object.keys(row).some((column) => !columns.has(column)) ||
+          Object.values(row).some((cell) =>
+            cell !== null && typeof cell !== 'string' &&
+            !(typeof cell === 'number' && Number.isFinite(cell)) && typeof cell !== 'boolean'),
+        )) {
+          throw new Error('Invalid CardNest backup row schema.');
+        }
+        counts.set(name, rows.length);
+      }
+      if (names.size !== BACKUP_TABLES.length) throw new Error('Incomplete CardNest backup.');
+      signal.throwIfAborted();
+      return {
+        tables: names.size,
+        cards: counts.get('credit_cards') ?? 0,
+        transactions: counts.get('card_transactions') ?? 0,
+      };
+    });
+  }
+
   /** Shares the ledger write queue. Use only the supplied session inside work. */
   async atomic<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
     if (!this.ready()) throw new Error('SQLite database is unavailable.');
     const operation = this.writeQueue.then(async () => {
+      this.backupRevision++;
       await CapacitorSQLite.beginTransaction({ database: this.databaseName });
       const session: DatabaseSession = {
         query: async <R extends Record<string, unknown>>(
@@ -323,6 +421,7 @@ export class SqliteDatabase {
   async restoreBackupJson(json: string): Promise<void> {
     this.discoveryCleanupWarning.set(null);
     await this.exclusive(async () => {
+      this.backupRevision++;
       await this.restoreBackupJsonUnqueued(json);
     });
   }
@@ -479,6 +578,7 @@ export class SqliteDatabase {
 
   async deleteAllData(): Promise<void> {
     await this.exclusive(async () => {
+      this.backupRevision++;
       await clearPlatformDiscovery();
       await this.deleteAllDataUnqueued();
     });
@@ -507,7 +607,10 @@ export class SqliteDatabase {
 
   async deleteDataOlderThan(cutoffIso: string): Promise<number> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cutoffIso)) throw new Error('Invalid retention date.');
-    return this.exclusive(() => this.deleteDataOlderThanUnqueued(cutoffIso));
+    return this.exclusive(() => {
+      this.backupRevision++;
+      return this.deleteDataOlderThanUnqueued(cutoffIso);
+    });
   }
 
   private async deleteDataOlderThanUnqueued(cutoffIso: string): Promise<number> {

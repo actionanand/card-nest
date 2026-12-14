@@ -7,7 +7,17 @@ const config: CapacitorConfig = {
   appName: CARDNEST_APP_NAME,
   webDir: 'dist/card-nest/browser',
   server: { androidScheme: 'https' },
-  android: { backgroundColor: '#28684e' },
+  android: {
+    backgroundColor: '#28684e',
+    // The Dropbox native host requires API 26 and is not registered yet.
+    // Keep the existing API 24 APK and all current native plugins working.
+    includePlugins: [
+      '@capacitor-community/sqlite',
+      '@capacitor/camera',
+      '@capacitor/filesystem',
+      '@capacitor/local-notifications',
+    ],
+  },
   plugins: {
     CardNestSms: {
       rescanOnParserUpgrade: environment.rescanOnParserUpgrade,
