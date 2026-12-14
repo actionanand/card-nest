@@ -1,24 +1,26 @@
-import { DROPBOX_APP_KEY } from './dropbox-key.generated';
 import type { DropboxEnvironment } from './environment.model';
 
 export const CARDNEST_APP_NAME = 'CardNest';
 
 type DropboxTarget = Pick<
   DropboxEnvironment,
-  'enabled' | 'webPilot' | 'namespace' | 'directory' | 'redirectUri'
+  'enabled' | 'webPilot' | 'appKey' | 'namespace' | 'directory' | 'redirectUri'
 >;
 
 /**
- * The app key grants access to the registered App Folder. The display name
+ * The app key identifies the registered Dropbox app. The display name
  * and filename prefix share the app name; dataset identities stay stable.
  * The directory is relative to that authorized root, not /Apps/CardNest.
  */
 export function createDropboxEnvironment(target: DropboxTarget): DropboxEnvironment {
+  const suppliedKey = target.appKey.trim();
+  // Unreplaced placeholders, blank values and malformed keys must not enable OAuth.
+  const appKey = /^[a-z0-9]{15}$/.test(suppliedKey) ? suppliedKey : '';
   return {
     ...target,
-    enabled: target.enabled && !!DROPBOX_APP_KEY,
+    enabled: target.enabled && !!appKey,
     appName: CARDNEST_APP_NAME,
-    appKey: DROPBOX_APP_KEY,
+    appKey,
     prefix: CARDNEST_APP_NAME,
     extension: 'bkcn',
     retentionCount: 2,

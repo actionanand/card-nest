@@ -7,6 +7,8 @@ export const environment: AppEnvironment = {
   parkingHistoryLimit: 100,
   seedDemoData: false,
   dropboxSync: createDropboxEnvironment({
+    // Replace locally with your Dropbox App key for npm run develop.
+    appKey: 'DROPBOX_APP_KEY_PLACEHOLDER',
     // Development may opt in when a valid app key is supplied.
     enabled: true,
     webPilot: true,

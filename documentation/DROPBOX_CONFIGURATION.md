@@ -27,32 +27,111 @@ The actual authorized Dropbox root is determined by the registration, not by the
 | Password protection | required | required |
 | Schedule | manual | manual |
 
-This is the intended native retention policy. The Angular browser transport in 22.0.0 does not support pruning: when implementing the browser adapter, omit retentionCount and managed-directory scope from the runtime DropboxSyncConfig. Keep the existing technical capacity bounds; omitting a custom size limit does not remove those bounds. Do not enable remote deletion at the App Folder root.
+This is the intended native retention policy. The Angular browser transport in 22.0.0 does not support pruning, so the browser adapter omits retentionCount and managed-directory scope from the runtime DropboxSyncConfig. The library's technical capacity bounds still apply. Remote deletion at the App Folder root is not enabled.
 
-## Build-time key
+## Environment placeholders
 
-The existing repository Actions secret DROPBOX_APP_KEY is passed into the Pages Angular build and Android build workflow. The npm configure:dropbox script writes an ignored TypeScript file using that environment variable. Normal install/build/test/serve scripts regenerate it; an absent key generates an empty string. A malformed nonempty value fails early. Never put a Dropbox App Secret, token or backup password in build variables or application assets. The public app key is not a confidential credential in distributed clients.
+Each concrete environment contains a visible `appKey: 'DROPBOX_APP_KEY_PLACEHOLDER'`
+inside `dropboxSync: createDropboxEnvironment({ ... })`. This follows Ping Metric's
+`PASSWORD_HASH_PLACEHOLDER` approach: edit the value directly for local use, and
+let an explicit CI step replace the placeholder before a hosted build.
 
-Local development from WSL2:
+| File | Used by | How the key is supplied |
+| --- | --- | --- |
+| `src/environments/environment.development.ts` | `npm run develop`, default `ng serve`, development builds | Replace `DROPBOX_APP_KEY_PLACEHOLDER` locally |
+| `src/environments/environment.production.ts` | Normal production and Android builds | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
+| `src/environments/environment.dropbox-test.ts` | Explicit hosted test build (`production,dropbox-test`) | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
+
+`environment.ts` re-exports the concrete production environment. Angular replaces
+that entry point for development and hosted-test builds. Edit the matching concrete
+file above, rather than adding a separate value to the re-export file.
+
+Unreplaced placeholders, empty values and malformed keys leave Dropbox disabled.
+The factory accepts a 15-character lowercase alphanumeric app key and trims
+surrounding whitespace. A configured key does not override `enabled: false`:
+normal production remains gated, while development and hosted testing use the
+isolated `cardnest-test` namespace and directory.
+
+### Local development
+
+In `src/environments/environment.development.ts`, change only the placeholder value:
+
+```ts
+dropboxSync: createDropboxEnvironment({
+  appKey: 'YOUR_ACTUAL_DROPBOX_APP_KEY', // Replace with the real App key.
+  enabled: true,
+  webPilot: true,
+  namespace: 'cardnest-test',
+  directory: '/cardnest-managed-test-backups',
+  redirectUri: 'http://localhost:3028/dropbox/callback',
+}),
+```
+
+Then run from the repository root:
 
 ```bash
-cd /mnt/c/AR_Files/code/card-nest
-git fetch origin --prune
-git switch feature/dropbox-sync
-git pull --ff-only origin feature/dropbox-sync
 npm ci
-read -rs -p 'Dropbox App Key: ' DROPBOX_APP_KEY; echo
-export DROPBOX_APP_KEY
 npm run develop
 ```
 
-For repeated local development, create the ignored repository-root file `.env.dropbox.local` containing exactly `DROPBOX_APP_KEY=YOUR_PUBLIC_APP_KEY` (replace the placeholder with the real app key). Then `npm run develop`, `npm start` and `npm run watch` automatically read it at startup. A nonempty exported environment variable takes precedence; an empty value falls back to the local file. Startup prints the selected source (never the key). A local file with a missing key or malformed key fails early instead of silently disabling the pilot. Other builds, tests and CI do not read this file; they continue to use only the environment variable. Restart the server after changing the file. If the browser still says not configured, check the startup message and run the generator with the local flag to verify the source. Other npm commands may regenerate the shared file without the local key; restart the dev server after running such commands. Do not commit the local file or generated TypeScript file. Never store an app secret, access token or backup password in this file.
+Open `http://localhost:3028/dropbox`. No exported variable, generated TypeScript
+file or configuration command is required. Stop an existing dev server before
+restarting with the new configuration. `npm ci`, lint and tests no longer change
+the key you edited. Direct `npx ng serve --port 3028` works the same way. `npm start`
+defaults to port 4200; use port 3028 or separately register/configure the matching
+redirect URI.
 
-For a direct local Angular CLI invocation, run `npm run configure:dropbox -- --local` first, then use `npx ng serve --port 3028`. Open `http://localhost:3028/dropbox` using the exact registered origin. `npm start` defaults to port 4200; use port 3028 or separately register/configure the matching redirect URI.
+The environment files are tracked, so your key edit appears in `git diff`. Keep
+`DROPBOX_APP_KEY_PLACEHOLDER` in committed source. Unlike the former ignored local
+file, a direct environment edit can need resolving when a later pull changes the
+same file.
+
+**Migration from the previous setup:** `.env.dropbox.local`, an exported
+`DROPBOX_APP_KEY`, and `dropbox-key.generated.ts` are no longer read by the app or
+normal npm commands. Copy your App key into the selected environment file. Legacy
+local files remain ignored so an old value cannot be accidentally added to Git.
+
+### CI and production builds
+
+Keep the repository Actions secret named `DROPBOX_APP_KEY`. The Pages workflow
+runs `npm run configure:dropbox` explicitly after dependency installation and
+before building. That script replaces the `appKey` placeholder in both production
+and hosted-test environments. It leaves development untouched, validates the key
+and both placeholders before writing, and never prints the value. Missing or
+invalid keys, or placeholders that have already been replaced, fail the CI step.
+Use a clean checkout for each injection.
+
+The Pages build command remains:
+
+```bash
+npm run build:gh -- --configuration=production,dropbox-test
+```
+
+The workflow also checks that the browser JavaScript contains the supplied key
+and test directory, with no unresolved Dropbox placeholder. The Android release
+workflow explicitly injects a key when the secret is supplied; without a key it
+can still build with Dropbox disabled. Injection itself does not enable production
+cloud backup or register the native plugin.
+
+For a local optimized test build, edit `environment.dropbox-test.ts` directly and
+run the Pages command above. To exercise the CI injection instead, supply
+`DROPBOX_APP_KEY` to `npm run configure:dropbox` in a checkout whose production and
+hosted-test files still contain their placeholders, then build. The script's
+regression tests run with `npm run test:dropbox-config` and in CI.
+
+Use the Dropbox **App key**, not an App Secret, access token or backup password.
+Environment values are compiled into the client application; the public app key
+identifies the Dropbox app and is not a confidential server credential.
 
 ## Next stage
 
-Add the published Angular package and compatible Lucide peer, register the Android host at application startup with the same config and callback scheme, address the API 26 minimum, implement durable SQLite revision/restore guards, and validate actual OAuth and backup/restore using test data. Keep test and production directories separate even for test APKs (an Android test build needs an explicit test environment selection). Native Gradle/manifest registration is not implemented in this commit. Existing manual backup/restore stays on .cnbak until a separate backward-compatible migration to the common .bkcn format.
+The published Angular package and compatible Lucide peer are installed. Remaining
+work includes native host registration and callback handling, the API 26 minimum,
+durable SQLite revision/restore guards, and actual OAuth and backup/restore
+validation using test data. Keep test and production directories separate even
+for test APKs (an Android test build needs an explicit test environment selection).
+Existing manual backup/restore stays on .cnbak until a separate backward-compatible
+migration to the common .bkcn format.
 
 
 ## Browser integration pilot

@@ -13,7 +13,10 @@
     <p>Dropbox folder: Apps/{{ sync.config.appName }}{{ sync.config.directory }}</p>
     <p>Backup files use .{{ sync.config.extension }}. Encryption is required. Browser retention is not automatic, and restoration is read-only for now. Existing local .cnbak backups are unchanged.</p>
     @if (!sync.config.enabled) {
-      <p role="status">Dropbox is not configured for this build. Supply DROPBOX_APP_KEY and rebuild.</p>
+      <p role="status">
+        Dropbox is not configured for this build. Set a valid Dropbox app key in the selected
+        environment file and rebuild.
+      </p>
     } @else if (!database.ready()) {
       <p role="status">SQLite is unavailable. Reopen CardNest after closing any other CardNest tabs.</p>
     } @else if (appLock.locked() || !appLock.foreground()) {

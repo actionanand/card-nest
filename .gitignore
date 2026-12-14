@@ -50,8 +50,6 @@ __screenshots__/
 .DS_Store
 Thumbs.db
 
-# Generated Dropbox public client configuration
+# Legacy Dropbox configuration files (no longer read; keep local values untracked)
 /src/environments/dropbox-key.generated.ts
-
-# Local Dropbox public app key (development only)
 /.env.dropbox.local

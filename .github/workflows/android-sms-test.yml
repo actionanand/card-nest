@@ -52,6 +52,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Verify Dropbox configuration injection
+        run: npm run test:dropbox-config
+
       - name: Lint Angular
         run: npm run lint
 

@@ -7,6 +7,8 @@ export const environment: AppEnvironment = {
   parkingHistoryLimit: 100,
   seedDemoData: false,
   dropboxSync: createDropboxEnvironment({
+    // CI replaces this with the DROPBOX_APP_KEY repository secret before building.
+    appKey: 'DROPBOX_APP_KEY_PLACEHOLDER',
     // Keep disabled until the CardNest adapters and live tests are approved.
     enabled: false,
     webPilot: false,

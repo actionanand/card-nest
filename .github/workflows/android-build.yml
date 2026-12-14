@@ -57,6 +57,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Configure production Dropbox app key when supplied
+        if: env.DROPBOX_APP_KEY != ''
+        run: npm run configure:dropbox
+
       - name: Build Angular app
         run: npm run build:android
 

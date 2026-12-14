@@ -27,25 +27,33 @@ jobs:
         id: package
         run: echo "name=$(node -p "require('./package.json').name")" >> $GITHUB_OUTPUT
 
-      - name: Build Angular app for GitHub Pages
+      - name: Verify Dropbox configuration injection
+        run: npm run test:dropbox-config
+
+      - name: Configure production Dropbox app key
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+        run: npm run configure:dropbox
+
+      - name: Build Angular app for GitHub Pages
         # Explicit hosted pilot; normal production builds remain gated.
+        run: npm run build:gh -- --configuration=production,dropbox-test
+
+      - name: Verify hosted Dropbox configuration
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "${DROPBOX_APP_KEY:-}" =~ ^[a-z0-9]{15}$ ]]; then
-            echo "::error::The hosted Dropbox pilot requires a valid DROPBOX_APP_KEY repository secret."
-            exit 1
-          fi
-          npm run build:gh -- --configuration=production,dropbox-test
           node --input-type=module <<'NODE'
           import { readdirSync, readFileSync } from 'node:fs';
           const dir = 'dist/card-nest/browser';
           const scripts = readdirSync(dir).filter(name => name.endsWith('.js'))
             .map(name => readFileSync(`${dir}/${name}`, 'utf8'));
-          const key = process.env.DROPBOX_APP_KEY;
-          if (!scripts.some(script => script.includes(key)) ||
+          const key = (process.env.DROPBOX_APP_KEY ?? '').trim();
+          if (!/^[a-z0-9]{15}$/.test(key) ||
+              scripts.some(script => script.includes('DROPBOX_APP_KEY_PLACEHOLDER')) ||
+              !scripts.some(script => script.includes(key)) ||
               !scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
             throw new Error('Hosted Dropbox pilot configuration is missing from the browser bundle.');
           }
@@ -60,7 +68,6 @@ jobs:
         uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          base_href: /${{ steps.package.outputs.name }}/ # make sure this corresponds to https://<your_username>.github.io/<base_href>/
-          deploy_branch: gh-pages
+          publish_branch: gh-pages
           publish_dir: dist/${{ steps.package.outputs.name }}/browser
           enable_jekyll: true
