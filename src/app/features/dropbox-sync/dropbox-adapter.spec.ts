@@ -2,6 +2,7 @@ import { inject, Injector, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Blob as NodeBlob } from 'node:buffer';
 import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { DropboxSyncService, MockDropboxTransport, provideDropboxSync } from '@ng-ar/dropbox-sync';
 import { SqliteDatabase } from '../../core/data/sqlite-database';
 import { AppLockService } from '../../core/services/app-lock.service';
@@ -9,6 +10,13 @@ import { ApplicationPinService } from '../../core/services/application-pin.servi
 import { CardNestDropboxAdapter } from './dropbox-adapter';
 import { CardNestDropboxSession } from './dropbox-session';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 describe('CardNest encrypted Dropbox browser pilot', () => {
   const json = '{"format":"cardnest-portable-sqlite","synthetic":"Test merchant only"}';
   const db = {
@@ -20,7 +28,7 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     restoreBackupJson: vi.fn(),
   };
   const lock = { locked: signal(false), foreground: signal(true) };
-  const pin = { hasPin: signal(true), verifyPin: vi.fn() };
+  const pin = { hasPin: signal(true), credentialRevision: signal(0), verifyPin: vi.fn() };
   let adapter: CardNestDropboxAdapter;
   let sync: DropboxSyncService;
   let remote: MockDropboxTransport;
@@ -34,6 +42,7 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     lock.locked.set(false);
     lock.foreground.set(true);
     pin.hasPin.set(true);
+    pin.credentialRevision.set(0);
     pin.verifyPin.mockImplementation(async (value: string) => value === '1234');
     db.exportDropboxSnapshot.mockResolvedValue({ json, revision: '1' });
     db.inspectDropboxBackup.mockResolvedValue({ tables: 45, cards: 1, transactions: 1 });
@@ -106,6 +115,42 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     await expect(pending).rejects.toThrow('interrupted');
     expect(adapter.authorized()).toBe(false);
   });
+  it.each(['credential', 'dataset'])(
+    'rejects PIN verification that outlives its %s',
+    async (boundary) => {
+      const verification = deferred<boolean>();
+      pin.verifyPin.mockReturnValueOnce(verification.promise);
+      const pending = adapter.authorize(true, '1234');
+      const revision = boundary === 'credential' ? pin.credentialRevision : db.datasetGeneration;
+      revision.update((value) => value + 1);
+      verification.resolve(true);
+      await expect(pending).rejects.toThrow('interrupted');
+      expect(adapter.authorized()).toBe(false);
+    },
+  );
+
+  it('rejects a preview whose Blob read completes after revocation and reauthorization', async () => {
+    const read = deferred<string>();
+    const blob = new Blob([json]);
+    vi.spyOn(blob, 'text').mockReturnValueOnce(read.promise);
+    await adapter.authorize(true, '1234');
+    const pending = adapter.preview(blob, new AbortController().signal);
+    await adapter.authorize(true, '1234');
+    read.resolve(json);
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    expect(db.inspectDropboxBackup).not.toHaveBeenCalled();
+  });
+
+  it('drops a pending snapshot after dataset replacement even when new access is granted', async () => {
+    const read = deferred<{ json: string; revision: string }>();
+    db.exportDropboxSnapshot.mockReturnValueOnce(read.promise);
+    await adapter.authorize(true, '1234');
+    const pending = adapter.snapshot(new AbortController().signal);
+    db.datasetGeneration.update((value) => value + 1);
+    await adapter.authorize(true, '1234');
+    read.resolve({ json, revision: 'old' });
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+  });
   it('starts closed and separates visibility, lock and dataset consent', async () => {
     const session = TestBed.inject(CardNestDropboxSession);
     expect(sync.hostAccess()).toBe(false);
@@ -158,6 +203,97 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     await expect(sync.restore('replace')).rejects.toMatchObject({ code: 'conflict' });
     expect(db.restoreBackupJson).not.toHaveBeenCalled();
   });
+
+  it('rejects a stale file revision before reaching SQLite and cancels a pending download', async () => {
+    const password = 'Synthetic Rainy Harbor 86!';
+    await adapter.authorize(true, '1234');
+    await sync.connect();
+    await sync.createBackup(password, password);
+    const file = sync.history()[0];
+    await expect(
+      sync.previewRestore({ ...file, revision: 'stale' }, password),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    const started = deferred<void>();
+    const download = deferred<Blob>();
+    const bytes = await remote.download(file, 1024 * 1024, new AbortController().signal);
+    vi.spyOn(remote, 'download').mockImplementationOnce(() => {
+      started.resolve();
+      return download.promise;
+    });
+    const preview = sync.previewRestore(file, password);
+    const failure = expect(preview).rejects.toMatchObject({ code: 'cancelled' });
+    await started.promise;
+    sync.setHostAccess(false);
+    download.resolve(bytes);
+    await failure;
+    expect(sync.restoreReview()).toBeNull();
+    expect(db.inspectDropboxBackup).not.toHaveBeenCalled();
+    expect(db.restoreBackupJson).not.toHaveBeenCalled();
+  });
+
+  it('round-trips JPEG receipts and rejects over-limit media before upload', async () => {
+    const password = 'Synthetic Rainy Harbor 86!';
+    const images = ['receipt-scan.jpg', 'receipt-photo.jpg'].map((name) =>
+      readFileSync(`src/app/features/dropbox-sync/testing/${name}`),
+    );
+    const receipts = images.map((image) => `data:image/jpeg;base64,${image.toString('base64')}`);
+    const fixture = (copies: number) =>
+      JSON.stringify({
+        format: 'cardnest-portable-sqlite',
+        tables: [
+          {
+            name: 'card_transactions',
+            rows: Array.from({ length: copies }, (_, id) => ({
+              id: `fixture-${id}`,
+              payload: JSON.stringify({ attachmentIds: receipts }),
+            })),
+          },
+        ],
+      });
+    const snapshot = fixture(3);
+    const current = new MockDropboxTransport('Receipt fixture');
+    const context = Injector.create({
+      providers: provideDropboxSync(
+        {
+          ...sync.config,
+          compressionEnabled: true,
+          maximumBytes: 8 * 1024 * 1024,
+          maxDecodedBackupBytes: 32 * 1024 * 1024,
+        },
+        current,
+      ),
+      parent: TestBed.inject(Injector),
+    });
+    try {
+      const service = context.get(DropboxSyncService);
+      const create = vi.spyOn(current, 'create');
+      db.exportDropboxSnapshot.mockResolvedValue({ json: snapshot, revision: 'receipts' });
+      await adapter.authorize(true, '1234');
+      await service.connect();
+      await service.createBackup(password, password);
+      const file = service.history()[0];
+      await service.previewRestore(file, password);
+      expect(db.inspectDropboxBackup).toHaveBeenCalledWith(snapshot, expect.any(AbortSignal));
+      expect(service.restoreReview()).toMatchObject({ canReplace: false, canMerge: false });
+      for (const copies of [10, 26]) {
+        const oversized = fixture(copies);
+        db.exportDropboxSnapshot.mockResolvedValue({ json: oversized, revision: String(copies) });
+        await expect(service.createBackup(password, password)).rejects.toMatchObject({
+          code: 'too-large',
+        });
+        console.info('Dropbox media limit fixture', { copies, raw: Buffer.byteLength(oversized) });
+      }
+      expect(create).toHaveBeenCalledOnce();
+      console.info('Dropbox media measurement', {
+        jpegBytes: images.map((image) => image.length),
+        raw: Buffer.byteLength(snapshot),
+        compressedEncrypted: file.size,
+        decoded: Buffer.byteLength(snapshot),
+      });
+    } finally {
+      context.destroy();
+    }
+  }, 20_000);
 
   it('measures a synthetic portable snapshot and reads old raw and encrypted files with compression enabled', async () => {
     const password = 'Synthetic Rainy Harbor 86!';

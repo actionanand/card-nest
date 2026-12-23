@@ -15,17 +15,18 @@ The actual authorized Dropbox root is determined by the registration, not by the
 
 ## Settings
 
-| Setting                 | Production                | Development                    |
-| ----------------------- | ------------------------- | ------------------------------ |
-| Namespace               | cardnest                  | cardnest-test                  |
-| Managed directory       | /cardnest-managed-backups | /cardnest-managed-test-backups |
-| Enabled                 | false pending approval    | only with a valid supplied key |
-| Extension               | bkcn                      | bkcn                           |
-| Retention target        | 2                         | 2                              |
-| Scope                   | managed-directory         | managed-directory              |
-| Configured maximum size | none                      | none                           |
-| Password protection     | required                  | required                       |
-| Schedule                | manual                    | manual                         |
+| Setting                | Production                | Development                    |
+| ---------------------- | ------------------------- | ------------------------------ |
+| Namespace              | cardnest                  | cardnest-test                  |
+| Managed directory      | /cardnest-managed-backups | /cardnest-managed-test-backups |
+| Enabled                | false pending approval    | only with a valid supplied key |
+| Extension              | bkcn                      | bkcn                           |
+| Retention target       | 2                         | 2                              |
+| Scope                  | managed-directory         | managed-directory              |
+| Stored backup limit    | 8 MiB                     | 8 MiB                          |
+| Decoded snapshot limit | 32 MiB                    | 32 MiB                         |
+| Password protection    | required                  | required                       |
+| Schedule               | manual                    | manual                         |
 
 This is the intended native retention policy. The Angular browser transport is append-only, so its runtime config omits retention count and scope.
 
@@ -173,6 +174,42 @@ encrypted file was 3,395,388 bytes and the compressed encrypted file was
 decoded JSON byte for byte and checked the logical fingerprint. Real datasets
 with more varied text or embedded material can compress less.
 
+Receipt fixtures use two synthetic JPEGs, a 900 × 1,450 scan-style image
+(266,818 bytes) and a 1,600 × 2,100 photo-style image (722,938 bytes).
+Three copies of the pair, embedded as data URLs in transaction payloads,
+produced 3,959,453 raw and decoded bytes and 2,920,463 stored encrypted
+bytes, a 26.2% reduction. The decoded JSON matched byte for byte. Ten pairs
+produced a 13,197,976-byte snapshot and hit the stored limit. Twenty-six
+pairs produced a 34,314,616-byte snapshot and hit the decoded limit. Both
+were rejected before upload. These are measurements of this fixture, not a
+fixed receipt count limit. Keep both limits for the isolated pilot and use
+manual `.cnbak` backup for larger datasets.
+
+Starting initialization, a manual restore or full data deletion invalidates
+the previous dataset authorization, even if the operation fails. Overlapping
+operations keep Dropbox access closed until all have finished. A saved PIN
+change or removal invalidates existing authorization and any PIN check that
+started with the old credential. Test-data acknowledgement resets on dataset
+changes and remains separate from PIN verification.
+
+### Production dependency audit
+
+`npm audit --omit=dev` reports eight affected packages with the current
+lockfile (one critical, two high and five moderate). The Capacitor Android
+8.4.1 WebView advisory applies to the shipped Android dependency and is the
+highest priority for a separate update. The Angular compiler/core host
+binding advisory affects installed browser runtime packages. The Angular
+HTTP transfer cache and router SSR findings concern server-rendering
+features that CardNest does not configure. Zod 4.4.2 is present through
+Angular Forms. The audit identifies a collection validation issue, but no
+CardNest path that validates untrusted collections through Zod was identified
+in this review. This pass preserves the locked dependencies.
+
+- [Capacitor Android advisory](https://github.com/advisories/GHSA-rvm3-566m-v7fv)
+- [Angular host-binding advisory](https://github.com/advisories/GHSA-hh8m-fm6v-7cvg)
+- [Angular transfer cache advisory](https://github.com/advisories/GHSA-p297-fm68-3q8c)
+- [Zod advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+
 Chrome tests at 1440 px and 360 px used an isolated profile and synthetic
 Dropbox responses. They exercised callback consumption and cancellation,
 password setup and reuse, password rotation and historical retry, backup
@@ -184,11 +221,14 @@ trigger axe's `label-content-name-mismatch` rule because their visible short
 day names differ from their full accessible labels. This needs review in
 the library's next release.
 
-The full Angular suite passed 1,244 tests. The Android debug APK built and
-182 native JUnit tests passed. The 70 SMS fixtures, 15 environment injection
-checks, 10 Android isolation checks and web isolation scan passed. Lint,
-production web, hosted test and Android web assets also passed. Build warnings
-remain for the initial bundle and Cards stylesheet budgets.
+The hardening pass ran the complete Angular suite on Linux under WSL2.
+All 1,255 tests passed across 78 files. The 70 SMS fixtures, 15 environment
+injection checks, lint, TypeScript checks and web isolation scan also passed.
+The production web, hosted test and Android frontend builds completed on
+Linux. All 10 Android isolation checks passed against the Linux-built assets.
+The native debug APK built successfully using the existing Gradle
+configuration, and the native JUnit report contains 182 passing tests.
+Build warnings remain for the initial bundle and Cards stylesheet budgets.
 
 The existing queued SQLite read transaction supplies a deterministic portable
 snapshot and logical fingerprint. The adapter checks schema and the complete

@@ -16,6 +16,8 @@ export class ApplicationPinService {
   private readonly database = inject(SqliteDatabase);
   private storedHash: StoredPinHash | null = null;
   readonly hasPin = signal(false);
+  private readonly revision = signal(0);
+  readonly credentialRevision = this.revision.asReadonly();
 
   async initialise(): Promise<void> {
     if (!this.database.ready()) return;
@@ -33,12 +35,10 @@ export class ApplicationPinService {
         typeof parsed.hash === 'string' &&
         typeof parsed.iterations === 'number'
       ) {
-        this.storedHash = parsed as StoredPinHash;
-        this.hasPin.set(true);
+        this.setCredential(parsed as StoredPinHash);
       }
     } catch {
-      this.storedHash = null;
-      this.hasPin.set(false);
+      this.setCredential(null);
     }
   }
 
@@ -59,8 +59,7 @@ export class ApplicationPinService {
        ON CONFLICT(key) DO UPDATE SET encrypted_value = excluded.encrypted_value`,
       [PIN_PREFERENCE_KEY, JSON.stringify(stored)],
     );
-    this.storedHash = stored;
-    this.hasPin.set(true);
+    this.setCredential(stored);
     return true;
   }
 
@@ -73,9 +72,14 @@ export class ApplicationPinService {
     if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
     if (!this.storedHash || !(await this.verify(currentPin))) return false;
     await this.database.run('DELETE FROM app_preferences WHERE key = ?', [PIN_PREFERENCE_KEY]);
-    this.storedHash = null;
-    this.hasPin.set(false);
+    this.setCredential(null);
     return true;
+  }
+
+  private setCredential(hash: StoredPinHash | null): void {
+    this.storedHash = hash;
+    this.hasPin.set(hash !== null);
+    this.revision.update((revision) => revision + 1);
   }
 
   private async verify(pin: string): Promise<boolean> {

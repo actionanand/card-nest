@@ -1,5 +1,12 @@
-
 You are an expert in TypeScript, Angular, and scalable web application development. You write functional, maintainable, performant, and accessible code following Angular and TypeScript best practices.
+
+## Linux development
+
+- On Windows, run Node.js, npm, Angular, Capacitor frontend commands, and JavaScript or TypeScript tests inside WSL2 using Linux-native tools.
+- Use a checkout on the Linux filesystem and keep its `node_modules` separate from Windows checkouts. Stop any dev servers before reinstalling dependencies.
+- Before running npm, verify that `node -p "process.platform"` prints `linux`. Use the Node and npm versions specified by the repository.
+- Install with `npm ci` using the committed lockfile. Preserve the lockfile when resolving platform or file-lock issues.
+- Use repository-relative paths in shared instructions and keep local paths and credentials out of committed files.
 
 ## TypeScript Best Practices
 
@@ -55,3 +62,37 @@ You are an expert in TypeScript, Angular, and scalable web application developme
 - Use the `providedIn: 'root'` option for singleton services
 - Prefer the `@Service` decorator over `@Injectable({providedIn: 'root'})` for new singleton services (Angular v22+)
 - Use the `inject()` function instead of constructor injection
+
+## Development Environment
+
+- Use Linux-native Node.js and npm for all frontend development, testing and build operations.
+- On Windows, execute Node.js, npm, Angular and Capacitor frontend commands exclusively through WSL2.
+- Before installing dependencies, verify that `node -p "process.platform"` returns `linux`.
+- Never install Windows-native Node.js dependencies in a checkout used by WSL2.
+- Never mix Windows and Linux `node_modules` in the same checkout.
+- Prefer `npm ci` for reproducible dependency installation.
+- Preserve the committed `package-lock.json`.
+- If locked Windows binaries prevent dependency installation, report the issue rather than repeatedly retrying.
+- Do not commit personal filesystem paths, usernames, machine names, credentials or machine-specific configuration.
+
+## Reusable Library Integration
+
+- Consume published libraries through their documented public APIs.
+- Reuse existing library components, services, utilities and exported types wherever applicable.
+- Do not duplicate, copy, fork or reimplement functionality already provided by a dependency.
+- Keep application-specific adapters and integration code as thin as possible.
+- Centralize developer-configurable settings in the application environment configuration.
+- Avoid unnecessary hardcoded values, wrapper classes, abstractions and temporary implementations.
+- Prefer simplifying or removing redundant code over introducing additional production code.
+- For backward-compatible library upgrades, prefer changing the dependency version and regenerating the lockfile.
+- Do not modify unrelated functionality or upgrade unrelated dependencies without justification.
+
+## Validation and Code Quality
+
+- Run applicable tests, lint and build checks using the supported development environment.
+- Add focused regression tests for actual functional changes.
+- Avoid duplicating test coverage already provided by reusable libraries unless application-level integration needs verification.
+- Preserve existing security, data integrity and backward compatibility.
+- Report passed, failed, skipped and unverified tests accurately.
+- Never use real financial records, credentials or personal data in test fixtures.
+- Do not merge, publish or deploy changes without explicit authorization.

@@ -27,6 +27,13 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
 }));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 describe('SQLite shared write queue', () => {
   const currentSchemaVersion = DATABASE_MIGRATIONS.at(-1)!.version;
   let database: SqliteDatabase;
@@ -40,6 +47,41 @@ describe('SQLite shared write queue', () => {
     vi.mocked(CapacitorSQLite.query).mockResolvedValue({ values: [] });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it('invalidates access on full deletion and keeps replacement active across a queued failed restore', async () => {
+    const original = database.datasetGeneration();
+    const commitStarted = deferred<void>();
+    const commit = deferred<{ changes: { changes: number } }>();
+    vi.mocked(CapacitorSQLite.commitTransaction).mockImplementationOnce(() => {
+      commitStarted.resolve();
+      return commit.promise;
+    });
+    const deletion = database.deleteAllData();
+    expect(database.datasetGeneration()).toBe(original + 1);
+    expect(database.replacingDataset()).toBe(true);
+    await commitStarted.promise;
+    const replacement = database.restoreBackupJson('invalid JSON');
+    const rejected = expect(replacement).rejects.toThrow(SyntaxError);
+    expect(database.datasetGeneration()).toBe(original + 2);
+    expect(database.replacingDataset()).toBe(true);
+    commit.resolve({ changes: { changes: 0 } });
+    await deletion;
+    await rejected;
+    expect(database.replacingDataset()).toBe(false);
+    expect(database.datasetGeneration()).toBe(original + 2);
+  });
+
+  it('ends the replacement state after a failed deletion without reviving the prior generation', async () => {
+    const original = database.datasetGeneration();
+    const error = new Error('Synthetic delete commit failure');
+    vi.mocked(CapacitorSQLite.commitTransaction).mockRejectedValueOnce(error);
+    const deletion = database.deleteAllData();
+    expect(database.replacingDataset()).toBe(true);
+    await expect(deletion).rejects.toBe(error);
+    expect(CapacitorSQLite.rollbackTransaction).toHaveBeenCalledOnce();
+    expect(database.replacingDataset()).toBe(false);
+    expect(database.datasetGeneration()).toBe(original + 1);
+  });
   it('upgrades a version-6 Android database through every additive migration without dropping user data', async () => {
     database.ready.set(false);
     vi.mocked(CapacitorSQLite.query).mockResolvedValue({ values: [{ user_version: 6 }] });

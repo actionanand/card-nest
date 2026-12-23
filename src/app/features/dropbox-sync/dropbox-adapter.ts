@@ -11,19 +11,25 @@ export class CardNestDropboxAdapter implements DropboxDataAdapter {
   private readonly database = inject(SqliteDatabase);
   private readonly lock = inject(AppLockService);
   private readonly pin = inject(ApplicationPinService);
-  private readonly access = signal<number | null>(null);
+  private readonly access = signal<{ dataset: number; credential: number } | null>(null);
   private authorizationGeneration = 0;
   readonly available = computed(
     () => this.database.ready() && !this.database.replacingDataset() && !this.lock.locked(),
   );
-  readonly authorized = computed(
-    () => this.available() && this.access() === this.database.datasetGeneration(),
-  );
+  readonly authorized = computed(() => {
+    const access = this.access();
+    return (
+      this.available() &&
+      access?.dataset === this.database.datasetGeneration() &&
+      access.credential === this.pin.credentialRevision()
+    );
+  });
 
   async authorize(confirmed: boolean, pin: string): Promise<void> {
     this.revoke();
     const generation = this.authorizationGeneration;
     const dataset = this.database.datasetGeneration();
+    const credential = this.pin.credentialRevision();
     if (!confirmed || !this.available()) {
       throw new Error('Confirm test data and unlock CardNest first.');
     }
@@ -33,11 +39,12 @@ export class CardNestDropboxAdapter implements DropboxDataAdapter {
     if (
       generation !== this.authorizationGeneration ||
       dataset !== this.database.datasetGeneration() ||
+      credential !== this.pin.credentialRevision() ||
       !this.available()
     ) {
       throw new Error('CardNest authorization was interrupted.');
     }
-    this.access.set(dataset);
+    this.access.set({ dataset, credential });
   }
 
   revoke(): void {
@@ -45,7 +52,7 @@ export class CardNestDropboxAdapter implements DropboxDataAdapter {
     this.access.set(null);
   }
 
-  private requireAccess(signal: AbortSignal, generation = this.authorizationGeneration): void {
+  private requireAccess(signal: AbortSignal, generation: number): void {
     signal.throwIfAborted();
     if (!this.authorized() || generation !== this.authorizationGeneration) {
       throw new DropboxSyncError('cancelled');
@@ -54,7 +61,7 @@ export class CardNestDropboxAdapter implements DropboxDataAdapter {
 
   async snapshot(signal: AbortSignal): Promise<SyncSnapshot> {
     const generation = this.authorizationGeneration;
-    this.requireAccess(signal);
+    this.requireAccess(signal, generation);
     const { json, revision } = await this.database.exportDropboxSnapshot(signal);
     this.requireAccess(signal, generation);
     const bytes = new TextEncoder().encode(json);
@@ -68,7 +75,7 @@ export class CardNestDropboxAdapter implements DropboxDataAdapter {
     const generation = this.authorizationGeneration;
     this.requireAccess(signal, generation);
     const json = await bytes.text();
-    this.requireAccess(signal);
+    this.requireAccess(signal, generation);
     const counts = await this.database.inspectDropboxBackup(json, signal).catch(() => {
       this.requireAccess(signal, generation);
       throw new DropboxSyncError('invalid-backup');

@@ -1,12 +1,12 @@
-import { effect, inject, Injectable, signal } from '@angular/core';
-import { DropboxSyncService, provideDropboxSync } from '@ng-ar/dropbox-sync';
+import { effect, inject, Injectable, linkedSignal } from '@angular/core';
+import { DropboxSyncService, provideDropboxSync, type DropboxTransport } from '@ng-ar/dropbox-sync';
 import { SqliteDatabase } from '../../core/data/sqlite-database';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { CardNestDropboxAdapter } from './dropbox-adapter';
 
-export function provideCardNestDropboxSession() {
+export function provideCardNestDropboxSession(transport?: DropboxTransport) {
   return [
     CardNestDropboxAdapter,
     ...provideDropboxSync(() => {
@@ -25,14 +25,14 @@ export function provideCardNestDropboxSession() {
         compressionEnabled: config.compressionEnabled,
         maximumBytes: config.maximumBytes,
         maxDecodedBackupBytes: config.maxDecodedBackupBytes,
-        passwordPolicy: { minimumLength: 16, maximumLength: 128, rejectWeakPasswords: true },
+        passwordPolicy: config.passwordPolicy,
         initialSchedule: config.initialSchedule,
         theme: config.theme,
         hostTheme: () =>
           theme.theme() === 'DARK' ? 'dark' : theme.theme() === 'LIGHT' ? 'light' : 'system',
         adapter: inject(CardNestDropboxAdapter),
       };
-    }),
+    }, transport),
     CardNestDropboxSession,
   ];
 }
@@ -43,27 +43,31 @@ export class CardNestDropboxSession {
   readonly adapter = inject(CardNestDropboxAdapter);
   private readonly database = inject(SqliteDatabase);
   private readonly pin = inject(ApplicationPinService);
-  readonly consent = signal(false);
+  readonly consent = linkedSignal({
+    source: this.database.datasetGeneration,
+    computation: () => false,
+  });
 
   constructor() {
     this.sync.setHostAccess(false);
     let dataset = this.database.datasetGeneration();
     let connected = false;
-    let hasPin = this.pin.hasPin();
+    let credential = this.pin.credentialRevision();
     effect(() => {
       const current = this.database.datasetGeneration();
       const hasAccount = !!this.sync.account();
-      const pinConfigured = this.pin.hasPin();
-      if (current !== dataset) {
-        dataset = current;
-        this.consent.set(false);
+      const pinRevision = this.pin.credentialRevision();
+      if (
+        current !== dataset ||
+        pinRevision !== credential ||
+        !this.adapter.available() ||
+        (connected && !hasAccount)
+      ) {
         this.revoke();
       }
-      if (!this.adapter.available() || hasPin !== pinConfigured || (connected && !hasAccount)) {
-        this.revoke();
-      }
+      dataset = current;
       connected = hasAccount;
-      hasPin = pinConfigured;
+      credential = pinRevision;
     });
   }
 

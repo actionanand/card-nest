@@ -2283,11 +2283,16 @@ describe('Durable first-run data, additive read migration and private portable b
       '{}',
       'sms_review_filters',
     ]);
+    const beforeRestore = database.datasetGeneration();
     await database.restoreBackupJson(backup);
+    expect(database.datasetGeneration()).toBe(beforeRestore + 1);
+    expect(database.replacingDataset()).toBe(false);
     expect(
       rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_review_filters'"),
     ).toEqual([{ encrypted_value: filters }]);
     await database.deleteAllData();
+    expect(database.datasetGeneration()).toBe(beforeRestore + 2);
+    expect(database.replacingDataset()).toBe(false);
     expect(
       rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_review_filters'"),
     ).toEqual([]);

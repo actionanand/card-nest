@@ -147,8 +147,7 @@ export class SqliteDatabase {
   readonly discoveryCleanupWarning = signal<string | null>(null);
 
   async initialise(): Promise<void> {
-    this.datasetGenerationState.update((generation) => generation + 1);
-    this.datasetReplacements.update((count) => count + 1);
+    const finishReplacement = this.beginDatasetReplacement();
     this.backupRevision++;
     try {
       if (this.isWeb) await this.initialiseWebStore();
@@ -241,7 +240,7 @@ export class SqliteDatabase {
           : `The local SQLite database could not be opened. (${detail})`,
       );
     } finally {
-      this.datasetReplacements.update((count) => count - 1);
+      finishReplacement();
     }
   }
 
@@ -442,8 +441,7 @@ export class SqliteDatabase {
   }
 
   async restoreBackupJson(json: string): Promise<void> {
-    this.datasetGenerationState.update((generation) => generation + 1);
-    this.datasetReplacements.update((count) => count + 1);
+    const finishReplacement = this.beginDatasetReplacement();
     this.discoveryCleanupWarning.set(null);
     try {
       await this.exclusive(async () => {
@@ -451,8 +449,14 @@ export class SqliteDatabase {
         await this.restoreBackupJsonUnqueued(json);
       });
     } finally {
-      this.datasetReplacements.update((count) => count - 1);
+      finishReplacement();
     }
+  }
+
+  private beginDatasetReplacement(): () => void {
+    this.datasetGenerationState.update((generation) => generation + 1);
+    this.datasetReplacements.update((count) => count + 1);
+    return () => this.datasetReplacements.update((count) => count - 1);
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -606,11 +610,16 @@ export class SqliteDatabase {
   }
 
   async deleteAllData(): Promise<void> {
-    await this.exclusive(async () => {
-      this.backupRevision++;
-      await clearPlatformDiscovery();
-      await this.deleteAllDataUnqueued();
-    });
+    const finishReplacement = this.beginDatasetReplacement();
+    try {
+      await this.exclusive(async () => {
+        this.backupRevision++;
+        await clearPlatformDiscovery();
+        await this.deleteAllDataUnqueued();
+      });
+    } finally {
+      finishReplacement();
+    }
   }
 
   private async deleteAllDataUnqueued(): Promise<void> {
