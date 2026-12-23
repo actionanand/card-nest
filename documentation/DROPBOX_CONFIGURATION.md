@@ -15,19 +15,19 @@ The actual authorized Dropbox root is determined by the registration, not by the
 
 ## Settings
 
-| Setting | Production | Development |
-| --- | --- | --- |
-| Namespace | cardnest | cardnest-test |
-| Managed directory | /cardnest-managed-backups | /cardnest-managed-test-backups |
-| Enabled | false pending approval | only with a valid supplied key |
-| Extension | bkcn | bkcn |
-| Retention target | 2 | 2 |
-| Scope | managed-directory | managed-directory |
-| Configured maximum size | none | none |
-| Password protection | required | required |
-| Schedule | manual | manual |
+| Setting                 | Production                | Development                    |
+| ----------------------- | ------------------------- | ------------------------------ |
+| Namespace               | cardnest                  | cardnest-test                  |
+| Managed directory       | /cardnest-managed-backups | /cardnest-managed-test-backups |
+| Enabled                 | false pending approval    | only with a valid supplied key |
+| Extension               | bkcn                      | bkcn                           |
+| Retention target        | 2                         | 2                              |
+| Scope                   | managed-directory         | managed-directory              |
+| Configured maximum size | none                      | none                           |
+| Password protection     | required                  | required                       |
+| Schedule                | manual                    | manual                         |
 
-This is the intended native retention policy. The Angular browser transport in 22.0.0 does not support pruning, so the browser adapter omits retentionCount and managed-directory scope from the runtime DropboxSyncConfig. The library's technical capacity bounds still apply. Remote deletion at the App Folder root is not enabled.
+This is the intended native retention policy. The Angular browser transport is append-only, so its runtime config omits retention count and scope.
 
 ## Environment placeholders
 
@@ -36,11 +36,11 @@ inside `dropboxSync: createDropboxEnvironment({ ... })`. This follows Ping Metri
 `PASSWORD_HASH_PLACEHOLDER` approach: edit the value directly for local use, and
 let an explicit CI step replace the placeholder before a hosted build.
 
-| File | Used by | How the key is supplied |
-| --- | --- | --- |
-| `src/environments/environment.development.ts` | `npm run develop`, default `ng serve`, development builds | Replace `DROPBOX_APP_KEY_PLACEHOLDER` locally |
-| `src/environments/environment.production.ts` | Normal production and Android builds | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
-| `src/environments/environment.dropbox-test.ts` | Explicit hosted test build (`production,dropbox-test`) | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
+| File                                           | Used by                                                   | How the key is supplied                                          |
+| ---------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- |
+| `src/environments/environment.development.ts`  | `npm run develop`, default `ng serve`, development builds | Replace `DROPBOX_APP_KEY_PLACEHOLDER` locally                    |
+| `src/environments/environment.production.ts`   | Normal production and Android builds                      | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
+| `src/environments/environment.dropbox-test.ts` | Explicit hosted test build (`production,dropbox-test`)    | CI replacement from `DROPBOX_APP_KEY`, or an explicit local edit |
 
 `environment.ts` re-exports the concrete production environment. Angular replaces
 that entry point for development and hosted-test builds. Edit the matching concrete
@@ -123,47 +123,90 @@ Use the Dropbox **App key**, not an App Secret, access token or backup password.
 Environment values are compiled into the client application; the public app key
 identifies the Dropbox app and is not a confidential server credential.
 
-## Next stage
-
-The published Angular package and compatible Lucide peer are installed. Remaining
-work includes native host registration and callback handling, the API 26 minimum,
-durable SQLite revision/restore guards, and actual OAuth and backup/restore
-validation using test data. Keep test and production directories separate even
-for test APKs (an Android test build needs an explicit test environment selection).
-Existing manual backup/restore stays on .cnbak until a separate backward-compatible
-migration to the common .bkcn format.
-
-
 ## Browser integration pilot
 
-The installed npm dependency is now pinned to 22.0.0 with the compatible Lucide peer.
-Settings > Backup & data > Dropbox Sync (test) opens the actual library panel.
-The local development and explicit hosted Pages test builds enable it only for the
-test namespace/directory. A normal production build stays disabled. The Pages
-workflow explicitly runs `npm run build:gh -- --configuration=production,dropbox-test` (the npm argument separator is required). It fails before deployment if the repository key is missing/invalid or the generated browser JavaScript does not contain the key and test directory. The hosted pilot allows authorized testing
-on the registered HTTPS callback. The existing copied 404.html boots the Angular
-router at the exact callback path without altering its OAuth query; verify the
-live callback in Dropbox. Do not use actual financial data.
+CardNest pins the published registry package `@ng-ar/dropbox-sync@22.1.0`.
+Both `latest` and `angular-22` point to that version. The registry and lockfile
+report this tarball integrity:
 
-Confirm that the browser profile contains synthetic records and verify the app
-PIN (if configured) before opening the panel. Browser tokens live in service
-memory. OAuth redirects reload the app; reauthorize the local test gate on
-return. Leaving the page discards the service session. Lock/background cancels
-the operation, stops foreground scheduling, and hides the panel.
+```text
+sha512-Sq3Ugzx6Idlvy4I+u4ospsuU2LQ1LScc63e3LQU+GogE4Zk92h4LYY0zJS2C81/aAGhgvf9NfunxdOzOHHh2KA==
+```
 
-The adapter exports a consistent portable SQLite snapshot through the existing
-write queue and read transaction, with deterministic row order, a session-local
-mutation counter and SHA-256 fingerprint. It delegates encryption and remote
-verification to the library. Download/decrypt preview checks the current schema
-and complete table list but never replaces or merges the database. This is a
-backup test, not a validated recovery implementation. Do not treat a successful
-preview as proof of a transactional restore. The existing manual .cnbak backup
-remains the supported recovery method. Browser pruning is intentionally omitted
-from the runtime config. No size override is passed; the library's technical
-capacity limit remains.
+Settings > Backup & data > Dropbox Sync (test) opens the library panel. Its gear
+opens settings. The library owns account connection, scheduling, passwords,
+backup history, progress and review dialogs. CardNest supplies navigation,
+its green light/dark theme and the isolated test-data acknowledgement.
 
-The native plugin is excluded using Capacitor's Android plugin allowlist until
-API 26 support, native host registration, durable revision fencing, restore and
-WorkManager validation are implemented. This preserves the existing Android
-API 24 release and the other native integrations. No production native or cloud
-data migration takes place here.
+The Dropbox and callback routes share one lazy service for the current page
+load. The host gate starts closed. After acknowledging the dataset, enter the
+application PIN if configured. Ordinary tab switches retain access, the
+selected schedule and the account-scoped password. The library only schedules
+while the browser is visible and connected. Navigating within CardNest keeps
+the service and dismisses open dialogs.
+
+An actual CardNest lock, including Lock when app enters background when a PIN
+is configured, closes the host gate. It cancels work and clears the library's
+in-memory browser credentials and review state. Explicitly locking Dropbox,
+disconnecting the account or replacing the SQLite dataset also closes the
+gate. Dataset changes require a fresh test acknowledgement. The app PIN
+authorizes local access and is separate from the backup password.
+
+OAuth reloads CardNest at the registered callback. Reauthorize local access
+before the panel resumes the pending callback. The library consumes the pending
+OAuth request and removes the callback query from the current history entry.
+A full reload also clears memory-only schedule and credential state.
+
+New Dropbox backups use the library's gzip-before-encryption format (ARDS v3).
+New passwords require 16–128 characters and pass the library's weak-password
+check. Historically used passwords can still open their respective files.
+The initial limits are 8 MiB per stored file and 32 MiB per decoded snapshot.
+The browser writes append-only backups.
+
+### Synthetic validation
+
+The library encoded a portable snapshot with 10,000 synthetic transactions,
+12 cards, categories, wallets, parking records and reminder preferences.
+The raw and decoded snapshots were each 3,395,331 bytes. The uncompressed
+encrypted file was 3,395,388 bytes and the compressed encrypted file was
+118,145 bytes, a 28.7:1 ratio and a 96.5% reduction. The test compared the
+decoded JSON byte for byte and checked the logical fingerprint. Real datasets
+with more varied text or embedded material can compress less.
+
+Chrome tests at 1440 px and 360 px used an isolated profile and synthetic
+Dropbox responses. They exercised callback consumption and cancellation,
+password setup and reuse, password rotation and historical retry, backup
+history and read-only preview, schedule changes, navigation, PIN checks
+and the app lock's visibility event. The consent checkbox measured 20 px.
+The updated screens were captured in both viewports. The consent panel passed
+the scoped axe checks. The published panel's weekly weekday buttons still
+trigger axe's `label-content-name-mismatch` rule because their visible short
+day names differ from their full accessible labels. This needs review in
+the library's next release.
+
+The full Angular suite passed 1,244 tests. The Android debug APK built and
+182 native JUnit tests passed. The 70 SMS fixtures, 15 environment injection
+checks, 10 Android isolation checks and web isolation scan passed. Lint,
+production web, hosted test and Android web assets also passed. Build warnings
+remain for the initial bundle and Cards stylesheet budgets.
+
+The existing queued SQLite read transaction supplies a deterministic portable
+snapshot and logical fingerprint. The adapter checks schema and the complete
+table list during preview. Replace and merge are disabled and the adapter
+rejects restore writes. Manual `.cnbak` recovery remains available.
+
+The GitHub Pages workflow builds `production,dropbox-test` with the isolated
+namespace and directory. The copied 404 page boots Angular at the registered
+callback path. Live provider verification still requires an authorized test
+registration and a browser profile containing only synthetic data. A regular
+production build keeps Dropbox disabled.
+
+## Native follow-up
+
+The current Android app remains at API 24. The Maven facade
+`io.github.actionanand.ar:dropbox-sync:1.4.1` requires API 26, so the Capacitor
+allowlist excludes its plugin. The intended native retention target is two
+backups. An Android rollout requires a separate API compatibility decision,
+native host and callback registration, authorization-aware scheduling, and
+SQLite restore with a revision check and write in the same transaction. Validate
+actual provider recovery before enabling native or production cloud backup.

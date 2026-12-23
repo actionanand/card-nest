@@ -1,6 +1,6 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
 import { Capacitor } from '@capacitor/core';
-import { inject, Service, signal } from '@angular/core';
+import { computed, inject, Service, signal } from '@angular/core';
 import {
   CLASSIFY_LEGACY_ADJUSTMENTS,
   DATABASE_MIGRATIONS,
@@ -138,10 +138,17 @@ export class SqliteDatabase {
   // Session-local mutation fence for browser snapshot preparation only.
   private backupRevision = 0;
   readonly ready = signal(false);
+  /** Invalidates cloud access when the database is reopened or a replacement is attempted. */
+  private readonly datasetGenerationState = signal(0);
+  readonly datasetGeneration = this.datasetGenerationState.asReadonly();
+  private readonly datasetReplacements = signal(0);
+  readonly replacingDataset = computed(() => this.datasetReplacements() > 0);
   readonly unavailableReason = signal<string | null>(null);
   readonly discoveryCleanupWarning = signal<string | null>(null);
 
   async initialise(): Promise<void> {
+    this.datasetGenerationState.update((generation) => generation + 1);
+    this.datasetReplacements.update((count) => count + 1);
     this.backupRevision++;
     try {
       if (this.isWeb) await this.initialiseWebStore();
@@ -233,6 +240,8 @@ export class SqliteDatabase {
           ? 'The installed SQLite WebAssembly file is incompatible.'
           : `The local SQLite database could not be opened. (${detail})`,
       );
+    } finally {
+      this.datasetReplacements.update((count) => count - 1);
     }
   }
 
@@ -294,7 +303,13 @@ export class SqliteDatabase {
           name: table.name,
           rows: table.rows
             .map((row) =>
-              JSON.stringify(Object.fromEntries(Object.keys(row).sort().map((key) => [key, row[key]]))),
+              JSON.stringify(
+                Object.fromEntries(
+                  Object.keys(row)
+                    .sort()
+                    .map((key) => [key, row[key]]),
+                ),
+              ),
             )
             .sort()
             .map((row) => JSON.parse(row) as Record<string, unknown>),
@@ -350,14 +365,22 @@ export class SqliteDatabase {
           values: [],
         });
         const columns = new Set((schema.values ?? []).map((column) => String(column['name'])));
-        if (!columns.size || rows.some((row) =>
-          !this.isRecord(row) ||
-          Object.keys(row).length !== columns.size ||
-          Object.keys(row).some((column) => !columns.has(column)) ||
-          Object.values(row).some((cell) =>
-            cell !== null && typeof cell !== 'string' &&
-            !(typeof cell === 'number' && Number.isFinite(cell)) && typeof cell !== 'boolean'),
-        )) {
+        if (
+          !columns.size ||
+          rows.some(
+            (row) =>
+              !this.isRecord(row) ||
+              Object.keys(row).length !== columns.size ||
+              Object.keys(row).some((column) => !columns.has(column)) ||
+              Object.values(row).some(
+                (cell) =>
+                  cell !== null &&
+                  typeof cell !== 'string' &&
+                  !(typeof cell === 'number' && Number.isFinite(cell)) &&
+                  typeof cell !== 'boolean',
+              ),
+          )
+        ) {
           throw new Error('Invalid CardNest backup row schema.');
         }
         counts.set(name, rows.length);
@@ -419,11 +442,17 @@ export class SqliteDatabase {
   }
 
   async restoreBackupJson(json: string): Promise<void> {
+    this.datasetGenerationState.update((generation) => generation + 1);
+    this.datasetReplacements.update((count) => count + 1);
     this.discoveryCleanupWarning.set(null);
-    await this.exclusive(async () => {
-      this.backupRevision++;
-      await this.restoreBackupJsonUnqueued(json);
-    });
+    try {
+      await this.exclusive(async () => {
+        this.backupRevision++;
+        await this.restoreBackupJsonUnqueued(json);
+      });
+    } finally {
+      this.datasetReplacements.update((count) => count - 1);
+    }
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {

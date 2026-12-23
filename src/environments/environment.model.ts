@@ -12,6 +12,9 @@ export interface DropboxEnvironment {
   readonly retentionCount: number;
   readonly retentionScope: 'owned-only' | 'managed-directory';
   readonly passwordProtection: boolean;
+  readonly compressionEnabled: boolean;
+  readonly maximumBytes: number;
+  readonly maxDecodedBackupBytes: number;
   readonly showAndroidSizeSettings: boolean;
   readonly showAndroidRetentionSettings: boolean;
   readonly initialSchedule: {

@@ -41,7 +41,7 @@ describe('Dropbox app key configuration', () => {
 });
 
 describe('Dropbox build environment', () => {
-  it('shares the app identity and backup policy without a configured size cap', () => {
+  it('shares the app identity, compression policy and separate stored and decoded limits', () => {
     for (const config of [
       production.dropboxSync!,
       development.dropboxSync!,
@@ -55,7 +55,9 @@ describe('Dropbox build environment', () => {
       expect(config.passwordProtection).toBe(true);
       expect(config.showAndroidSizeSettings).toBe(false);
       expect(config.showAndroidRetentionSettings).toBe(false);
-      expect(config).not.toHaveProperty('maximumBytes');
+      expect(config.compressionEnabled).toBe(true);
+      expect(config.maximumBytes).toBe(8 * 1024 * 1024);
+      expect(config.maxDecodedBackupBytes).toBe(32 * 1024 * 1024);
     }
   });
 

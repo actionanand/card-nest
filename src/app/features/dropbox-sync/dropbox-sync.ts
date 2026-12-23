@@ -1,62 +1,33 @@
-import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { Component, effect, inject, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { DropboxSyncPanel, DropboxSyncService, provideDropboxSync } from '@ng-ar/dropbox-sync';
-import { APP_ENVIRONMENT } from '../../core/services/app-environment';
+import { DropboxSyncPanel } from '@ng-ar/dropbox-sync';
 import { AppLockService } from '../../core/services/app-lock.service';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
-import { SqliteDatabase } from '../../core/data/sqlite-database';
-import { ThemeService } from '../../core/services/theme.service';
-import { CardNestDropboxAdapter } from './dropbox-adapter';
+import { AppIcon } from '../../shared/app-icon';
+import { CardNestDropboxSession } from './dropbox-session';
 
 @Component({
   selector: 'app-dropbox-sync',
-  imports: [RouterLink, DropboxSyncPanel],
-  providers: [
-    CardNestDropboxAdapter,
-    ...provideDropboxSync(() => {
-      const config = inject(APP_ENVIRONMENT).dropboxSync!;
-      const theme = inject(ThemeService);
-      // Browser v22.0.0 deliberately has no pruning or managed-directory deletion.
-      // Keep the intended two-backup Android policy in the environment, not here.
-      return {
-        appName: config.appName,
-        appKey: config.appKey,
-        enabled: config.enabled && config.webPilot,
-        namespace: config.namespace,
-        directory: config.directory,
-        prefix: config.prefix,
-        extension: config.extension,
-        redirectUri: config.redirectUri,
-        passwordProtection: true,
-        initialSchedule: config.initialSchedule,
-        theme: config.theme,
-        hostTheme: () =>
-          theme.theme() === 'DARK' ? 'dark' : theme.theme() === 'LIGHT' ? 'light' : 'system',
-        adapter: inject(CardNestDropboxAdapter),
-      };
-    }),
-  ],
+  imports: [RouterLink, DropboxSyncPanel, AppIcon],
   templateUrl: './dropbox-sync.html',
   styleUrl: './dropbox-sync.scss',
 })
 export class CardNestDropboxPage {
-  readonly sync = inject(DropboxSyncService);
-  readonly adapter = inject(CardNestDropboxAdapter);
-  readonly database = inject(SqliteDatabase);
+  readonly session = inject(CardNestDropboxSession);
   readonly appLock = inject(AppLockService);
   readonly pin = inject(ApplicationPinService);
-  readonly consent = signal(false);
   readonly appPin = signal('');
   readonly authorizing = signal(false);
   readonly accessError = signal('');
+  private readonly panel = viewChild(DropboxSyncPanel);
 
   constructor() {
     effect(() => {
-      if (!this.database.ready() || this.appLock.locked() || !this.appLock.foreground()) {
-        this.endAccess();
+      if (!this.session.adapter.available()) {
+        this.appPin.set('');
+        this.accessError.set('');
       }
     });
-    inject(DestroyRef).onDestroy(() => this.adapter.revoke());
   }
 
   async authorize(event: Event): Promise<void> {
@@ -64,26 +35,27 @@ export class CardNestDropboxPage {
     if (this.authorizing()) return;
     this.authorizing.set(true);
     this.accessError.set('');
+    const pin = this.appPin();
+    this.appPin.set('');
     try {
-      await this.adapter.authorize(this.consent(), this.appPin());
+      await this.session.authorize(pin);
     } catch (error: unknown) {
-      this.accessError.set(error instanceof Error ? error.message : 'Authorization failed.');
+      if (this.session.adapter.available()) {
+        this.accessError.set(error instanceof Error ? error.message : 'Authorization failed.');
+      }
     } finally {
-      this.appPin.set('');
       this.authorizing.set(false);
     }
   }
 
-  endAccess(): void {
-    this.adapter.revoke();
-    this.sync.cancel();
-    this.sync.dismissRestore();
-    // Do not retain a password callback from a destroyed panel.
-    this.sync.setForegroundSchedule({
-      ...this.sync.config.initialSchedule!,
-      frequency: 'manual',
-    });
-    this.consent.set(false);
+  dismissDialog(): void {
+    this.panel()?.dismiss(true);
     this.appPin.set('');
+    if (this.authorizing()) this.session.revoke();
+  }
+
+  endAccess(): void {
+    this.dismissDialog();
+    this.session.revoke();
   }
 }

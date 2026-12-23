@@ -26,6 +26,9 @@ export function createDropboxEnvironment(target: DropboxTarget): DropboxEnvironm
     retentionCount: 2,
     retentionScope: 'managed-directory',
     passwordProtection: true,
+    compressionEnabled: true,
+    maximumBytes: 8 * 1024 * 1024,
+    maxDecodedBackupBytes: 32 * 1024 * 1024,
     showAndroidSizeSettings: false,
     showAndroidRetentionSettings: false,
     initialSchedule: {

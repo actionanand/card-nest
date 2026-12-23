@@ -14,9 +14,6 @@ const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (compon
 const browserDropboxPilot: CanMatchFn = () =>
   Capacitor.getPlatform() === 'web' && !!inject(APP_ENVIRONMENT).dropboxSync?.webPilot;
 
-const loadDropbox = () =>
-  import('./features/dropbox-sync/dropbox-sync').then((item) => item.CardNestDropboxPage);
-
 export const routes: Routes = [
   ...platformRoutes,
   {
@@ -105,7 +102,11 @@ export const routes: Routes = [
     path: 'payables',
     loadComponent: () => import('./features/payables/payables').then((item) => item.PayablesPage),
   },
-  { path: 'dropbox/callback', canMatch: [browserDropboxPilot], loadComponent: loadDropbox },
-  { path: 'dropbox', pathMatch: 'full', canMatch: [browserDropboxPilot], loadComponent: loadDropbox },
+  {
+    path: 'dropbox',
+    canMatch: [browserDropboxPilot],
+    loadChildren: () =>
+      import('./features/dropbox-sync/dropbox.routes').then((m) => m.dropboxRoutes),
+  },
   { path: '**', redirectTo: '' },
 ];

@@ -1,50 +1,71 @@
 <div class="page dropbox-page">
+  <a class="btn back-link" routerLink="/settings">
+    <app-icon name="back" aria-hidden="true" />
+    <span>Back to settings</span>
+  </a>
   <header class="page-header">
     <div>
       <p class="eyebrow">Backup &amp; data</p>
       <h1>Dropbox Sync</h1>
-      <p class="subtitle">Encrypted CardNest backups &mdash; browser test.</p>
+      <p class="subtitle">Encrypted backups for the isolated browser pilot.</p>
     </div>
-    <a class="btn" routerLink="/settings">Settings</a>
+    <span class="pilot-badge">Test only</span>
   </header>
-  <section class="panel pilot-info">
-    <h2>Isolated test backups</h2>
-    <p>Use a separate browser profile and fictitious CardNest records. Do not use real card details or financial records in this pilot.</p>
-    <p>Dropbox folder: Apps/{{ sync.config.appName }}{{ sync.config.directory }}</p>
-    <p>Backup files use .{{ sync.config.extension }}. Encryption is required. Browser retention is not automatic, and restoration is read-only for now. Existing local .cnbak backups are unchanged.</p>
-    @if (!sync.config.enabled) {
-      <p role="status">
-        Dropbox is not configured for this build. Set a valid Dropbox app key in the selected
-        environment file and rebuild.
-      </p>
-    } @else if (!database.ready()) {
-      <p role="status">SQLite is unavailable. Reopen CardNest after closing any other CardNest tabs.</p>
-    } @else if (appLock.locked() || !appLock.foreground()) {
-      <p role="status">Unlock CardNest to continue.</p>
-    } @else if (!adapter.authorized()) {
-      <form class="access-form" (submit)="authorize($event)">
-        <label class="consent">
-          <input type="checkbox" #confirmation [checked]="consent()"
-            (change)="consent.set(confirmation.checked)" />
-          I confirm that this browser contains only isolated test data.
-        </label>
-        @if (pin.hasPin()) {
-          <label>Application PIN
-            <input type="password" inputmode="numeric" maxlength="8" autocomplete="current-password"
-              #pinInput [value]="appPin()" (input)="appPin.set(pinInput.value)" />
-          </label>
-        }
-        @if (accessError()) { <p class="error" role="alert">{{ accessError() }}</p> }
-        <button type="submit" class="btn btn-primary"
-          [disabled]="authorizing() || !consent() || (pin.hasPin() && !appPin())">
-          {{ authorizing() ? 'Checking…' : 'Continue to Dropbox' }}
-        </button>
-      </form>
-    } @else {
-      <button type="button" class="btn" (click)="endAccess()">Lock Dropbox controls</button>
-    }
-  </section>
-  @if (sync.config.enabled && database.ready() && !appLock.locked() && appLock.foreground() && adapter.authorized()) {
+
+  @if (session.adapter.authorized() && session.sync.hostAccess()) {
     <ng-ar-dropbox-sync language="en" />
+    <footer class="pilot-footer">
+      <p>Synthetic data only. Dropbox recovery is available as a read-only preview.</p>
+      <button type="button" class="btn" (click)="endAccess()">Lock Dropbox controls</button>
+    </footer>
+  } @else {
+    <section class="panel pilot-info" aria-labelledby="pilot-heading">
+      <h2 id="pilot-heading">Isolated test backups</h2>
+      <p>Use a separate browser profile with fictitious records only.</p>
+      @if (!session.sync.config.enabled) {
+        <p role="status">Dropbox is not configured for this build.</p>
+      } @else if (appLock.locked()) {
+        <p role="status">Unlock CardNest to continue.</p>
+      } @else if (!session.adapter.available()) {
+        <p role="status">CardNest storage is unavailable or being replaced.</p>
+      } @else {
+        <form class="access-form" (submit)="authorize($event)">
+          <label class="consent">
+            <input
+              type="checkbox"
+              #confirmation
+              [checked]="session.consent()"
+              [disabled]="authorizing()"
+              (change)="session.consent.set(confirmation.checked)"
+            />
+            I confirm this dataset contains only isolated test data.
+          </label>
+          @if (pin.hasPin()) {
+            <label
+              >Application PIN
+              <input
+                type="password"
+                inputmode="numeric"
+                maxlength="8"
+                autocomplete="current-password"
+                #pinInput
+                [value]="appPin()"
+                (input)="appPin.set(pinInput.value)"
+              />
+            </label>
+          }
+          @if (accessError()) {
+            <p class="error" role="alert">{{ accessError() }}</p>
+          }
+          <button
+            type="submit"
+            class="btn btn-primary"
+            [disabled]="authorizing() || !session.consent() || (pin.hasPin() && !appPin())"
+          >
+            {{ authorizing() ? 'Checking…' : 'Continue to Dropbox' }}
+          </button>
+        </form>
+      }
+    </section>
   }
 </div>
