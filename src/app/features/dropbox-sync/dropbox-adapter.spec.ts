@@ -231,7 +231,7 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     expect(db.restoreBackupJson).not.toHaveBeenCalled();
   });
 
-  it('round-trips JPEG receipts and rejects over-limit media before upload', async () => {
+  it('round-trips JPEG receipts larger than the former CardNest limits', async () => {
     const password = 'Synthetic Rainy Harbor 86!';
     const images = ['receipt-scan.jpg', 'receipt-photo.jpg'].map((name) =>
       readFileSync(`src/app/features/dropbox-sync/testing/${name}`),
@@ -250,15 +250,14 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
           },
         ],
       });
-    const snapshot = fixture(3);
+    const snapshot = fixture(26);
+    expect(Buffer.byteLength(snapshot)).toBeGreaterThan(32 * 1024 * 1024);
     const current = new MockDropboxTransport('Receipt fixture');
     const context = Injector.create({
       providers: provideDropboxSync(
         {
           ...sync.config,
           compressionEnabled: true,
-          maximumBytes: 8 * 1024 * 1024,
-          maxDecodedBackupBytes: 32 * 1024 * 1024,
         },
         current,
       ),
@@ -272,17 +271,10 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
       await service.connect();
       await service.createBackup(password, password);
       const file = service.history()[0];
+      expect(file.size).toBeGreaterThan(8 * 1024 * 1024);
       await service.previewRestore(file, password);
       expect(db.inspectDropboxBackup).toHaveBeenCalledWith(snapshot, expect.any(AbortSignal));
       expect(service.restoreReview()).toMatchObject({ canReplace: false, canMerge: false });
-      for (const copies of [10, 26]) {
-        const oversized = fixture(copies);
-        db.exportDropboxSnapshot.mockResolvedValue({ json: oversized, revision: String(copies) });
-        await expect(service.createBackup(password, password)).rejects.toMatchObject({
-          code: 'too-large',
-        });
-        console.info('Dropbox media limit fixture', { copies, raw: Buffer.byteLength(oversized) });
-      }
       expect(create).toHaveBeenCalledOnce();
       console.info('Dropbox media measurement', {
         jpegBytes: images.map((image) => image.length),
@@ -293,7 +285,7 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
     } finally {
       context.destroy();
     }
-  }, 20_000);
+  }, 60_000);
 
   it('measures a synthetic portable snapshot and reads old raw and encrypted files with compression enabled', async () => {
     const password = 'Synthetic Rainy Harbor 86!';
@@ -384,8 +376,6 @@ describe('CardNest encrypted Dropbox browser pilot', () => {
             ...sync.config,
             compressionEnabled,
             passwordProtection,
-            maximumBytes: 8 * 1024 * 1024,
-            maxDecodedBackupBytes: 32 * 1024 * 1024,
           },
           transport,
         ),

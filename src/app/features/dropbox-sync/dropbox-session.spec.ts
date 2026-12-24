@@ -77,14 +77,14 @@ describe('CardNest Dropbox route integration', () => {
       passwordProtection: true,
       compressionEnabled: true,
       passwordPolicy: { minimumLength: 16, maximumLength: 128, rejectWeakPasswords: true },
-      maximumBytes: 8 * 1024 * 1024,
-      maxDecodedBackupBytes: 32 * 1024 * 1024,
       namespace: config.namespace,
       directory: config.directory,
       initialSchedule: config.initialSchedule,
       theme: 'host',
     });
     for (const key of [
+      'maximumBytes',
+      'maxDecodedBackupBytes',
       'retentionCount',
       'retentionScope',
       'showAndroidSizeSettings',

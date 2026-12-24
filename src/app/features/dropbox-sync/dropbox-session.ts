@@ -23,8 +23,6 @@ export function provideCardNestDropboxSession(transport?: DropboxTransport) {
         redirectUri: config.redirectUri,
         passwordProtection: config.passwordProtection,
         compressionEnabled: config.compressionEnabled,
-        maximumBytes: config.maximumBytes,
-        maxDecodedBackupBytes: config.maxDecodedBackupBytes,
         passwordPolicy: config.passwordPolicy,
         initialSchedule: config.initialSchedule,
         theme: config.theme,

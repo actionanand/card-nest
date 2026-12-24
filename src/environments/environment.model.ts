@@ -14,8 +14,6 @@ type DropboxBrowserConfig = Required<
     | 'passwordProtection'
     | 'passwordPolicy'
     | 'compressionEnabled'
-    | 'maximumBytes'
-    | 'maxDecodedBackupBytes'
     | 'initialSchedule'
     | 'theme'
   >

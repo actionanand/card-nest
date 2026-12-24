@@ -23,8 +23,8 @@ The actual authorized Dropbox root is determined by the registration, not by the
 | Extension              | bkcn                      | bkcn                           |
 | Retention target       | 2                         | 2                              |
 | Scope                  | managed-directory         | managed-directory              |
-| Stored backup limit    | 8 MiB                     | 8 MiB                          |
-| Decoded snapshot limit | 32 MiB                    | 32 MiB                         |
+| Stored backup limit    | library default           | library default                |
+| Decoded snapshot limit | library default           | library default                |
 | Password protection    | required                  | required                       |
 | Schedule               | manual                    | manual                         |
 
@@ -161,7 +161,10 @@ A full reload also clears memory-only schedule and credential state.
 New Dropbox backups use the library's gzip-before-encryption format (ARDS v3).
 New passwords require 16–128 characters and pass the library's weak-password
 check. Historically used passwords can still open their respective files.
-The initial limits are 8 MiB per stored file and 32 MiB per decoded snapshot.
+CardNest sets no application-specific stored or decoded backup size limit.
+The published Angular library (22.1.0) still enforces its 64 MiB ceiling for
+both sizes. This is not unlimited backup support. Larger datasets require
+upstream large-file support; manual `.cnbak` backups remain available.
 The browser writes append-only backups.
 
 ### Synthetic validation
@@ -179,11 +182,13 @@ Receipt fixtures use two synthetic JPEGs, a 900 × 1,450 scan-style image
 Three copies of the pair, embedded as data URLs in transaction payloads,
 produced 3,959,453 raw and decoded bytes and 2,920,463 stored encrypted
 bytes, a 26.2% reduction. The decoded JSON matched byte for byte. Ten pairs
-produced a 13,197,976-byte snapshot and hit the stored limit. Twenty-six
-pairs produced a 34,314,616-byte snapshot and hit the decoded limit. Both
-were rejected before upload. These are measurements of this fixture, not a
-fixed receipt count limit. Keep both limits for the isolated pilot and use
-manual `.cnbak` backup for larger datasets.
+produced a 13,197,976-byte snapshot and hit the former 8 MiB stored limit.
+Twenty-six pairs produced a 34,314,616-byte snapshot and hit the former
+32 MiB decoded limit. Both were previously rejected before upload. These
+are measurements of this fixture, not a fixed receipt count limit. The
+application-specific limits have been removed; the regression test now
+requires the larger fixture to upload and round-trip under the library's
+unchanged default limits.
 
 Starting initialization, a manual restore or full data deletion invalidates
 the previous dataset authorization, even if the operation fails. Overlapping
