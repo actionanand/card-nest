@@ -1,1 +1,0 @@
-import {M}from'./main-ZAO5EJ5K.js';var a=class o{static \u0275fac=function(e){return new(e||o)};static \u0275cmp=M({type:o,selectors:[["app-platform-tools"]],decls:0,vars:0,template:function(e,s){},encapsulation:2})};export{a};
