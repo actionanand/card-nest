@@ -2,6 +2,7 @@ import { DOCUMENT } from '@angular/common';
 import { Service, inject, signal } from '@angular/core';
 import { SqliteDatabase } from '../data/sqlite-database';
 import { ApplicationPinService } from './application-pin.service';
+import { revokeNativeBackupAccess } from './native-backup-access';
 
 const LOCK_ON_BACKGROUND_KEY = 'security_lock_on_background';
 const BIOMETRIC_KEY = 'security_biometric_unlock';
@@ -27,6 +28,8 @@ export class AppLockService {
   private readonly pin = inject(ApplicationPinService);
 
   readonly locked = signal(false);
+  private readonly lockStateRevision = signal(0);
+  readonly lockRevision = this.lockStateRevision.asReadonly();
   readonly lockOnBackground = signal(true);
   readonly biometricEnabled = signal(false);
   readonly biometricAvailable = signal(false);
@@ -47,7 +50,7 @@ export class AppLockService {
       this.biometricEnabled.set((await this.readPreference(BIOMETRIC_KEY)) ?? false);
     }
     // Require the PIN on a cold start when protection is enabled.
-    if (this.canLock()) this.locked.set(true);
+    if (this.canLock()) this.lock();
     this.startListening();
   }
 
@@ -70,6 +73,8 @@ export class AppLockService {
       }
       if (!(await this.authenticateWithBiometrics())) return false;
     }
+    revokeNativeBackupAccess();
+    this.lockStateRevision.update((revision) => revision + 1);
     this.biometricEnabled.set(enabled);
     await this.writePreference(BIOMETRIC_KEY, enabled);
     return enabled;
@@ -118,6 +123,12 @@ export class AppLockService {
     }
   }
 
+  private lock(): void {
+    revokeNativeBackupAccess();
+    this.lockStateRevision.update((revision) => revision + 1);
+    this.locked.set(true);
+  }
+
   private canLock(): boolean {
     return this.pin.hasPin() && this.lockOnBackground();
   }
@@ -147,7 +158,7 @@ export class AppLockService {
       if (!foreground) {
         this.biometricAutoAttemptAvailable.set(true);
         this.cancelActiveBiometricAttempt();
-        if (this.canLock()) this.locked.set(true);
+        if (this.canLock()) this.lock();
         return;
       }
       this.refreshBiometricAvailability();

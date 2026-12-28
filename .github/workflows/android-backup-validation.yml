@@ -1,0 +1,65 @@
+name: Isolated Android Backup Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-validation:
+    if: github.ref == 'refs/heads/feature/backup-ui-22-3-1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            package-lock.json
+            scripts/patch-android.mjs
+            scripts/patch-android-backup-validation.mjs
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Sync the separate API 26 application
+        run: |
+          test "$(node -p 'process.platform')" = linux
+          npm ci
+          npm run build:android:backup-validation
+          npx cap add android
+          CARDNEST_BACKUP_VALIDATION=1 npx cap sync android
+          node scripts/verify-backup-validation.mjs
+      - name: Compile and test both Android variants
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest assembleDebug assembleRelease
+          ./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath > ../backup-maven-runtime.txt
+          grep -F 'io.github.actionanand.ar:dropbox-sync:1.6.0' ../backup-maven-runtime.txt
+      - name: Verify and checksum the validation APK
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/aapt2" dump badging "$apk" > backup-validation-apk.txt
+          grep -F "package: name='com.actionanand.cardnest.app.backupvalidation'" backup-validation-apk.txt
+          grep -F "minSdkVersion:'26'" backup-validation-apk.txt
+          ! grep -Eq "android.permission.(READ_SMS|RECEIVE_SMS)" backup-validation-apk.txt
+          "$tools/apksigner" verify --verbose "$apk"
+          sha256sum "$apk" > backup-validation-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cardnest-isolated-backup-validation
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            backup-validation-apk.txt
+            backup-validation-sha256.txt
+            backup-maven-runtime.txt

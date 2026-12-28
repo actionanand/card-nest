@@ -1,4 +1,9 @@
 import { TestBed } from '@angular/core/testing';
+import { encodeBackup, openBackup } from '@ng-ar/backup-core';
+import {
+  historicalBackups,
+  syntheticReceipts,
+} from '../../features/backup/testing/legacy-fixtures';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
@@ -13,7 +18,7 @@ import {
 import { AddOnCardProfile, CardTransaction, CreditCard, PaymentSource } from '../models/domain';
 import { sumConsolidatedSpending } from '../services/financial-spending';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { APP_ENVIRONMENT } from '../services/app-environment';
@@ -24,7 +29,8 @@ import {
 } from '../../features/sms-sync/sms-review-filters';
 import { BackupService } from '../services/backup.service';
 import { webcrypto } from 'node:crypto';
-import { Blob as NodeBlob } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { decodeLegacyBackup } from '../services/legacy-backup-decode';
 import { NATIVE_EXPORT } from '../services/native-export';
 import { AppLockService } from '../services/app-lock.service';
 import { SmsReviewService } from '../../features/sms-sync/sms-review.service';
@@ -66,6 +72,176 @@ vi.mock('@capacitor-community/sqlite', () => ({
 describe('Durable first-run data, additive read migration and private portable backups', () => {
   let sql: DatabaseSyncType;
   let database: SqliteDatabase;
+  it('excludes device credentials and fences a reviewed restore against database revisions', async () => {
+    await database.initialise();
+    await database.run('INSERT INTO app_preferences(key, encrypted_value) VALUES (?, ?), (?, ?)', [
+      'security_pin_hash',
+      'synthetic-device-verifier',
+      'backup-test',
+      'original',
+    ]);
+    const signal = new AbortController().signal;
+    const first = await database.exportBackupSnapshot(signal);
+    const repeated = await database.exportBackupSnapshot(signal);
+    expect(repeated).toEqual(first);
+    expect(first.json).not.toContain('synthetic-device-verifier');
+    expect(await database.inspectBackup(first.json, signal)).toMatchObject({
+      cards: 0,
+      transactions: 0,
+      receipts: 0,
+    });
+    await database.run(
+      "UPDATE app_preferences SET encrypted_value='changed' WHERE key='backup-test'",
+    );
+    const authorize = vi.fn();
+    await expect(
+      database.replaceBackup(first.json, first.revision, authorize, signal),
+    ).rejects.toMatchObject({ code: 'local-changed' });
+    const current = await database.exportBackupSnapshot(signal);
+    await database.replaceBackup(first.json, current.revision, authorize, signal);
+    expect(
+      rows(
+        "SELECT key, encrypted_value FROM app_preferences WHERE key IN ('backup-test','security_pin_hash') ORDER BY key",
+      ),
+    ).toEqual([
+      { key: 'backup-test', encrypted_value: 'original' },
+      { key: 'security_pin_hash', encrypted_value: 'synthetic-device-verifier' },
+    ]);
+  });
+
+  it('rolls back a guarded replacement when authorization is revoked before commit', async () => {
+    await database.initialise();
+    await database.run(
+      "INSERT INTO app_preferences(key, encrypted_value) VALUES ('backup-test', 'incoming')",
+    );
+    const controller = new AbortController();
+    const incoming = await database.exportBackupSnapshot(controller.signal);
+    await database.run(
+      "UPDATE app_preferences SET encrypted_value='local' WHERE key='backup-test'",
+    );
+    const local = await database.exportBackupSnapshot(controller.signal);
+    const original = vi.mocked(CapacitorSQLite.executeSet).getMockImplementation()!;
+    vi.mocked(CapacitorSQLite.executeSet).mockImplementationOnce(async (options) => {
+      const result = await original(options);
+      controller.abort();
+      return result;
+    });
+    await expect(
+      database.replaceBackup(incoming.json, local.revision, () => undefined, controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='backup-test'")).toEqual([
+      { encrypted_value: 'local' },
+    ]);
+    expect(CapacitorSQLite.rollbackTransaction).toHaveBeenCalledOnce();
+  });
+
+  it('restores an original CardNest SQLite export with schema version 1 through the guarded importer', async () => {
+    await database.initialise();
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('Blob', NodeBlob);
+    try {
+      const signal = new AbortController().signal;
+      vi.stubGlobal('File', NodeFile);
+      const file = new File([JSON.stringify(historicalBackups[0])], 'historical.cnbak');
+      const payload = await decodeLegacyBackup(file, 'OldSynthetic9!', signal);
+      const json = await payload!.text();
+      const current = await database.exportBackupSnapshot(signal);
+      expect(await database.inspectBackup(json, signal)).toMatchObject({ cards: 0, receipts: 0 });
+      await database.replaceBackup(json, current.revision, () => undefined, signal);
+      expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='theme'")).toEqual([
+        { encrypted_value: 'DARK' },
+      ]);
+      expect(rows('PRAGMA user_version')[0]?.['user_version']).toBe(
+        DATABASE_MIGRATIONS.at(-1)?.version,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves 10,000 synthetic transactions and generated JPEG receipt bytes through the published codec', async () => {
+    await database.initialise();
+    const signal = new AbortController().signal;
+    const password = 'CardNest validation synthetic passphrase';
+    const limit = 64 * 1024 ** 2;
+    const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
+    sql.exec(`
+      INSERT INTO credit_cards (id,nickname,issuer_name,last_digits,encrypted_full_number,network,payload,created_at,updated_at)
+      VALUES ('validation-card','Fictional card','Test issuer','9000','fixture-secret-number','VISA',
+        '{"id":"validation-card","encryptedFullNumber":"fixture-secret-number","encryptedCvv":"fixture-secret-code"}',
+        '2026-10-01','2026-10-01');
+      INSERT INTO categories (id,name,icon,applies_to)
+      VALUES ('validation-category','Fictional category','test','EXPENSE');
+      INSERT INTO consumer_wallets (id,provider_id,wallet_kind,payload,created_at,updated_at)
+      VALUES ('validation-wallet','fictional','STANDARD','{}','2026-10-01','2026-10-01');
+      INSERT INTO app_preferences (key,encrypted_value) VALUES ('theme','DARK');
+    `);
+    sql
+      .prepare(
+        `
+      WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sequence WHERE n < 10000)
+      INSERT INTO card_transactions (id,card_id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at)
+      SELECT 'validation-' || n,'validation-card','validation-category','PURCHASE',n % 100000,'INR','2026-10-01',
+        json_object('id','validation-' || n,'merchant','Fictional merchant ' || (n % 79),
+          'attachmentIds', CASE n WHEN 1 THEN json_array(?) WHEN 5000 THEN json_array(?) ELSE json_array() END),
+        '2026-10-01','2026-10-01'
+      FROM sequence
+    `,
+      )
+      .run(...syntheticReceipts);
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('Blob', NodeBlob);
+    try {
+      const initialRss = process.memoryUsage().rss;
+      const started = performance.now();
+      const snapshot = await database.exportBackupSnapshot(signal);
+      const snapshotMs = performance.now() - started;
+      const snapshotRss = process.memoryUsage().rss;
+      const data = new Blob([snapshot.json]);
+      const encodeStarted = performance.now();
+      const stored = await encodeBackup(data, limit, limit, password, true, signal);
+      const encodeMs = performance.now() - encodeStarted;
+      const decodeStarted = performance.now();
+      const decoded = await openBackup(stored, limit, password, true, signal);
+      const decodeMs = performance.now() - decodeStarted;
+      expect(snapshot.json).not.toContain('fixture-secret');
+      expect(hash(new Uint8Array(await decoded.arrayBuffer()))).toBe(hash(snapshot.json));
+      const json = await decoded.text();
+      expect(await database.inspectBackup(json, signal)).toMatchObject({
+        cards: 1,
+        transactions: 10_000,
+        receipts: 2,
+      });
+      await database.run('DELETE FROM card_transactions');
+      const revision = (await database.exportBackupSnapshot(signal)).revision;
+      const restoreStarted = performance.now();
+      await database.replaceBackup(json, revision, () => undefined, signal);
+      const restoreMs = performance.now() - restoreStarted;
+      expect(rows('SELECT count(*) AS total FROM card_transactions')).toEqual([{ total: 10_000 }]);
+      const restored = rows(
+        "SELECT payload FROM card_transactions WHERE id IN ('validation-1','validation-5000') ORDER BY id",
+      ).map(
+        ({ payload }) =>
+          (JSON.parse(String(payload)) as { attachmentIds: string[] }).attachmentIds[0],
+      );
+      expect(restored.map((receipt) => hash(Buffer.from(receipt.split(',')[1], 'base64')))).toEqual(
+        syntheticReceipts.map((receipt) => hash(Buffer.from(receipt.split(',')[1], 'base64'))),
+      );
+      console.info('Synthetic SQLite backup sample', {
+        payloadBytes: data.size,
+        storedBytes: stored.size,
+        sha256: hash(snapshot.json),
+        snapshotMs: Math.round(snapshotMs),
+        encodeMs: Math.round(encodeMs),
+        decodeMs: Math.round(decodeMs),
+        restoreMs: Math.round(restoreMs),
+        snapshotRssDeltaBytes: snapshotRss - initialRss,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('round-trips Parking Memo vehicles, active sessions, archived metadata, history and financial references', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);

@@ -37,8 +37,10 @@ const capacitorPackagesPath = join(process.cwd(), 'node_modules', '@capacitor');
 const capacitorCommunityPackagesPath = join(process.cwd(), 'node_modules', '@capacitor-community');
 const notificationIconPath = join(androidRoot, 'res', 'drawable', 'ic_stat_card_nest.xml');
 
-const androidGradlePluginVersion = '9.0.1';
-const gradleVersion = '9.1.0';
+const backupValidation = process.env.CARDNEST_BACKUP_VALIDATION === '1';
+// Use the backup suite's Kotlin 2.4-compatible D8/R8 only in the isolated build.
+const androidGradlePluginVersion = backupValidation ? '9.3.1' : '9.0.1';
+const gradleVersion = backupValidation ? '9.5.0' : '9.1.0';
 
 for (const requiredPath of [
   mainActivityPath,
@@ -1315,3 +1317,5 @@ console.log(
 
 await import('./patch-android-export.mjs');
 await import('./patch-android-sms.mjs');
+
+await import('./patch-android-backup-validation.mjs');

@@ -589,44 +589,41 @@
             <p>Encrypted backups protected by a separate passphrase.</p>
           </div>
         </div>
-        <div class="data-actions">
-          <button
-            class="btn btn-primary"
-            type="button"
-            [disabled]="!database.ready()"
-            (click)="openCreateBackup()"
-            #createBackupButton
-          >
-            <app-icon name="cloud_backup" /> Create encrypted backup</button
-          ><button
-            class="btn"
-            type="button"
-            [disabled]="!database.ready()"
-            (click)="openRestoreBackup()"
-          >
-            <app-icon name="cloud_restore" /> Restore backup</button
-          ><button class="btn" type="button" (click)="exportMaskedCsv()">
-            <app-icon name="file_csv" /> Export masked CSV
-          </button>
-        </div>
-        <p class="fine-print">
-          Save locally or share the encrypted file to an installed cloud-storage app. You can
-          restore from local storage or an Android document provider. Keep your backup passphrase
-          separately.
-        </p>
-        @if (dropboxPilot) {
+        @if (legacyAndroidBackup) {
           <div class="data-actions">
             <button
+              class="btn btn-primary"
+              type="button"
+              [disabled]="!database.ready()"
+              (click)="openCreateBackup()"
+              #createBackupButton
+            >
+              <app-icon name="cloud_backup" /> Create encrypted backup</button
+            ><button
               class="btn"
               type="button"
               [disabled]="!database.ready()"
-              (click)="openDropboxSync()"
+              (click)="openRestoreBackup()"
             >
-              <app-icon name="cloud_backup" /> Dropbox Sync (test)
+              <app-icon name="cloud_restore" /> Restore backup
             </button>
           </div>
-          <p class="fine-print">Encrypted Dropbox backups in the isolated test folder.</p>
+          <p class="fine-print">
+            Save locally or share the encrypted file to an installed cloud-storage app. You can
+            restore from local storage or an Android document provider. Keep your backup passphrase
+            separately.
+          </p>
         }
+        <div class="data-actions">
+          @if (!legacyAndroidBackup) {
+            <a class="btn btn-primary" routerLink="/settings/backup">
+              <app-icon name="cloud_backup" /> Backup &amp; Restore
+            </a>
+          }
+          <button class="btn" type="button" (click)="exportMaskedCsv()">
+            <app-icon name="file_csv" /> Export masked CSV
+          </button>
+        </div>
         <div class="cleanup-zone">
           <div>
             <strong>Keep recent history only</strong>

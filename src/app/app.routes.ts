@@ -1,7 +1,6 @@
-import { inject } from '@angular/core';
-import { CanDeactivateFn, CanMatchFn, Routes } from '@angular/router';
+import { EnvironmentInjector, inject, runInInjectionContext } from '@angular/core';
+import { CanDeactivateFn, CanMatchFn, Router, Routes } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
-import { APP_ENVIRONMENT } from './core/services/app-environment';
 import { platformRoutes } from './platform-routes';
 
 interface DirtyTransactionEditor {
@@ -11,8 +10,17 @@ interface DirtyTransactionEditor {
 const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (component) =>
   component.canDeactivate();
 
-const browserDropboxPilot: CanMatchFn = () =>
-  Capacitor.getPlatform() === 'web' && !!inject(APP_ENVIRONMENT).dropboxSync?.webPilot;
+const canUseBackupSuite: CanMatchFn = () =>
+  Capacitor.getPlatform() !== 'android' ||
+  Capacitor.isPluginAvailable('NgArManualBackup') ||
+  inject(Router).createUrlTree(['/settings']);
+
+function loadBackupRoutes() {
+  const injector = inject(EnvironmentInjector);
+  return import('./features/backup/backup.routes').then(({ backupRoutes }) =>
+    runInInjectionContext(injector, backupRoutes),
+  );
+}
 
 export const routes: Routes = [
   ...platformRoutes,
@@ -102,11 +110,7 @@ export const routes: Routes = [
     path: 'payables',
     loadComponent: () => import('./features/payables/payables').then((item) => item.PayablesPage),
   },
-  {
-    path: 'dropbox',
-    canMatch: [browserDropboxPilot],
-    loadChildren: () =>
-      import('./features/dropbox-sync/dropbox.routes').then((m) => m.dropboxRoutes),
-  },
+  { path: 'settings/backup', canMatch: [canUseBackupSuite], loadChildren: loadBackupRoutes },
+  { path: 'dropbox', canMatch: [canUseBackupSuite], loadChildren: loadBackupRoutes },
   { path: '**', redirectTo: '' },
 ];

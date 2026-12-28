@@ -1,0 +1,40 @@
+.backup-page {
+  display: grid;
+  gap: 1rem;
+}
+
+.back-link {
+  justify-self: start;
+}
+
+form,
+form label:not(.consent) {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+form label[hidden] {
+  display: none;
+}
+
+.consent {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+ng-ar-backup-restore {
+  --ng-ar-ds-primary: var(--accent);
+  --ng-ar-ds-primary-hover: var(--accent-strong);
+  --ng-ar-ds-primary-contrast: var(--on-accent);
+  --ng-ar-ds-surface: var(--surface);
+  --ng-ar-ds-secondary-surface: var(--surface-2);
+  --ng-ar-ds-background: var(--canvas);
+  --ng-ar-ds-text: var(--ink);
+  --ng-ar-ds-muted: var(--muted);
+  --ng-ar-ds-border: var(--line);
+  --ng-ar-ds-danger: var(--danger);
+  --ng-ar-ds-primary-soft: var(--accent-soft);
+  --ng-ar-ds-shadow: var(--shadow);
+}

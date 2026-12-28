@@ -9,7 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { BackupDeliveryDialog } from '../../shared/backup-delivery-dialog';
 import { PlatformTools } from '../../shared/platform-tools';
@@ -33,7 +33,6 @@ import {
 import { AppIcon } from '../../shared/app-icon';
 import { SnackbarService } from '../../core/services/snackbar.service';
 import { BackupService } from '../../core/services/backup.service';
-import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import { ExportService } from '../../core/services/export.service';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { AppDateFormat, DateFormatService } from '../../core/services/date-format.service';
@@ -67,6 +66,7 @@ type ProtectedDataAction = 'DELETE_ALL' | 'RETENTION';
     AppSelectPicker,
     PlatformTools,
     BackupDeliveryDialog,
+    RouterLink,
   ],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
@@ -151,12 +151,8 @@ export class SettingsPage {
   private readonly themes = inject(ThemeService);
   private readonly snackbar = inject(SnackbarService);
   private readonly backups = inject(BackupService);
-  readonly dropboxPilot =
-    Capacitor.getPlatform() === 'web' && !!inject(APP_ENVIRONMENT).dropboxSync?.webPilot;
-
-  openDropboxSync(): void {
-    if (this.dropboxPilot) void this.router.navigate(['/dropbox']);
-  }
+  readonly legacyAndroidBackup =
+    Capacitor.getPlatform() === 'android' && !Capacitor.isPluginAvailable('NgArManualBackup');
 
   private readonly exporter = inject(ExportService);
   readonly dateFormats = inject(DateFormatService);

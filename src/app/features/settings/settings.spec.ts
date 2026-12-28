@@ -63,6 +63,14 @@ describe('Explicit backup destination choice', () => {
     await fixture.componentInstance.submitBackup(new Event('submit'));
     return fixture;
   };
+  it('links the browser Settings to the unified Backup and Restore route', () => {
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('web');
+    const fixture = TestBed.createComponent(SettingsPage);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('#data a[href="/settings/backup"]')?.textContent,
+    ).toContain('Backup & Restore');
+  });
   it('keeps the selected FAB visible when actual Settings theme radios retain focus', async () => {
     vi.stubGlobal(
       'matchMedia',

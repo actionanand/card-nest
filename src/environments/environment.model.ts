@@ -1,10 +1,11 @@
-import type { DropboxSyncConfig } from '@ng-ar/dropbox-sync';
+import type { BackupSuiteConfig } from '@ng-ar/backup-ui';
+
+type DropboxSyncConfig = NonNullable<BackupSuiteConfig['dropbox']>;
 
 type DropboxBrowserConfig = Required<
   Pick<
     DropboxSyncConfig,
     | 'enabled'
-    | 'appName'
     | 'appKey'
     | 'namespace'
     | 'directory'
@@ -27,6 +28,7 @@ type DropboxNativeConfig = Required<
 >;
 
 export interface DropboxEnvironment extends DropboxBrowserConfig, DropboxNativeConfig {
+  readonly appName: string;
   /** Explicit, test-only browser integration; not native registration. */
   readonly webPilot: boolean;
 }
@@ -40,4 +42,5 @@ export interface AppEnvironment {
   readonly seedDemoData: boolean;
   /** Optional for injected test environments; configured in both app builds. */
   readonly dropboxSync?: DropboxEnvironment;
+  readonly backupValidation?: boolean;
 }

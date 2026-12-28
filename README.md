@@ -364,3 +364,13 @@ Angular CLI does not come with an end-to-end testing framework by default. You c
 ## Additional Resources
 
 For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+
+## Backup and restore
+
+Open **Settings → Backup & data → Backup & Restore** on web or in the
+isolated API 26 Android candidate. The published
+[Backup UI Suite 22.3.1](https://www.npmjs.com/package/@ng-ar/backup-ui/v/22.3.1)
+creates encrypted, compressed `.bkcn` files. Restore historical `.cnbak`
+files with their original passwords. See
+[Backup & Restore configuration](documentation/DROPBOX_CONFIGURATION.md)
+for transport limits, Android compatibility, and release gates.

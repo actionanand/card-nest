@@ -1,0 +1,51 @@
+<div class="page backup-page">
+  <a class="btn back-link" routerLink="/settings" fragment="data">
+    <app-icon name="back" aria-hidden="true" /> Back to settings
+  </a>
+
+  @if (backup.authorized()) {
+    <ng-ar-backup-restore tabindex="-1" [themeMode]="theme()" />
+  } @else {
+    <section class="panel" aria-labelledby="backup-access-title">
+      <h1 id="backup-access-title">Backup &amp; Restore</h1>
+      @if (!backup.available()) {
+        <p role="status">Unlock CardNest and wait for local storage to become available.</p>
+      } @else {
+        <form (submit)="authorize($event, pinInput.value); pinInput.value = ''">
+          @if (validationBuild) {
+            <label class="consent">
+              <input
+                type="checkbox"
+                #consent
+                [checked]="confirmed()"
+                (change)="confirmed.set(consent.checked)"
+              />
+              I confirm this isolated validation dataset contains only synthetic records.
+            </label>
+          }
+          <label [hidden]="!pin.hasPin()">
+            Application PIN
+            <input
+              #pinInput
+              type="password"
+              inputmode="numeric"
+              maxlength="8"
+              autocomplete="current-password"
+              [required]="pin.hasPin()"
+            />
+          </label>
+          @if (error()) {
+            <p role="alert">{{ error() }}</p>
+          }
+          <button
+            class="btn btn-primary"
+            type="submit"
+            [disabled]="authorizing() || (validationBuild && !confirmed())"
+          >
+            Continue
+          </button>
+        </form>
+      }
+    </section>
+  }
+</div>

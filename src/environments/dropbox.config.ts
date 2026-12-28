@@ -1,9 +1,13 @@
-import type { BackupPasswordPolicy } from '@ng-ar/dropbox-sync';
 import type { DropboxEnvironment } from './environment.model';
 
 export const CARDNEST_APP_NAME = 'CardNest';
 
-const passwordPolicy: BackupPasswordPolicy = {
+export const backupFile = {
+  extension: 'bkcn',
+  legacyExtensions: ['cnbak'],
+} as const;
+
+const passwordPolicy: DropboxEnvironment['passwordPolicy'] = {
   minimumLength: 16,
   maximumLength: 128,
   rejectWeakPasswords: true,
@@ -29,7 +33,7 @@ export function createDropboxEnvironment(target: DropboxTarget): DropboxEnvironm
     appName: CARDNEST_APP_NAME,
     appKey,
     prefix: CARDNEST_APP_NAME,
-    extension: 'bkcn',
+    extension: backupFile.extension,
     retentionCount: 2,
     retentionScope: 'managed-directory',
     passwordProtection: true,

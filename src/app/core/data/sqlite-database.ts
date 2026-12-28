@@ -1,5 +1,6 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
 import { Capacitor } from '@capacitor/core';
+import { DropboxSyncError } from '@ng-ar/backup-core';
 import { computed, inject, Service, signal } from '@angular/core';
 import {
   CLASSIFY_LEGACY_ADJUSTMENTS,
@@ -11,6 +12,7 @@ import { INITIAL_DATA_KEY } from './app-initialization';
 import { reconcileCategoryCatalog } from './category-catalog';
 import { RECONCILE_BANK_ACTIVITY_LATEST } from './bank-activity-latest';
 import { APP_ENVIRONMENT } from '../services/app-environment';
+import { revokeNativeBackupAccess } from '../services/native-backup-access';
 
 interface JeepSqliteElement extends HTMLElement {
   wasmPath: string;
@@ -22,18 +24,6 @@ export interface DatabaseSession {
     values?: readonly unknown[],
   ): Promise<readonly T[]>;
   run(statement: string, values?: readonly unknown[]): Promise<number>;
-}
-
-interface PortableBackupTable {
-  readonly name: string;
-  readonly rows: readonly Record<string, unknown>[];
-}
-
-interface PortableBackup {
-  readonly format: 'cardnest-portable-sqlite';
-  readonly version: 1;
-  readonly databaseVersion: number;
-  readonly tables: readonly PortableBackupTable[];
 }
 
 // The Android SQLite JSON exporter fails when a newer migration makes the SQL text
@@ -88,6 +78,14 @@ const BACKUP_TABLES = [
   'parking_sessions',
 ] as const;
 
+// These credentials and security controls belong to the device receiving a restore.
+const DEVICE_BACKUP_PREFERENCES = new Set([
+  'security_pin_hash',
+  'security_lock_on_background',
+  'security_biometric_unlock',
+  'card_secret_master_key_v1',
+]);
+
 const DELETE_TABLES = [
   'parking_sessions',
   'parking_vehicles',
@@ -135,7 +133,7 @@ export class SqliteDatabase {
   private readonly isWeb = Capacitor.getPlatform() === 'web';
   private readonly environment = inject(APP_ENVIRONMENT);
   private writeQueue: Promise<void> = Promise.resolve();
-  // Session-local mutation fence for browser snapshot preparation only.
+  // Session-local mutation fence for reviewed replacements.
   private backupRevision = 0;
   readonly ready = signal(false);
   /** Invalidates cloud access when the database is reopened or a replacement is attempted. */
@@ -287,33 +285,16 @@ export class SqliteDatabase {
     return this.exclusive(() => this.exportPortableBackupJson());
   }
 
-  /** Browser pilot: consistent portable snapshot, fenced against the ledger write queue. */
-  async exportDropboxSnapshot(signal: AbortSignal): Promise<{ json: string; revision: string }> {
-    if (!this.isWeb || !this.ready()) throw new Error('Browser SQLite storage is unavailable.');
+  /** Consistent snapshot, serialized with ledger writes on both platforms. */
+  async exportBackupSnapshot(signal: AbortSignal): Promise<{ json: string; revision: string }> {
+    if (!this.ready()) throw new Error('SQLite storage is unavailable.');
     return this.exclusive(async () => {
       signal.throwIfAborted();
       if (!this.ready()) throw new Error('SQLite storage is unavailable.');
       const revision = String(this.backupRevision);
       await CapacitorSQLite.beginTransaction({ database: this.databaseName });
       try {
-        const snapshot = JSON.parse(await this.exportPortableBackupJson()) as PortableBackup;
-        // Stable table and row serialization: SELECT * has no guaranteed row ordering.
-        const tables = snapshot.tables.map((table) => ({
-          name: table.name,
-          rows: table.rows
-            .map((row) =>
-              JSON.stringify(
-                Object.fromEntries(
-                  Object.keys(row)
-                    .sort()
-                    .map((key) => [key, row[key]]),
-                ),
-              ),
-            )
-            .sort()
-            .map((row) => JSON.parse(row) as Record<string, unknown>),
-        }));
-        const json = JSON.stringify({ ...snapshot, tables });
+        const json = await this.exportPortableBackupJson(false, signal);
         signal.throwIfAborted();
         await CapacitorSQLite.commitTransaction({ database: this.databaseName });
         return { json, revision };
@@ -324,74 +305,212 @@ export class SqliteDatabase {
     });
   }
 
-  /** Inspect a current-schema cloud backup without changing any ledger data. */
-  async inspectDropboxBackup(
+  /** Validate the portable payload and report counts without touching the live ledger. */
+  async inspectBackup(
     json: string,
     signal: AbortSignal,
-  ): Promise<{ tables: number; cards: number; transactions: number }> {
-    if (!this.isWeb || !this.ready()) throw new Error('Browser SQLite storage is unavailable.');
+  ): Promise<{ tables: number; cards: number; transactions: number; receipts: number }> {
+    if (!this.ready()) throw new Error('SQLite storage is unavailable.');
     return this.exclusive(async () => {
-      signal.throwIfAborted();
-      const value: unknown = JSON.parse(json);
-      if (
-        !this.isRecord(value) ||
-        value['format'] !== 'cardnest-portable-sqlite' ||
-        value['version'] !== 1 ||
-        value['databaseVersion'] !== DATABASE_MIGRATIONS.at(-1)?.version ||
-        !Array.isArray(value['tables'])
-      ) {
-        throw new Error('Unsupported CardNest backup format or database version.');
-      }
-      const names = new Set<string>();
-      const counts = new Map<string, number>();
-      for (const table of value['tables'] as unknown[]) {
-        signal.throwIfAborted();
-        if (
-          !this.isRecord(table) ||
-          typeof table['name'] !== 'string' ||
-          !BACKUP_TABLES.some((name) => name === table['name']) ||
-          names.has(table['name']) ||
-          !Array.isArray(table['rows'])
-        ) {
-          throw new Error('Invalid CardNest backup table.');
-        }
-        const name = table['name'];
-        names.add(name);
-        const rows: unknown[] = table['rows'];
-        const schema = await CapacitorSQLite.query({
-          database: this.databaseName,
-          statement: `PRAGMA table_info(${name})`,
-          values: [],
-        });
-        const columns = new Set((schema.values ?? []).map((column) => String(column['name'])));
-        if (
-          !columns.size ||
-          rows.some(
-            (row) =>
-              !this.isRecord(row) ||
-              Object.keys(row).length !== columns.size ||
-              Object.keys(row).some((column) => !columns.has(column)) ||
-              Object.values(row).some(
-                (cell) =>
-                  cell !== null &&
-                  typeof cell !== 'string' &&
-                  !(typeof cell === 'number' && Number.isFinite(cell)) &&
-                  typeof cell !== 'boolean',
-              ),
-          )
-        ) {
-          throw new Error('Invalid CardNest backup row schema.');
-        }
-        counts.set(name, rows.length);
-      }
-      if (names.size !== BACKUP_TABLES.length) throw new Error('Incomplete CardNest backup.');
-      signal.throwIfAborted();
+      const tables = await this.validateBackup(json, signal);
       return {
-        tables: names.size,
-        cards: counts.get('credit_cards') ?? 0,
-        transactions: counts.get('card_transactions') ?? 0,
+        tables: tables.size,
+        cards: tables.get('credit_cards')?.length ?? 0,
+        transactions: tables.get('card_transactions')?.length ?? 0,
+        receipts: this.countBackupReceipts(tables),
       };
     });
+  }
+
+  async replaceBackup(
+    json: string,
+    expectedRevision: string,
+    checkAccess: () => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.exclusive(async () => {
+      const verify = () => {
+        signal.throwIfAborted();
+        checkAccess();
+        if (String(this.backupRevision) !== expectedRevision || this.replacingDataset()) {
+          throw new DropboxSyncError('local-changed');
+        }
+      };
+      verify();
+      const tables = await this.validateBackup(json, signal);
+      this.countBackupReceipts(tables);
+      const value = {
+        version: 1,
+        tables: Array.from(tables, ([name, rows]) => ({ name, rows })),
+      };
+      await this.restorePortableBackup(value, {
+        verify,
+        preserveDevicePreferences: true,
+        onCommit: () => {
+          this.backupRevision++;
+          const finishReplacement = this.beginDatasetReplacement();
+          finishReplacement();
+        },
+      });
+    });
+  }
+
+  private async validateBackup(
+    json: string,
+    signal: AbortSignal,
+  ): Promise<Map<string, readonly Record<string, unknown>[]>> {
+    signal.throwIfAborted();
+    const parsed: unknown = JSON.parse(json);
+    const value =
+      this.isRecord(parsed) && parsed['format'] !== 'cardnest-portable-sqlite'
+        ? this.convertLegacyBackup(parsed)
+        : parsed;
+    const latest = DATABASE_MIGRATIONS.at(-1)?.version ?? 1;
+    if (
+      !this.isRecord(value) ||
+      value['format'] !== 'cardnest-portable-sqlite' ||
+      value['version'] !== 1 ||
+      typeof value['databaseVersion'] !== 'number' ||
+      !Number.isInteger(value['databaseVersion']) ||
+      value['databaseVersion'] < 1 ||
+      value['databaseVersion'] > latest ||
+      !Array.isArray(value['tables'])
+    ) {
+      throw new Error('Unsupported CardNest backup format or database version.');
+    }
+    const tables = new Map<string, readonly Record<string, unknown>[]>();
+    for (const table of value['tables'] as unknown[]) {
+      signal.throwIfAborted();
+      if (
+        !this.isRecord(table) ||
+        typeof table['name'] !== 'string' ||
+        !BACKUP_TABLES.some((name) => name === table['name']) ||
+        tables.has(table['name']) ||
+        !Array.isArray(table['rows'])
+      ) {
+        throw new Error('Invalid CardNest backup table.');
+      }
+      const name = table['name'];
+      const rows: unknown[] = table['rows'];
+      const schema = await CapacitorSQLite.query({
+        database: this.databaseName,
+        statement: 'PRAGMA table_info(' + name + ')',
+        values: [],
+      });
+      const columns = new Set((schema.values ?? []).map((column) => String(column['name'])));
+      if (
+        !columns.size ||
+        !rows.every(
+          (row): row is Record<string, unknown> =>
+            this.isRecord(row) &&
+            Object.keys(row).length > 0 &&
+            (value['databaseVersion'] !== latest || Object.keys(row).length === columns.size) &&
+            Object.keys(row).every((column) => columns.has(column)) &&
+            Object.values(row).every(
+              (cell) =>
+                cell === null ||
+                typeof cell === 'string' ||
+                typeof cell === 'boolean' ||
+                (typeof cell === 'number' && Number.isFinite(cell)),
+            ),
+        )
+      ) {
+        throw new Error('Invalid CardNest backup row schema.');
+      }
+      tables.set(name, rows);
+    }
+    if (
+      !tables.has('credit_cards') ||
+      !tables.has('card_transactions') ||
+      (value['databaseVersion'] === latest && tables.size !== BACKUP_TABLES.length)
+    ) {
+      throw new Error('Incomplete CardNest backup.');
+    }
+    this.assertBackupWalletLimit(tables);
+    signal.throwIfAborted();
+    return tables;
+  }
+
+  private convertLegacyBackup(value: Record<string, unknown>): Record<string, unknown> {
+    if (
+      typeof value['database'] !== 'string' ||
+      value['mode'] !== 'full' ||
+      value['encrypted'] === true ||
+      !Array.isArray(value['tables'])
+    ) {
+      throw new Error('Unsupported historical CardNest database export.');
+    }
+    this.repairLegacyPluginExport(value);
+    const tables = (value['tables'] as unknown[]).map((table) => {
+      if (
+        !this.isRecord(table) ||
+        !Array.isArray(table['schema']) ||
+        (table['values'] !== undefined && !Array.isArray(table['values']))
+      ) {
+        throw new Error('Invalid historical CardNest backup table.');
+      }
+      // The plugin includes table constraints in the same list as column definitions.
+      const columns = (table['schema'] as unknown[])
+        .filter((field) => this.isRecord(field) && typeof field['column'] === 'string')
+        .map((field) => String((field as Record<string, unknown>)['column']));
+      if (columns.length === 0 || new Set(columns).size !== columns.length) {
+        throw new Error('Invalid historical CardNest backup columns.');
+      }
+      const rows = ((table['values'] ?? []) as unknown[]).map((row) => {
+        if (!Array.isArray(row) || row.length !== columns.length) {
+          throw new Error('Invalid historical CardNest backup row.');
+        }
+        return Object.fromEntries(columns.map((column, index) => [column, row[index]]));
+      });
+      return { name: table['name'], rows };
+    });
+    return {
+      format: 'cardnest-portable-sqlite',
+      version: 1,
+      databaseVersion: value['version'],
+      tables,
+    };
+  }
+
+  private countBackupReceipts(
+    tables: ReadonlyMap<string, readonly Record<string, unknown>[]>,
+  ): number {
+    let count = 0;
+    const attachments = new Map(
+      (tables.get('attachments') ?? []).map((attachment) => [attachment['id'], attachment]),
+    );
+    for (const name of ['card_transactions', 'consumer_wallet_events']) {
+      for (const row of tables.get(name) ?? []) {
+        if (typeof row['payload'] !== 'string') throw new Error('Invalid CardNest backup record.');
+        const payload: unknown = JSON.parse(row['payload']);
+        if (!this.isRecord(payload)) throw new Error('Invalid CardNest backup record.');
+        const receipts = payload['attachmentIds'];
+        if (receipts === undefined) continue;
+        if (!Array.isArray(receipts)) throw new Error('Invalid CardNest receipt references.');
+        for (const receipt of receipts as unknown[]) {
+          if (typeof receipt !== 'string' || !receipt) {
+            throw new Error('Invalid CardNest receipt reference.');
+          }
+          const attachment = attachments.get(receipt);
+          const source =
+            attachment?.['transaction_id'] === row['id'] ? attachment?.['private_path'] : receipt;
+          if (typeof source !== 'string' || !source.startsWith('data:')) {
+            throw new Error('This backup references a receipt without including its bytes.');
+          }
+          const separator = source.indexOf(',');
+          if (
+            separator < 0 ||
+            !source.slice(0, separator).endsWith(';base64') ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(source.slice(separator + 1)) ||
+            (source.length - separator - 1) % 4 !== 0
+          ) {
+            throw new Error('Invalid CardNest receipt bytes.');
+          }
+          count++;
+        }
+      }
+    }
+    return count;
   }
 
   /** Shares the ledger write queue. Use only the supplied session inside work. */
@@ -454,6 +573,7 @@ export class SqliteDatabase {
   }
 
   private beginDatasetReplacement(): () => void {
+    revokeNativeBackupAccess();
     this.datasetGenerationState.update((generation) => generation + 1);
     this.datasetReplacements.update((count) => count + 1);
     return () => this.datasetReplacements.update((count) => count - 1);
@@ -713,14 +833,22 @@ export class SqliteDatabase {
     return removed;
   }
 
-  private async exportPortableBackupJson(includePendingSmsPayload = false): Promise<string> {
+  private async exportPortableBackupJson(
+    includePendingSmsPayload = false,
+    suiteSignal?: AbortSignal,
+  ): Promise<string> {
     const versionResult = await CapacitorSQLite.query({
       database: this.databaseName,
       statement: 'PRAGMA user_version;',
       values: [],
     });
-    const tables: PortableBackupTable[] = [];
+    const tables: string[] = [];
     for (const name of BACKUP_TABLES) {
+      suiteSignal?.throwIfAborted();
+      if (suiteSignal && name === 'card_secrets') {
+        tables.push(JSON.stringify({ name, rows: [] }));
+        continue;
+      }
       const result = await CapacitorSQLite.query({
         database: this.databaseName,
         statement:
@@ -730,22 +858,70 @@ export class SqliteDatabase {
         values: [],
       });
       const rows = (result.values ?? []) as Record<string, unknown>[];
-      const portableRows =
-        name === 'card_transactions'
-          ? await Promise.all(rows.map((row) => this.embedReceiptMedia(row)))
-          : rows;
-      tables.push({ name, rows: portableRows });
+      const portableRows: Record<string, unknown>[] = [];
+      for (const row of rows) {
+        suiteSignal?.throwIfAborted();
+        if (
+          suiteSignal &&
+          name === 'app_preferences' &&
+          DEVICE_BACKUP_PREFERENCES.has(String(row['key']))
+        )
+          continue;
+        if (suiteSignal && name === 'credit_cards') {
+          portableRows.push(this.withoutCardCredentials(row));
+          continue;
+        }
+        portableRows.push(
+          name === 'card_transactions' || (suiteSignal && name === 'consumer_wallet_events')
+            ? await this.embedReceiptMedia(row, suiteSignal)
+            : suiteSignal && name === 'attachments' && typeof row['private_path'] === 'string'
+              ? {
+                  ...row,
+                  private_path: await this.embedReceiptReference(row['private_path'], suiteSignal),
+                }
+              : row,
+        );
+      }
+      const serializedRows = suiteSignal
+        ? portableRows
+            .map((row) =>
+              JSON.stringify(
+                Object.fromEntries(
+                  Object.keys(row)
+                    .sort()
+                    .map((key) => [key, row[key]]),
+                ),
+              ),
+            )
+            .sort()
+        : portableRows.map((row) => JSON.stringify(row));
+      tables.push(
+        '{"name":' + JSON.stringify(name) + ',"rows":[' + serializedRows.join(',') + ']}',
+      );
     }
-    const backup: PortableBackup = {
-      format: 'cardnest-portable-sqlite',
-      version: 1,
-      databaseVersion: Number(versionResult.values?.[0]?.['user_version'] ?? 0),
-      tables,
-    };
-    return JSON.stringify(backup);
+    const version = Number(versionResult.values?.[0]?.['user_version'] ?? 0);
+    return (
+      '{"format":"cardnest-portable-sqlite","version":1,"databaseVersion":' +
+      version +
+      ',"tables":[' +
+      tables.join(',') +
+      ']}'
+    );
   }
 
-  private async embedReceiptMedia(row: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private withoutCardCredentials(row: Record<string, unknown>): Record<string, unknown> {
+    if (typeof row['payload'] !== 'string') throw new DropboxSyncError('invalid-backup');
+    const card: unknown = JSON.parse(row['payload']);
+    if (!this.isRecord(card)) throw new DropboxSyncError('invalid-backup');
+    delete card['encryptedFullNumber'];
+    delete card['encryptedCvv'];
+    return { ...row, encrypted_full_number: null, payload: JSON.stringify(card) };
+  }
+
+  private async embedReceiptMedia(
+    row: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
     if (typeof row['payload'] !== 'string') return row;
     let transaction: Record<string, unknown>;
     try {
@@ -762,11 +938,7 @@ export class SqliteDatabase {
         if (!attachment.startsWith('blob:') && !/^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/i.test(attachment))
           return attachment;
         try {
-          const response = await fetch(attachment);
-          if (!response.ok) throw new Error(`Receipt request returned ${response.status}.`);
-          const blob = await response.blob();
-          if (!blob.size) throw new Error('Receipt file is empty.');
-          return await this.blobToDataUrl(blob);
+          return await this.embedReceiptReference(attachment, signal);
         } catch (error: unknown) {
           throw new Error(
             `Receipt ${index + 1} for transaction ${String(transaction['id'] ?? row['id'])} could not be embedded. Restore the receipt on this device before creating a portable backup.`,
@@ -776,6 +948,15 @@ export class SqliteDatabase {
       }),
     );
     return { ...row, payload: JSON.stringify({ ...transaction, attachmentIds }) };
+  }
+
+  private async embedReceiptReference(attachment: string, signal?: AbortSignal): Promise<string> {
+    if (attachment.startsWith('data:')) return attachment;
+    const response = await fetch(attachment, signal ? { signal } : undefined);
+    if (!response.ok) throw new Error('The receipt file could not be read.');
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('The receipt file is empty.');
+    return this.blobToDataUrl(blob);
   }
 
   private async blobToDataUrl(blob: Blob): Promise<string> {
@@ -788,7 +969,14 @@ export class SqliteDatabase {
 
   private async restorePortableBackup(
     value: Record<string, unknown>,
-    options: { clearDiscovery?: boolean; reconcile?: boolean; markRestored?: boolean } = {},
+    options: {
+      clearDiscovery?: boolean;
+      reconcile?: boolean;
+      markRestored?: boolean;
+      verify?: () => void;
+      onCommit?: () => void;
+      preserveDevicePreferences?: boolean;
+    } = {},
   ): Promise<void> {
     if (value['version'] !== 1 || !Array.isArray(value['tables'])) {
       throw new Error('The backup database is invalid.');
@@ -808,24 +996,18 @@ export class SqliteDatabase {
       }
       backupTables.set(item['name'], item['rows'] as readonly Record<string, unknown>[]);
     }
-    const activeWallets = (backupTables.get('consumer_wallets') ?? []).filter((row) => {
-      const active = row['archived'] === 0 || row['archived'] === '0' || row['archived'] === false;
-      let isFastag: boolean;
-      try {
-        isFastag = !!(JSON.parse(String(row['payload'] ?? '{}')) as { fastagSourceId?: string })
-          .fastagSourceId;
-      } catch {
-        isFastag = false;
-      }
-      return active && !isFastag;
-    });
-    if (activeWallets.length > this.environment.maxWallets)
-      throw new Error(
-        `This backup exceeds the configured limit of ${this.environment.maxWallets} active consumer wallets.`,
-      );
+    this.assertBackupWalletLimit(backupTables);
 
     await CapacitorSQLite.beginTransaction({ database: this.databaseName });
     try {
+      options.verify?.();
+      const preferences = options.preserveDevicePreferences
+        ? await CapacitorSQLite.query({
+            database: this.databaseName,
+            statement: 'SELECT key, encrypted_value FROM app_preferences WHERE key IN (?, ?, ?, ?)',
+            values: [...DEVICE_BACKUP_PREFERENCES],
+          })
+        : undefined;
       await this.deleteWalletDataInTransaction();
       await CapacitorSQLite.execute({
         database: this.databaseName,
@@ -836,6 +1018,7 @@ export class SqliteDatabase {
       let pendingTable = '';
       const flushInserts = async () => {
         if (!pendingInserts.length) return;
+        options.verify?.();
         try {
           await CapacitorSQLite.executeSet({
             database: this.databaseName,
@@ -858,6 +1041,14 @@ export class SqliteDatabase {
             ? this.orderWalletEventsForRestore(tableRows)
             : tableRows;
         for (const original of orderedRows) {
+          if (
+            options.preserveDevicePreferences &&
+            (table === 'card_secrets' ||
+              (table === 'app_preferences' &&
+                DEVICE_BACKUP_PREFERENCES.has(String(original['key']))))
+          ) {
+            continue;
+          }
           let row =
             table === 'sms_candidates' && !('read_at' in original)
               ? {
@@ -869,6 +1060,9 @@ export class SqliteDatabase {
                     : null,
                 }
               : original;
+          if (options.preserveDevicePreferences && table === 'credit_cards') {
+            row = this.withoutCardCredentials(row);
+          }
           if (table === 'consumer_wallets' && typeof row['payload'] === 'string') {
             const wallet: unknown = JSON.parse(row['payload']);
             if (
@@ -955,13 +1149,51 @@ export class SqliteDatabase {
           values: [INITIAL_DATA_KEY, 'RESTORED'],
           transaction: false,
         });
+      for (const preference of preferences?.values ?? []) {
+        await CapacitorSQLite.run({
+          database: this.databaseName,
+          statement: 'INSERT INTO app_preferences(key, encrypted_value) VALUES (?, ?)',
+          values: [preference['key'], preference['encrypted_value']],
+          transaction: false,
+        });
+      }
+      if (options.verify) {
+        const violations = await CapacitorSQLite.query({
+          database: this.databaseName,
+          statement: 'PRAGMA foreign_key_check',
+          values: [],
+        });
+        if (violations.values?.length) throw new Error('The backup has invalid record references.');
+      }
+      options.verify?.();
       await CapacitorSQLite.commitTransaction({ database: this.databaseName });
     } catch (error: unknown) {
       await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
       throw error;
     }
+    options.onCommit?.();
     if (this.isWeb) await CapacitorSQLite.saveToStore({ database: this.databaseName });
     if (options.clearDiscovery !== false) await this.clearPlatformDiscoveryAfterCommit();
+  }
+
+  private assertBackupWalletLimit(
+    tables: ReadonlyMap<string, readonly Record<string, unknown>[]>,
+  ): void {
+    const activeWallets = (tables.get('consumer_wallets') ?? []).filter((row) => {
+      const active = row['archived'] === 0 || row['archived'] === '0' || row['archived'] === false;
+      let isFastag: boolean;
+      try {
+        isFastag = !!(JSON.parse(String(row['payload'] ?? '{}')) as { fastagSourceId?: string })
+          .fastagSourceId;
+      } catch {
+        isFastag = false;
+      }
+      return active && !isFastag;
+    });
+    if (activeWallets.length > this.environment.maxWallets)
+      throw new Error(
+        `This backup exceeds the configured limit of ${this.environment.maxWallets} active consumer wallets.`,
+      );
   }
 
   private orderWalletEventsForRestore(

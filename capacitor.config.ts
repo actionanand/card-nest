@@ -1,24 +1,33 @@
 import type { CapacitorConfig } from '@capacitor/cli';
-import { environment } from './src/environments/environment';
+import { environment as production } from './src/environments/environment';
+import { environment as backupValidation } from './src/environments/environment.backup-validation';
 import { CARDNEST_APP_NAME } from './src/environments/dropbox.config';
 
+const isolated = process.env['CARDNEST_BACKUP_VALIDATION'] === '1';
+const environment = isolated ? backupValidation : production;
+
 const config: CapacitorConfig = {
-  appId: 'com.actionanand.cardnest.app',
-  appName: CARDNEST_APP_NAME,
+  appId: isolated
+    ? 'com.actionanand.cardnest.app.backupvalidation'
+    : 'com.actionanand.cardnest.app',
+  appName: isolated ? 'CardNest Backup Validation' : CARDNEST_APP_NAME,
+  loggingBehavior: 'none',
   webDir: 'dist/card-nest/browser',
   server: { androidScheme: 'https' },
   android: {
     backgroundColor: '#28684e',
-    // The Dropbox native host requires API 26 and is not registered yet.
-    // Keep the existing API 24 APK and all current native plugins working.
     includePlugins: [
       '@capacitor-community/sqlite',
       '@capacitor/camera',
       '@capacitor/filesystem',
       '@capacitor/local-notifications',
+      ...(isolated ? ['@ng-ar/manual-backup', '@ng-ar/dropbox-sync'] : []),
     ],
   },
   plugins: {
+    CardNestBackupHost: {
+      namespace: environment.dropboxSync?.namespace,
+    },
     CardNestSms: {
       rescanOnParserUpgrade: environment.rescanOnParserUpgrade,
     },
