@@ -21,12 +21,15 @@ const config: CapacitorConfig = {
       '@capacitor/camera',
       '@capacitor/filesystem',
       '@capacitor/local-notifications',
-      ...(isolated ? ['@ng-ar/manual-backup', '@ng-ar/dropbox-sync'] : []),
+      '@ng-ar/manual-backup',
+      '@ng-ar/dropbox-sync',
     ],
   },
   plugins: {
     CardNestBackupHost: {
-      namespace: environment.dropboxSync?.namespace,
+      ...environment.dropboxSync,
+      maxWallets: environment.maxWallets,
+      parkingHistoryLimit: environment.parkingHistoryLimit,
     },
     CardNestSms: {
       rescanOnParserUpgrade: environment.rescanOnParserUpgrade,

@@ -37,10 +37,9 @@ const capacitorPackagesPath = join(process.cwd(), 'node_modules', '@capacitor');
 const capacitorCommunityPackagesPath = join(process.cwd(), 'node_modules', '@capacitor-community');
 const notificationIconPath = join(androidRoot, 'res', 'drawable', 'ic_stat_card_nest.xml');
 
-const backupValidation = process.env.CARDNEST_BACKUP_VALIDATION === '1';
-// Use the backup suite's Kotlin 2.4-compatible D8/R8 only in the isolated build.
-const androidGradlePluginVersion = backupValidation ? '9.3.1' : '9.0.1';
-const gradleVersion = backupValidation ? '9.5.0' : '9.1.0';
+// The published Backup Suite plugins use Kotlin 2.4 metadata.
+const androidGradlePluginVersion = '9.3.1';
+const gradleVersion = '9.5.0';
 
 for (const requiredPath of [
   mainActivityPath,
@@ -670,7 +669,6 @@ writeFileSync(
   `package com.actionanand.cardnest.app;
 
 import android.content.res.Configuration;
-import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -678,7 +676,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -700,16 +697,10 @@ import com.getcapacitor.BridgeActivity;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.concurrent.Executor;
 
 public class MainActivity extends BridgeActivity {
-  private static final int CREATE_BACKUP_REQUEST = 4101;
-  private static final int OPEN_BACKUP_REQUEST = 4102;
   private boolean darkMode;
-  private byte[] pendingBackup;
   private View launchOverlay;
   private BiometricPrompt biometricPrompt;
   private boolean waitingForExitBackPress;
@@ -717,6 +708,7 @@ public class MainActivity extends BridgeActivity {
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
+    registerPlugin(CardNestBackupHostPlugin.class);
     super.onCreate(savedInstanceState);
     // Android 16 gestures no longer invoke Activity.onBackPressed(). Keep the
     // existing dashboard/double-back exit flow through AndroidX on every API.
@@ -931,29 +923,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
-    public void saveBackup(String fileName, String base64Data) {
-      runOnUiThread(() -> {
-        try {
-          pendingBackup = Base64.decode(base64Data, Base64.DEFAULT);
-          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-          intent.addCategory(Intent.CATEGORY_OPENABLE);
-          intent.setType("application/octet-stream");
-          intent.putExtra(Intent.EXTRA_TITLE, fileName);
-          startActivityForResult(intent, CREATE_BACKUP_REQUEST);
-        } catch (Exception error) {
-          dispatchNativeResult("backup-saved", false, "", error.getMessage());
-        }
-      });
+    public void revokeBackupAccess() {
+      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, false);
     }
 
     @JavascriptInterface
-    public void openBackup() {
-      runOnUiThread(() -> {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        startActivityForResult(intent, OPEN_BACKUP_REQUEST);
-      });
+    public void releaseBackupAccess() {
+      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, true);
+    }
+
+    @JavascriptInterface
+    public boolean hasBackupAccess() {
+      return ((CardNestBackupApplication) getApplication()).hasAccess(MainActivity.this);
     }
   }
 
@@ -1030,46 +1011,6 @@ public class MainActivity extends BridgeActivity {
       flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
     }
     decor.setSystemUiVisibility(flags);
-  }
-
-  @Override
-  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-    super.onActivityResult(requestCode, resultCode, data);
-    if (requestCode != CREATE_BACKUP_REQUEST && requestCode != OPEN_BACKUP_REQUEST) return;
-    String action = requestCode == CREATE_BACKUP_REQUEST ? "backup-saved" : "backup-opened";
-    if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-      pendingBackup = null;
-      dispatchNativeResult(action, false, "", "File selection was cancelled.");
-      return;
-    }
-    Uri uri = data.getData();
-    try {
-      if (requestCode == CREATE_BACKUP_REQUEST) {
-        try (OutputStream output = getContentResolver().openOutputStream(uri)) {
-          if (output == null) throw new IllegalStateException("The selected file could not be opened.");
-          output.write(pendingBackup);
-        }
-        pendingBackup = null;
-        dispatchNativeResult(action, true, "", "");
-        return;
-      }
-      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-      try (InputStream input = getContentResolver().openInputStream(uri)) {
-        if (input == null) throw new IllegalStateException("The selected file could not be opened.");
-        byte[] buffer = new byte[8192];
-        int count;
-        while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
-      }
-      dispatchNativeResult(
-        action,
-        true,
-        Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP),
-        ""
-      );
-    } catch (Exception error) {
-      pendingBackup = null;
-      dispatchNativeResult(action, false, "", error.getMessage());
-    }
   }
 
   private void dispatchNativeResult(
@@ -1318,4 +1259,4 @@ console.log(
 await import('./patch-android-export.mjs');
 await import('./patch-android-sms.mjs');
 
-await import('./patch-android-backup-validation.mjs');
+await import('./patch-android-backup.mjs');

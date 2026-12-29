@@ -531,8 +531,6 @@ Manual changes bypass CardNest's Angular signals and persistence commands. The s
 
 Do not display or copy `card_secrets`, full preference values, or complete card payloads from a real account. Even encrypted values and key material should be treated as sensitive.
 
-## Backups are different
+## Backup files
 
-An encrypted `.cnbak` file is not the IndexedDB database and is not a directly readable SQLite file. It is an encrypted CardNest export protected by the user's backup passphrase. Use CardNest's Restore workflow to read it.
-
-The Console inspection process in this guide queries only the currently open web database. It does not decrypt or inspect `.cnbak` files.
+A `.bkcn` archive contains encrypted CardNest data. Open it with **Backup & Restore** and its backup password. The Console queries in this guide work on the running application's SQLite database. See [Backup & Restore configuration](DROPBOX_CONFIGURATION.md).

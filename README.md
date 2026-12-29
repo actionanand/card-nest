@@ -367,10 +367,9 @@ For more information on using the Angular CLI, including detailed command refere
 
 ## Backup and restore
 
-Open **Settings → Backup & data → Backup & Restore** on web or in the
-isolated API 26 Android candidate. The published
-[Backup UI Suite 22.3.1](https://www.npmjs.com/package/@ng-ar/backup-ui/v/22.3.1)
-creates encrypted, compressed `.bkcn` files. Restore historical `.cnbak`
-files with their original passwords. See
-[Backup & Restore configuration](documentation/DROPBOX_CONFIGURATION.md)
-for transport limits, Android compatibility, and release gates.
+Open **Settings → Backup & data → Backup & Restore** on web and Android 8.0
+or later. The published [Backup UI Suite 22.3.2](https://www.npmjs.com/package/@ng-ar/backup-ui/v/22.3.2)
+creates encrypted, compressed `.bkcn` files for manual and Dropbox backups.
+Historical `.cnbak` files are unsupported. See the
+[Backup & Restore configuration](documentation/DROPBOX_CONFIGURATION.md) and
+[validation report](documentation/BACKUP_VALIDATION.md).

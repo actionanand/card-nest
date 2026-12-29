@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface NativeBackupSecurity {
   revokeBackupAccess(): void;
+  releaseBackupAccess(): void;
   hasBackupAccess(): boolean;
 }
 
@@ -26,4 +27,8 @@ export function hasNativeBackupAccess(): boolean {
 
 export function revokeNativeBackupAccess(): void {
   securityBridge()?.revokeBackupAccess?.();
+}
+
+export function releaseNativeBackupAccess(): void {
+  securityBridge()?.releaseBackupAccess?.();
 }

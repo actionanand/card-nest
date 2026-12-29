@@ -1,14 +1,14 @@
 import { DOCUMENT } from '@angular/common';
 import { Capacitor } from '@capacitor/core';
 import { Service, computed, inject, signal } from '@angular/core';
-import type { BackupDataAdapter } from '@ng-ar/backup-ui';
-import { DropboxSyncError } from '@ng-ar/backup-core';
-import { SqliteDatabase } from '../../core/data/sqlite-database';
+import { type BackupDataAdapter, DropboxSyncError } from '@ng-ar/backup-ui';
+import { BackupRevisionConflict, SqliteDatabase } from '../../core/data/sqlite-database';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import {
   authorizeNativeBackup,
   hasNativeBackupAccess,
   revokeNativeBackupAccess,
+  releaseNativeBackupAccess,
 } from '../../core/services/native-backup-access';
 import { AppLockService } from '../../core/services/app-lock.service';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
@@ -65,8 +65,9 @@ export class CardNestBackup implements BackupDataAdapter {
     this.grant.set({ dataset, credential, lock });
   }
 
-  revoke(): void {
-    revokeNativeBackupAccess();
+  revoke(release = false): void {
+    if (release) releaseNativeBackupAccess();
+    else revokeNativeBackupAccess();
     this.generation++;
     this.grant.set(null);
   }
@@ -94,7 +95,9 @@ export class CardNestBackup implements BackupDataAdapter {
     const generation = this.generation;
     this.requireAccess(signal, generation);
     try {
-      const counts = await this.database.inspectBackup(await bytes.text(), signal);
+      const payload = await bytes.text();
+      this.requireAccess(signal, generation);
+      const counts = await this.database.inspectBackup(payload, signal);
       this.requireAccess(signal, generation);
       return {
         summary: 'Replace the CardNest data currently stored on this device.',
@@ -127,7 +130,12 @@ export class CardNestBackup implements BackupDataAdapter {
     const checkAccess = () => this.requireAccess(signal, generation);
     checkAccess();
     if (mode !== 'replace') throw new DropboxSyncError('conflict');
-    await this.database.replaceBackup(await bytes.text(), expectedRevision, checkAccess, signal);
+    try {
+      await this.database.replaceBackup(await bytes.text(), expectedRevision, checkAccess, signal);
+    } catch (error) {
+      if (error instanceof BackupRevisionConflict) throw new DropboxSyncError('local-changed');
+      throw error;
+    }
     this.revoke();
     // Re-run the startup sequence so all ledger, preference, and notification state is reloaded.
     this.document.defaultView?.setTimeout(() => this.document.defaultView?.location.reload(), 0);

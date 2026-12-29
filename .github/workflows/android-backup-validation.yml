@@ -1,6 +1,17 @@
 name: Isolated Android Backup Validation
 
 on:
+  push:
+    branches: [feature/backup-ui-22-3-2]
+  pull_request:
+    paths:
+      - 'native/android/backup/**'
+      - 'src/app/features/backup/**'
+      - 'src/app/core/data/**'
+      - 'scripts/patch-android*.mjs'
+      - 'scripts/verify-backup-maven.gradle'
+      - '.github/workflows/android-backup-validation.yml'
+      - 'package-lock.json'
   workflow_dispatch:
 
 permissions:
@@ -8,9 +19,8 @@ permissions:
 
 jobs:
   backup-validation:
-    if: github.ref == 'refs/heads/feature/backup-ui-22-3-1'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +37,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             scripts/patch-android.mjs
-            scripts/patch-android-backup-validation.mjs
+            scripts/patch-android-backup.mjs
       - uses: android-actions/setup-android@v4
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Sync the separate API 26 application
@@ -42,9 +52,8 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest assembleDebug assembleRelease
-          ./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath > ../backup-maven-runtime.txt
-          grep -F 'io.github.actionanand.ar:dropbox-sync:1.6.0' ../backup-maven-runtime.txt
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+          ./gradlew --no-daemon -I ../scripts/verify-backup-maven.gradle verifyBackupMaven > ../backup-maven-runtime.txt
       - name: Verify and checksum the validation APK
         run: |
           apk=android/app/build/outputs/apk/debug/app-debug.apk
@@ -60,6 +69,52 @@ jobs:
           name: cardnest-isolated-backup-validation
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             backup-validation-apk.txt
             backup-validation-sha256.txt
             backup-maven-runtime.txt
+
+  document-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: actionanand/angular-lib-demo
+          ref: 43d1e5e7cb55c48929155b31767a54d234712559
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run the published suite's native document lifecycle checks
+        run: bash scripts/backup-manual-document-lifecycle.sh
+
+  native-ledger:
+    needs: backup-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cardnest-isolated-backup-validation
+      - name: Grant hardware acceleration for the test emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb install -r "$(find . -name app-debug.apk -print -quit)"
+            adb install -r "$(find . -name app-debug-androidTest.apk -print -quit)"
+            adb shell am instrument -w -e class com.actionanand.cardnest.app.CardNestBackupDeviceTest com.actionanand.cardnest.app.backupvalidation.test/androidx.test.runner.AndroidJUnitRunner | tee backup-device-test.txt
+            grep -F 'OK (3 tests)' backup-device-test.txt

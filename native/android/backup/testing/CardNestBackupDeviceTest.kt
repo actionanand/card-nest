@@ -1,0 +1,347 @@
+package com.actionanand.cardnest.app
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.os.Debug
+import android.util.Base64
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.actionanand.ar.dropboxsync.BackupAuthorizationCoordinator
+import com.actionanand.ar.dropboxsync.BackupAuthorizationRevoked
+import com.actionanand.ar.dropboxsync.BackupFile
+import com.actionanand.ar.dropboxsync.DropboxContentHash
+import com.actionanand.ar.dropboxsync.DropboxSync
+import com.actionanand.ar.dropboxsync.DropboxSyncConfig
+import com.actionanand.ar.dropboxsync.FileBackupRemote
+import com.actionanand.ar.dropboxsync.SyncResult
+import com.actionanand.ar.dropboxsync.ManualBackupFileResult
+import com.actionanand.ar.dropboxsync.ManualBackupPasswordConfig
+import com.actionanand.ar.dropboxsync.ManualBackupPasswordManager
+import com.actionanand.ar.dropboxsync.ManualBackupPasswordState
+import com.actionanand.ar.dropboxsync.ManualBackupResult
+import com.actionanand.ar.dropboxsync.AuthorizedBackupPasswordResult
+import com.actionanand.ar.dropboxsync.RestoreGuard
+import com.actionanand.ar.dropboxsync.RestoreMode
+import com.actionanand.ar.dropboxsync.SyncError
+import com.actionanand.ar.dropboxsync.SyncException
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.Random
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CardNestBackupDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    @Test fun encryptedLedgerRoundTrip() = runBlocking {
+        val size = InstrumentationRegistry.getArguments().getString("ledgerMiB")?.toInt() ?: 8
+        assertTrue(size in listOf(8, 64, 129, 192))
+        withLedger { folder, database, data, _ ->
+            val expected = seed(database, size)
+            val raw = File(folder, "snapshot.json")
+            val token = BackupAuthorizationCoordinator().authorize()
+            val password = "Fictional ledger receipt validation password".toCharArray()
+            val manager = ManualBackupPasswordManager(context, ManualBackupPasswordConfig(
+                datasetNamespace = "cardnest-device-regression",
+                maxStoredBytes = CARDNEST_BACKUP_LIMIT,
+                maxDecodedBytes = CARDNEST_BACKUP_LIMIT,
+                requireEncryptedRestore = true,
+            ))
+            val state = manager.passwordState() as ManualBackupResult.Success<*>
+            if (state.value == ManualBackupPasswordState.NOT_CONFIGURED) {
+                assertEquals(AuthorizedBackupPasswordResult.Committed, manager.setPassword(password, password, token))
+            }
+            val stop = AtomicBoolean()
+            var peakPss = 0L
+            var peakDisk = 0L
+            val sampling = thread(name = "ledger-test-sampling") {
+                while (!stop.get()) {
+                    peakPss = maxOf(peakPss, Debug.getPss())
+                    peakDisk = maxOf(peakDisk, context.cacheDir.walkTopDown()
+                        .filter { it.isFile && (it.path.contains(folder.name) ||
+                            it.path.contains("ar-manual-files-") || it.path.contains(database.name)) }
+                        .sumOf(File::length))
+                    Thread.sleep(250)
+                }
+            }
+            try {
+                val started = System.nanoTime()
+                val snapshot = data.snapshot()
+                data.encodeTo(snapshot, raw)
+                val originalHash = sha(raw)
+                assertTrue(manager.decodeFileForRestore(raw, password, token) is ManualBackupFileResult.Failure)
+                val encoded = (manager.encodeFile(raw, token) as ManualBackupFileResult.Success).prepared
+                val backupMs = elapsed(started)
+                val stored = File(folder, "fixture.bkcn")
+                encoded.use { handle -> handle.useFile { it.copyTo(stored) } }
+                assertEquals("ARDS", stored.inputStream().use { input ->
+                    String(ByteArray(4) { input.read().toByte() }, Charsets.US_ASCII)
+                })
+                val wrong = manager.decodeFileForRestore(stored, "synthetic wrong password".toCharArray(), token)
+                assertTrue(wrong is ManualBackupFileResult.PasswordPrompt || wrong is ManualBackupFileResult.Failure)
+                val restoreStarted = System.nanoTime()
+                val decoded = (manager.decodeFileForRestore(stored, password, token) as ManualBackupFileResult.Success).prepared
+                val clear = File(folder, "restored.json")
+                decoded.use { handle -> handle.useFile { it.copyTo(clear) } }
+                assertEquals(originalHash, sha(clear))
+                withDatabase(database) { it.execSQL("DELETE FROM card_transactions") }
+                val current = data.snapshot()
+                val incoming = data.decodeFrom(clear)
+                data.previewRestore(current, incoming)
+                val report = data.applyRestore(incoming, RestoreMode.REPLACE, RestoreGuard {
+                    if (it != data.fingerprint(current)) throw SyncException(SyncError.LOCAL_CHANGED)
+                })
+                val restoreMs = elapsed(restoreStarted)
+                assertTrue(report.changed)
+                assertFalse(incoming.file!!.exists())
+                withDatabase(database) { restored ->
+                    restored.rawQuery("SELECT id,payload FROM card_transactions ORDER BY id", emptyArray()).use {
+                        var count = 0
+                        while (it.moveToNext()) {
+                            val id = it.getString(0)
+                            val receipts = JSONObject(it.getString(1)).getJSONArray("attachmentIds")
+                            if (receipts.length() > 0) {
+                                val encodedReceipt = receipts.getString(0).substringAfter(',')
+                                assertEquals(expected[id], hash(Base64.decode(encodedReceipt, Base64.DEFAULT)))
+                            }
+                            count++
+                        }
+                        assertEquals(10_000, count)
+                    }
+                    restored.rawQuery("PRAGMA foreign_key_check", emptyArray()).use { assertFalse(it.moveToFirst()) }
+                }
+                File(context.filesDir, "synthetic-receipt-sha256-" + size + ".tsv").bufferedWriter().use { manifest ->
+                    expected.forEach { (id, digest) -> manifest.appendLine("$id\t$digest") }
+                }
+                Log.i("CardNestBackupTest", listOf(
+                    "fixtureMiB=$size", "originalBytes=" + raw.length(), "storedBytes=" + stored.length(),
+                    "backupMs=$backupMs", "restoreMs=$restoreMs", "peakPssKiB=$peakPss", "peakStagedBytes=$peakDisk",
+                    "payloadSha256=$originalHash", "receipts=" + expected.size,
+                    "sampleReceiptSha256=" + expected.values.first(),
+                ).joinToString(" "))
+            } finally {
+                stop.set(true)
+                sampling.join()
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    @Test fun nativeDropboxUploadsEncryptedFilesAndRestoresReviewedHistory() = runBlocking {
+        withLedger { folder, database, data, _ ->
+            val remote = LocalDropbox(folder)
+            val sync = DropboxSync.initialize(context, DropboxSyncConfig(
+                appName = "CardNest",
+                managedDirectory = "/cardnest-managed-test-backups",
+                backupFilePrefix = "CardNest",
+                backupFileExtension = "bkcn",
+                storageNamespace = "cardnest-test-" + UUID.randomUUID(),
+                passwordProtectionEnabled = true,
+                compressionEnabled = true,
+                retentionCount = 2,
+            ).withEncryptedRestoreRequired(), data, demonstrationRemote = remote)
+            val password = "Saffron Clouds 741! Glacier Trail".toCharArray()
+            try {
+                // Local demonstration does not launch OAuth or access a network account.
+                val activity = withContext(Dispatchers.Main) { Activity() }
+                success(sync.connect(activity))
+                success(sync.createBackupPassword(password, password))
+                withDatabase(database) { it.execSQL("INSERT INTO app_preferences VALUES ('synthetic','backed-up')") }
+                success(sync.manualBackup())
+                val backup = success(sync.listBackups()).first()
+                assertTrue(backup.path.startsWith("/cardnest-managed-test-backups/CardNest-"))
+                assertTrue(backup.path.endsWith(".bkcn"))
+                assertEquals("ARDS", remote.header(backup))
+                withDatabase(database) {
+                    it.execSQL("UPDATE app_preferences SET encrypted_value='changed' WHERE key='synthetic'")
+                }
+                assertTrue(sync.previewRestore(backup, "Incorrect synthetic password".toCharArray()) is SyncResult.Failure)
+                val reviewed = success(sync.previewRestore(backup, password))
+                assertTrue(success(sync.restore(reviewed, RestoreMode.REPLACE)).changed)
+                withDatabase(database) { sql ->
+                    sql.rawQuery("SELECT encrypted_value FROM app_preferences WHERE key='synthetic'", emptyArray()).use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals("backed-up", it.getString(0))
+                    }
+                }
+                success(sync.disconnect())
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    private fun <T> success(result: SyncResult<T>): T {
+        assertTrue(result.toString(), result is SyncResult.Success<*>)
+        return (result as SyncResult.Success<T>).value
+    }
+
+    private class LocalDropbox(private val folder: File) : FileBackupRemote {
+        private val stored = linkedMapOf<BackupFile, File>()
+        override fun temporaryBackup() = File.createTempFile("transfer-", ".bkcn", folder)
+        override suspend fun list(): List<BackupFile> = stored.keys.toList()
+        override suspend fun download(file: BackupFile, limit: Long): ByteArray =
+            error("The native adapter must use the file path.")
+        override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile =
+            error("The native adapter must use the file path.")
+        override suspend fun downloadTo(file: BackupFile, limit: Long, destination: File) {
+            check(file.size <= limit)
+            stored.getValue(file).copyTo(destination, overwrite = true)
+        }
+        override suspend fun uploadNew(path: String, source: File): BackupFile {
+            check(stored.keys.none { it.path == path })
+            val copy = source.copyTo(temporaryBackup(), overwrite = true)
+            val id = UUID.randomUUID().toString()
+            val checksum = copy.inputStream().use { DropboxContentHash.of(it) }
+            return BackupFile(id, id, path, copy.length(), checksum, System.currentTimeMillis()).also { stored[it] = copy }
+        }
+        override suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile {
+            deleteIfCurrent(file)
+            return uploadNew(file.path, source)
+        }
+        override suspend fun deleteIfCurrent(file: BackupFile) {
+            check(stored.remove(file)?.delete() == true)
+        }
+        fun header(file: BackupFile): String = stored.getValue(file).inputStream().use { input ->
+            String(ByteArray(4) { input.read().toByte() }, Charsets.US_ASCII)
+        }
+    }
+
+    @Test fun revocationAndInterveningWriteRejectReviewedRestore() = runBlocking {
+        withLedger { folder, database, data, authorization ->
+            val receipt = "data:application/octet-stream;base64," + "A".repeat(850_000)
+            val payload = JSONObject().put("attachmentIds", JSONArray(listOf(receipt, receipt, receipt)))
+            withDatabase(database) {
+                it.execSQL("INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) " +
+                    "VALUES ('wide-row','other','PURCHASE',100,'INR','2026-01-01',?,'fixture','fixture')", arrayOf(payload.toString()))
+            }
+            val raw = File(folder, "source.json")
+            val original = data.snapshot()
+            data.encodeTo(original, raw)
+            val incoming = data.decodeFrom(raw)
+            data.previewRestore(original, incoming)
+            withDatabase(database) {
+                it.execSQL("INSERT INTO app_preferences(key,encrypted_value) VALUES ('synthetic','changed')")
+            }
+            val stale = failure {
+                data.applyRestore(incoming, RestoreMode.REPLACE, RestoreGuard { })
+            }
+            assertEquals(SyncError.LOCAL_CHANGED, (stale as SyncException).error)
+            val second = data.decodeFrom(raw)
+            data.previewRestore(data.snapshot(), second)
+            authorization.revoke()
+            assertTrue(failure {
+                data.applyRestore(second, RestoreMode.REPLACE, RestoreGuard { })
+            } is BackupAuthorizationRevoked)
+            withDatabase(database) { sql ->
+                sql.rawQuery("SELECT encrypted_value FROM app_preferences WHERE key='synthetic'", emptyArray()).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("changed", it.getString(0))
+                }
+            }
+        }
+    }
+
+    private suspend fun withLedger(
+        exercise: suspend (File, File, CardNestDropboxData, BackupAuthorizationCoordinator) -> Unit,
+    ) {
+        check(context.packageName == "com.actionanand.cardnest.app.backupvalidation")
+        val folder = File(context.cacheDir, "ledger-test-" + UUID.randomUUID()).apply { mkdir() }
+        val database = File(folder, folder.name + ".db")
+        SQLiteDatabase.openOrCreateDatabase(database, "", null, null).use { sql ->
+            val migrations = instrumentation.context.assets.open("cardnest-test-migrations.json")
+                .bufferedReader().use { JSONArray(it.readText()) }
+            for (index in 0 until migrations.length()) sql.execSQL(migrations.getString(index))
+            sql.execSQL("INSERT INTO categories(id,name,icon,applies_to) VALUES ('other','Other','tag','BOTH')")
+        }
+        val coordinator = BackupAuthorizationCoordinator()
+        val access = coordinator.authorize()
+        val data = CardNestDropboxData(context, database, 15, 100, { access },
+            { token, apply -> token.requireCurrent(); apply() }, {})
+        try {
+            exercise(folder, database, data, coordinator)
+        } finally {
+            coordinator.revoke()
+            data.retireReviews()
+            folder.deleteRecursively()
+        }
+    }
+
+    private fun seed(database: File, targetMiB: Int): Map<String, String> {
+        val random = Random(targetMiB.toLong())
+        val expected = linkedMapOf<String, String>()
+        val photos = List(8) {
+            val pixels = IntArray(320 * 320) { random.nextInt() or -0x1000000 }
+            val bitmap = Bitmap.createBitmap(pixels, 320, 320, Bitmap.Config.ARGB_8888)
+            val bytes = ByteArrayOutputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 83, output)
+                output.toByteArray()
+            }
+            bitmap.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP) to hash(bytes)
+        }
+        var remaining = targetMiB * 1024L * 1024 - 4 * 1024 * 1024
+        withDatabase(database) { sql ->
+            sql.beginTransaction()
+            try {
+                sql.execSQL("INSERT INTO app_preferences(key,encrypted_value) VALUES ('synthetic-wallet','தமிழ் ₹')")
+                sql.execSQL("INSERT INTO category_limits(category_id,limit_minor,updated_at) VALUES ('other',100000,'fixture')")
+                for (index in 0 until 10_000) {
+                    val id = "synthetic-" + index.toString().padStart(5, '0')
+                    val (photo, digest) = photos[index % photos.size]
+                    val receipts = JSONArray()
+                    if (remaining > 0) {
+                        receipts.put(photo)
+                        remaining -= photo.length
+                        expected[id] = digest
+                    }
+                    val payload = JSONObject().put("id", id).put("attachmentIds", receipts).put("merchant", "合成取引")
+                    sql.execSQL("INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) " +
+                        "VALUES (?,'other','PURCHASE',100,'INR','2026-01-01',?,'fixture','fixture')", arrayOf(id, payload.toString()))
+                }
+                sql.setTransactionSuccessful()
+            } finally {
+                sql.endTransaction()
+            }
+        }
+        return expected
+    }
+
+    private fun <T> withDatabase(file: File, run: (SQLiteDatabase) -> T): T =
+        SQLiteDatabase.openDatabase(file.absolutePath, "", null, SQLiteDatabase.OPEN_READWRITE, null).use(run)
+
+    private suspend fun failure(run: suspend () -> Unit): Throwable {
+        try { run() } catch (error: Throwable) { return error }
+        error("Expected the reviewed restore to fail")
+    }
+
+    private fun elapsed(started: Long) = (System.nanoTime() - started) / 1_000_000
+    private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
+    private fun sha(file: File): String = file.inputStream().use { input ->
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bytes = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(bytes)
+            if (read < 0) break
+            digest.update(bytes, 0, read)
+        }
+        digest.digest().hex()
+    }
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+}

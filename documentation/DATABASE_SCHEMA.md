@@ -437,11 +437,9 @@ ORDER BY transaction_date DESC;
 
 JSON1 availability depends on the SQLite engine build. Normal application code should prefer normalized columns and typed payload parsing rather than relying on JSON SQL functions across platforms.
 
-## Backup files are not SQLite files
+## Portable backup files
 
-The `.cnbak` extension identifies an encrypted CardNest backup. It contains an AES-GCM encrypted database export protected by a PBKDF2-derived key. Depending on platform/version, the decrypted content is a Capacitor SQLite JSON export or CardNest's portable table JSON format.
-
-Renaming a `.cnbak` file to `.db` will not make it readable by SQLite tools. Use CardNest Restore with the correct passphrase. A separate, explicitly development-only conversion utility would be required for external inspection.
+The encrypted `.bkcn` archive contains CardNest's portable table JSON. The Backup Suite authenticates and decompresses the payload, then CardNest validates and replaces the ledger through a SQLite transaction. The device-specific PIN verifier and card-secret key stay on the receiving device. Historical `.cnbak` files are unsupported. See [Backup & Restore configuration](DROPBOX_CONFIGURATION.md).
 
 ## Security notes
 

@@ -123,7 +123,7 @@ jobs:
           source = variables.read_text()
           import re
           for key, value in (
-              ("minSdkVersion", "24"),
+              ("minSdkVersion", "26"),
               ("compileSdkVersion", "36"),
               ("targetSdkVersion", "36"),
           ):

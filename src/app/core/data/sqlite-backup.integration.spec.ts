@@ -1,9 +1,11 @@
+import {
+  createBackupFixture,
+  replaceBackupFixture,
+  restoreBackupFixture,
+} from './backup-fixture.testing';
 import { TestBed } from '@angular/core/testing';
 import { encodeBackup, openBackup } from '@ng-ar/backup-core';
-import {
-  historicalBackups,
-  syntheticReceipts,
-} from '../../features/backup/testing/legacy-fixtures';
+import { syntheticReceipts } from '../../features/backup/testing/synthetic-receipts';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
@@ -27,10 +29,8 @@ import {
   reviewFilters,
   SMS_REVIEW_FILTERS_KEY,
 } from '../../features/sms-sync/sms-review-filters';
-import { BackupService } from '../services/backup.service';
 import { webcrypto } from 'node:crypto';
-import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
-import { decodeLegacyBackup } from '../services/legacy-backup-decode';
+import { Blob as NodeBlob } from 'node:buffer';
 import { NATIVE_EXPORT } from '../services/native-export';
 import { AppLockService } from '../services/app-lock.service';
 import { SmsReviewService } from '../../features/sms-sync/sms-review.service';
@@ -109,6 +109,45 @@ describe('Durable first-run data, additive read migration and private portable b
     ]);
   });
 
+  it('keeps a queued write out of a consistent snapshot and includes every application table', async () => {
+    await database.initialise();
+    const signal = new AbortController().signal;
+    let onCheckpoint!: () => void;
+    let releaseSnapshot!: () => void;
+    const checkpoint = new Promise<void>((resolve) => {
+      onCheckpoint = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    const query = vi.mocked(CapacitorSQLite.query).getMockImplementation()!;
+    vi.mocked(CapacitorSQLite.query).mockImplementationOnce(async (options) => {
+      onCheckpoint();
+      await resume;
+      return query(options);
+    });
+    const pending = database.exportBackupSnapshot(signal);
+    await checkpoint;
+    const write = database.run(
+      "INSERT INTO app_preferences(key,encrypted_value) VALUES ('queued-write','after-snapshot')",
+    );
+    releaseSnapshot();
+    const snapshot = await pending;
+    await write;
+    expect(snapshot.json).not.toContain('after-snapshot');
+    const names = (JSON.parse(snapshot.json) as { tables: { name: string }[] }).tables
+      .map(({ name }) => name)
+      .sort();
+    expect(names).toEqual(
+      rows(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      ).map(({ name }) => name),
+    );
+    const current = await database.exportBackupSnapshot(signal);
+    expect(current.json).toContain('after-snapshot');
+    expect(current.revision).not.toBe(snapshot.revision);
+  });
+
   it('rolls back a guarded replacement when authorization is revoked before commit', async () => {
     await database.initialise();
     await database.run(
@@ -133,30 +172,6 @@ describe('Durable first-run data, additive read migration and private portable b
       { encrypted_value: 'local' },
     ]);
     expect(CapacitorSQLite.rollbackTransaction).toHaveBeenCalledOnce();
-  });
-
-  it('restores an original CardNest SQLite export with schema version 1 through the guarded importer', async () => {
-    await database.initialise();
-    vi.stubGlobal('crypto', webcrypto);
-    vi.stubGlobal('Blob', NodeBlob);
-    try {
-      const signal = new AbortController().signal;
-      vi.stubGlobal('File', NodeFile);
-      const file = new File([JSON.stringify(historicalBackups[0])], 'historical.cnbak');
-      const payload = await decodeLegacyBackup(file, 'OldSynthetic9!', signal);
-      const json = await payload!.text();
-      const current = await database.exportBackupSnapshot(signal);
-      expect(await database.inspectBackup(json, signal)).toMatchObject({ cards: 0, receipts: 0 });
-      await database.replaceBackup(json, current.revision, () => undefined, signal);
-      expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='theme'")).toEqual([
-        { encrypted_value: 'DARK' },
-      ]);
-      expect(rows('PRAGMA user_version')[0]?.['user_version']).toBe(
-        DATABASE_MIGRATIONS.at(-1)?.version,
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it('preserves 10,000 synthetic transactions and generated JPEG receipt bytes through the published codec', async () => {
@@ -277,7 +292,7 @@ describe('Durable first-run data, additive read migration and private portable b
       placeName: 'Station',
       startTimestamp: started,
     });
-    const exported = await database.exportBackupJson();
+    const exported = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     const backup = JSON.parse(exported) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -285,7 +300,7 @@ describe('Durable first-run data, additive read migration and private portable b
       backup.tables.findIndex((table) => table.name === 'parking_sessions'),
     );
     const before = sql.prepare('SELECT * FROM card_transactions ORDER BY id').all();
-    await database.restoreBackupJson(exported);
+    await replaceBackupFixture(database, exported);
     await parking.refresh();
     expect(parking.activeSessions()).toHaveLength(1);
     expect(parking.archivedVehicles()[0]).toMatchObject({
@@ -300,7 +315,7 @@ describe('Durable first-run data, additive read migration and private portable b
     });
     expect(sql.prepare('SELECT * FROM card_transactions ORDER BY id').all()).toEqual(before);
     expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    await database.restoreBackupJson(exported);
+    await replaceBackupFixture(database, exported);
     await parking.refresh();
     expect(parking.activeSessions()).toHaveLength(1);
     expect(parking.vehicles()).toHaveLength(2);
@@ -320,16 +335,20 @@ describe('Durable first-run data, additive read migration and private portable b
       placeName: 'Depot',
       startTimestamp: new Date(Date.now() - 1000).toISOString(),
     });
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
+      databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
     const sessions = backup.tables.find((table) => table.name === 'parking_sessions')!;
     sessions.rows.push({ ...sessions.rows[0], id: 'duplicate-active-session' });
-    await expect(database.restoreBackupJson(JSON.stringify(backup))).rejects.toThrow();
+    await expect(replaceBackupFixture(database, JSON.stringify(backup))).rejects.toThrow();
     await parking.refresh();
     expect(parking.activeSessions()).toHaveLength(1);
+    backup.databaseVersion = 20;
     backup.tables = backup.tables.filter((table) => !table.name.startsWith('parking_'));
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     await parking.refresh();
     expect(parking.sessions()).toHaveLength(0);
     expect(parking.vehicles()).toHaveLength(0);
@@ -362,7 +381,9 @@ describe('Durable first-run data, additive read migration and private portable b
       kind: 'CARD_TRANSACTION',
       sourceId: 'parking-expense',
     });
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
     const table = backup.tables.find((entry) => entry.name === 'parking_sessions')!;
@@ -377,7 +398,7 @@ describe('Durable first-run data, additive read migration and private portable b
         charge_source_type: null,
         charge_source_id: null,
       });
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     await parking.refresh();
     expect(parking.history()).toHaveLength(100);
     expect(parking.history().find((record) => record.id === session.id)).toMatchObject({
@@ -507,7 +528,9 @@ describe('Durable first-run data, additive read migration and private portable b
       field: 'MERCHANT',
       categoryId: 'groceries',
     });
-    const before = JSON.parse(await database.exportBackupJson()) as {
+    const before = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       version: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -536,7 +559,7 @@ describe('Durable first-run data, additive read migration and private portable b
       }),
     });
     await database.deleteAllData();
-    await database.restoreBackupJson(JSON.stringify(before));
+    await replaceBackupFixture(database, JSON.stringify(before));
     await store.initialisePreferences();
     await wallets.initialise();
     expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
@@ -556,11 +579,13 @@ describe('Durable first-run data, additive read migration and private portable b
       ['backup-rule', 'groceries'],
       ['missing-rule', 'other'],
     ]);
-    const legacy = JSON.parse(await database.exportBackupJson()) as typeof before;
+    const legacy = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as typeof before;
     legacy.tables.find((table) => table.name === 'app_preferences')!.rows = legacy.tables
       .find((table) => table.name === 'app_preferences')!
       .rows.filter((row) => row['key'] !== 'custom_category_rules');
-    await database.restoreBackupJson(JSON.stringify(legacy));
+    await replaceBackupFixture(database, JSON.stringify(legacy));
     await store.initialisePreferences();
     expect(store.customCategoryRules()).toEqual([]);
   });
@@ -835,14 +860,13 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('CompressionStream', undefined);
     vi.stubGlobal('DecompressionStream', undefined);
     try {
-      const backupService = TestBed.inject(BackupService);
-      const backup = await backupService.create('synthetic-fastag-tv-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-fastag-tv-passphrase');
       await database.run('DELETE FROM tv_recharges');
       await database.run('DELETE FROM tv_profiles');
       await database.run(
         "UPDATE app_preferences SET encrypted_value='[]' WHERE key='payment_sources'",
       );
-      await backupService.restore(backup.contents, 'synthetic-fastag-tv-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-fastag-tv-passphrase');
       const [savedSources] = await database.query<{ encrypted_value: string }>(
         "SELECT encrypted_value FROM app_preferences WHERE key='payment_sources'",
       );
@@ -1052,8 +1076,7 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('CompressionStream', undefined);
     vi.stubGlobal('DecompressionStream', undefined);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-addon-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-addon-passphrase');
       await database.run('UPDATE credit_cards SET payload=? WHERE id=?', [
         JSON.stringify({ ...archivedCard, addOnProfiles: [] }),
         card.id,
@@ -1062,7 +1085,7 @@ describe('Durable first-run data, additive read migration and private portable b
         "UPDATE card_transactions SET payload=json_remove(payload,'$.addOnCardId') WHERE id=?",
         [transaction.id],
       );
-      await backups.restore(backup.contents, 'synthetic-addon-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-addon-passphrase');
       const [restoredCard] = await database.query<{ payload: string }>(
         'SELECT payload FROM credit_cards WHERE id=?',
         [card.id],
@@ -1333,9 +1356,9 @@ describe('Durable first-run data, additive read migration and private portable b
     const expectedSegments = rows(
       'SELECT * FROM consumer_wallet_credit_provenance_segments ORDER BY id',
     );
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     await database.deleteAllData();
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     await store.initialisePreferences();
     await wallets.initialise();
     expect(wallets.balances().get(wallet.id)).toBe(35000);
@@ -2210,7 +2233,9 @@ describe('Durable first-run data, additive read migration and private portable b
     });
     const beforeWalletRows = rows('SELECT * FROM consumer_wallets ORDER BY id');
     const beforePreferences = rows('SELECT * FROM app_preferences ORDER BY key');
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       format: string;
       version: number;
       databaseVersion: number;
@@ -2228,7 +2253,7 @@ describe('Durable first-run data, additive read migration and private portable b
         payload: JSON.stringify({ ...payload, id, nickname: `Synthetic ${index}` }),
       });
     }
-    await expect(database.restoreBackupJson(JSON.stringify(backup))).rejects.toThrow(
+    await expect(replaceBackupFixture(database, JSON.stringify(backup))).rejects.toThrow(
       'exceeds the configured limit of 15 active consumer wallets',
     );
     expect(rows('SELECT * FROM consumer_wallets ORDER BY id')).toEqual(beforeWalletRows);
@@ -2249,11 +2274,10 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-preference-passphrase');
-      expect(backup.contents).not.toContain('sms_swipe_actions_enabled');
+      const backup = await createBackupFixture(database, 'synthetic-preference-passphrase');
+      expect(await backup.contents.text()).not.toContain('sms_swipe_actions_enabled');
       await store.setDurableUiPreference('show_transaction_time', false);
-      await backups.restore(backup.contents, 'synthetic-preference-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-preference-passphrase');
       await store.initialisePreferences();
       expect(store.smsSwipeActionsEnabled()).toBe(true);
       expect(store.showTransactionTime()).toBe(true);
@@ -2265,10 +2289,10 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(store.showTransactionTime()).toBe(false);
       expect(store.smsSwipeActionsEnabled()).toBe(false);
       await database.run("DELETE FROM app_preferences WHERE key='show_transaction_time'");
-      const oldBackup = await backups.create('synthetic-preference-passphrase');
+      const oldBackup = await createBackupFixture(database, 'synthetic-preference-passphrase');
       await store.setDurableUiPreference('sms_swipe_actions_enabled', true);
       await store.setDurableUiPreference('show_transaction_time', true);
-      await backups.restore(oldBackup.contents, 'synthetic-preference-passphrase');
+      await restoreBackupFixture(database, oldBackup.contents, 'synthetic-preference-passphrase');
       await store.initialisePreferences();
       expect(store.showTransactionTime()).toBe(false);
       expect(store.smsSwipeActionsEnabled()).toBe(false);
@@ -2296,11 +2320,10 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-balance-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-balance-passphrase');
       await store.addSourceBalance(bank.id, 9000, 'Temporary post-backup add');
       await store.setSourceBalance('source-cash', 1, 'Temporary post-backup set');
-      await backups.restore(backup.contents, 'synthetic-balance-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-balance-passphrase');
       await store.initialisePreferences();
       expect(rows('SELECT * FROM source_balance_adjustments ORDER BY id')).toEqual(adjustments);
       expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(transactions);
@@ -2357,11 +2380,10 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-category-reset-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-category-reset-passphrase');
       await store.deleteCategory('wealth-assets');
       await store.setCategoryLimit('dining', 100, false);
-      await backups.restore(backup.contents, 'synthetic-category-reset-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-category-reset-passphrase');
       const restored = TestBed.runInInjectionContext(() => new CardNestStore());
       await restored.initialisePreferences();
 
@@ -2404,22 +2426,21 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-budget-passphrase');
-      expect(backup.contents).not.toContain('monthly_budget_minor');
+      const backup = await createBackupFixture(database, 'synthetic-budget-passphrase');
+      expect(await backup.contents.text()).not.toContain('monthly_budget_minor');
       await store.setMonthlyBudget(100);
       await store.setBudgetCycleStartDay(5);
-      await backups.restore(backup.contents, 'synthetic-budget-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-budget-passphrase');
       await store.initialisePreferences();
       expect(store.monthlyBudgetMinor()).toBe(654321);
       expect(store.budgetCycleStartDay()).toBe(12);
       await database.run(
         "DELETE FROM app_preferences WHERE key IN ('monthly_budget_minor','budget_cycle_start_day')",
       );
-      const oldBackup = await backups.create('synthetic-budget-passphrase');
+      const oldBackup = await createBackupFixture(database, 'synthetic-budget-passphrase');
       await store.setMonthlyBudget(100);
       await store.setBudgetCycleStartDay(5);
-      await backups.restore(oldBackup.contents, 'synthetic-budget-passphrase');
+      await restoreBackupFixture(database, oldBackup.contents, 'synthetic-budget-passphrase');
       await store.initialisePreferences();
       expect(store.monthlyBudgetMinor()).toBe(0);
       expect(store.budgetCycleStartDay()).toBe(1);
@@ -2454,13 +2475,13 @@ describe('Durable first-run data, additive read migration and private portable b
       read: 'READ',
     });
     await database.run('INSERT INTO app_preferences VALUES(?,?)', ['sms_review_filters', filters]);
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     await database.run('UPDATE app_preferences SET encrypted_value=? WHERE key=?', [
       '{}',
       'sms_review_filters',
     ]);
     const beforeRestore = database.datasetGeneration();
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     expect(database.datasetGeneration()).toBe(beforeRestore + 1);
     expect(database.replacingDataset()).toBe(false);
     expect(
@@ -3642,12 +3663,11 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-restore-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-restore-passphrase');
       await database.run(
         "UPDATE app_preferences SET encrypted_value='changed' WHERE key='restore-test'",
       );
-      await backups.restore(backup.contents, 'synthetic-restore-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-restore-passphrase');
       expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='restore-test'")).toEqual([
         { encrypted_value: 'original' },
       ]);
@@ -3963,9 +3983,8 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-wallet-roundtrip-passphrase');
-      expect(backup.contents).not.toContain('Synthetic funded wallet');
+      const backup = await createBackupFixture(database, 'synthetic-wallet-roundtrip-passphrase');
+      expect(await backup.contents.text()).not.toContain('Synthetic funded wallet');
       expect(rows('PRAGMA foreign_keys')).toEqual([{ foreign_keys: 1 }]);
       expect(rows('PRAGMA foreign_key_check')).toEqual([]);
       await database.run(
@@ -3983,7 +4002,7 @@ describe('Durable first-run data, additive read migration and private portable b
          BEGIN SELECT RAISE(ABORT,'synthetic wallet relation restore failure'); END`,
       );
       await expect(
-        backups.restore(backup.contents, 'synthetic-wallet-roundtrip-passphrase'),
+        restoreBackupFixture(database, backup.contents, 'synthetic-wallet-roundtrip-passphrase'),
       ).rejects.toThrow('synthetic wallet relation restore failure');
       expect(rows('SELECT * FROM consumer_wallet_events ORDER BY id')).toEqual(preRestoreEvents);
       expect(
@@ -4028,7 +4047,11 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(rows('PRAGMA foreign_key_check')).toEqual([]);
       sql.exec('DROP TRIGGER fail_wallet_relation_restore');
 
-      await backups.restore(backup.contents, 'synthetic-wallet-roundtrip-passphrase');
+      await restoreBackupFixture(
+        database,
+        backup.contents,
+        'synthetic-wallet-roundtrip-passphrase',
+      );
       await store.initialisePreferences();
       await wallets.initialise();
       await utilities.initialise();
@@ -4276,10 +4299,9 @@ describe('Durable first-run data, additive read migration and private portable b
       }),
     );
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-receipt-backup-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-receipt-backup-passphrase');
       await database.run('DELETE FROM card_transactions WHERE id=?', [transaction.id]);
-      await backups.restore(backup.contents, 'synthetic-receipt-backup-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-receipt-backup-passphrase');
       await store.initialisePreferences();
       const restored = JSON.parse(
         String(
@@ -4372,11 +4394,10 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-legacy-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-legacy-passphrase');
       await database.run('DELETE FROM card_transactions');
       await database.run('DELETE FROM credit_cards');
-      await backups.restore(backup.contents, 'synthetic-legacy-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-legacy-passphrase');
       const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
       await restarted.initialisePreferences();
       const restored = restarted.transactions()[0];
@@ -4498,8 +4519,7 @@ describe('Durable first-run data, additive read migration and private portable b
       vi.stubGlobal('crypto', webcrypto);
       vi.stubGlobal('Blob', NodeBlob);
       try {
-        const backups = TestBed.inject(BackupService);
-        const before = await backups.create('synthetic-mobile-deletion-passphrase');
+        const before = await createBackupFixture(database, 'synthetic-mobile-deletion-passphrase');
         const refresh = vi
           .spyOn(utilities, 'reload')
           .mockRejectedValue(new Error('Post-commit refresh unavailable'));
@@ -4525,11 +4545,15 @@ describe('Durable first-run data, additive read migration and private portable b
         expect(count('lpg_events')).toBe(1);
         expect(financialState()).toEqual(unchanged);
         expect(rows("SELECT * FROM app_preferences WHERE key='payment_sources'")).toEqual(sources);
-        const after = await backups.create('synthetic-mobile-deletion-passphrase');
+        const after = await createBackupFixture(database, 'synthetic-mobile-deletion-passphrase');
         const restarted = TestBed.runInInjectionContext(() => new UtilitiesService());
         await restarted.initialise();
         expect(restarted.mobileProfiles().map((row) => row.id)).toEqual([other.id]);
-        await backups.restore(before.contents, 'synthetic-mobile-deletion-passphrase');
+        await restoreBackupFixture(
+          database,
+          before.contents,
+          'synthetic-mobile-deletion-passphrase',
+        );
         await restarted.initialise();
         expect(restarted.rechargesFor(profile.id)).toHaveLength(2);
         expect(restarted.rechargesFor(profile.id)).toEqual(
@@ -4539,7 +4563,11 @@ describe('Durable first-run data, additive read migration and private portable b
           archived,
         );
         expect(financialState()).toEqual(restoredFinancialState);
-        await backups.restore(after.contents, 'synthetic-mobile-deletion-passphrase');
+        await restoreBackupFixture(
+          database,
+          after.contents,
+          'synthetic-mobile-deletion-passphrase',
+        );
         await restarted.initialise();
         expect(restarted.mobileProfiles().map((row) => row.id)).toEqual([other.id]);
         expect(restarted.rechargesFor(other.id)).toHaveLength(1);
@@ -4854,8 +4882,7 @@ describe('Durable first-run data, additive read migration and private portable b
       vi.stubGlobal('crypto', webcrypto);
       vi.stubGlobal('Blob', NodeBlob);
       try {
-        const backups = TestBed.inject(BackupService);
-        const prior = await backups.create('synthetic-lpg-deletion-passphrase');
+        const prior = await createBackupFixture(database, 'synthetic-lpg-deletion-passphrase');
         const atomic = database.atomic.bind(database);
         const published: boolean[] = [];
         const transaction = vi.spyOn(database, 'atomic').mockImplementation((work) =>
@@ -4872,17 +4899,17 @@ describe('Durable first-run data, additive read migration and private portable b
         expect(utilities.eventsFor(other.id)).toHaveLength(2);
         expect(untouched()).toEqual(before);
         expect(rows("SELECT * FROM app_preferences WHERE key='payment_sources'")).toEqual(sources);
-        const after = await backups.create('synthetic-lpg-deletion-passphrase');
+        const after = await createBackupFixture(database, 'synthetic-lpg-deletion-passphrase');
         const restarted = TestBed.runInInjectionContext(() => new UtilitiesService());
         await restarted.initialise();
         expect(restarted.eventsFor(connection.id)).toEqual([]);
-        await backups.restore(prior.contents, 'synthetic-lpg-deletion-passphrase');
+        await restoreBackupFixture(database, prior.contents, 'synthetic-lpg-deletion-passphrase');
         await restarted.initialise();
         expect(restarted.eventsFor(connection.id)).toHaveLength(2);
         expect(restarted.lpgProfiles().find((row) => row.id === connection.id)?.archived).toBe(
           archived,
         );
-        await backups.restore(after.contents, 'synthetic-lpg-deletion-passphrase');
+        await restoreBackupFixture(database, after.contents, 'synthetic-lpg-deletion-passphrase');
         await restarted.initialise();
         expect(restarted.lpgProfiles().map((row) => row.id)).toEqual([other.id]);
         expect(restarted.eventsFor(other.id)).toHaveLength(2);
@@ -5125,9 +5152,8 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const fullBackup = await backups.create('synthetic-utilities-passphrase');
-      const plaintext = await database.exportBackupJson();
+      const fullBackup = await createBackupFixture(database, 'synthetic-utilities-passphrase');
+      const plaintext = (await database.exportBackupSnapshot(new AbortController().signal)).json;
       expect(plaintext).not.toContain('SYNTHETIC_RAW_SMS_MUST_NOT_BE_BACKED_UP');
       await database.run('DELETE FROM bank_activity_events');
       await database.run('DELETE FROM bank_activity_profiles');
@@ -5138,7 +5164,7 @@ describe('Durable first-run data, additive read migration and private portable b
         SHOW_INDIAN_UTILITIES_KEY,
         UTILITY_REMINDERS_KEY,
       ]);
-      await backups.restore(fullBackup.contents, 'synthetic-utilities-passphrase');
+      await restoreBackupFixture(database, fullBackup.contents, 'synthetic-utilities-passphrase');
       const restoredUtilities = TestBed.runInInjectionContext(() => new UtilitiesService());
       const restoredBankActivity = TestBed.runInInjectionContext(() => new BankActivityService());
       const restoredStore = TestBed.runInInjectionContext(() => new CardNestStore());
@@ -5200,7 +5226,9 @@ describe('Durable first-run data, additive read migration and private portable b
         accountFingerprint: linkedBank.accountFingerprint,
         ifscCode: 'ICIC0000417',
       });
-      expect(await database.exportBackupJson()).not.toContain('000000000417');
+      expect(
+        (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      ).not.toContain('000000000417');
       expect(
         restoredBankActivity.eventsFor(bankProfile.id).some((item) => item.origin === 'MANUAL'),
       ).toBe(true);
@@ -5224,7 +5252,9 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(count('card_transactions')).toBe(0);
       expect(count('source_transfers')).toBe(0);
 
-      const oldPortable = JSON.parse(await database.exportBackupJson()) as {
+      const oldPortable = JSON.parse(
+        (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      ) as {
         databaseVersion: number;
         tables: { name: string; rows: Record<string, unknown>[] }[];
       };
@@ -5254,12 +5284,7 @@ describe('Durable first-run data, additive read migration and private portable b
               }
             : table,
         );
-      const exportSpy = vi
-        .spyOn(database, 'exportBackupJson')
-        .mockResolvedValue(JSON.stringify(oldPortable));
-      const oldBackup = await backups.create('synthetic-old-utilities-passphrase');
-      exportSpy.mockRestore();
-      await backups.restore(oldBackup.contents, 'synthetic-old-utilities-passphrase');
+      await replaceBackupFixture(database, JSON.stringify(oldPortable));
       const [oldReviewPreference] = await database.query<{ encrypted_value: string }>(
         'SELECT encrypted_value FROM app_preferences WHERE key=?',
         [SMS_REVIEW_FILTERS_KEY],
@@ -5530,11 +5555,10 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-wallet-passphrase');
-      expect(backup.contents).not.toContain('synthetic-retained');
+      const backup = await createBackupFixture(database, 'synthetic-wallet-passphrase');
+      expect(await backup.contents.text()).not.toContain('synthetic-retained');
       await database.deleteAllData();
-      await backups.restore(backup.contents, 'synthetic-wallet-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-wallet-passphrase');
       const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
       await restarted.initialisePreferences();
       expect(restarted.paymentSources().find((source) => source.id === wallet.id)).toEqual(
@@ -5870,8 +5894,8 @@ describe('Durable first-run data, additive read migration and private portable b
     config.seedDemoData = false;
     await store.initialisePreferences();
     expect(store.transactions()).toEqual([cached]);
-    const backup = await database.exportBackupJson();
-    await database.restoreBackupJson(backup);
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    await replaceBackupFixture(database, backup);
     await store.initialisePreferences();
     expect(store.transactions()).toEqual([]);
     expect(count('credit_cards')).toBe(2);
@@ -5946,11 +5970,11 @@ describe('Durable first-run data, additive read migration and private portable b
     schema(7);
     installFinancialData();
     await database.initialise();
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     expect(backup).not.toContain('Synthetic private evidence');
     expect(backup).not.toContain('Synthetic pending evidence');
     await database.run("UPDATE sms_candidates SET read_at='changed'");
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     expect(marker()).toBe('RESTORED');
     expect(rows('SELECT id,read_at,payload FROM sms_candidates ORDER BY id')).toEqual([
       { id: 'synthetic-pending', read_at: null, payload: null },
@@ -5996,8 +6020,8 @@ describe('Durable first-run data, additive read migration and private portable b
         JSON.stringify(preferences),
       ]);
       const before = rows('SELECT * FROM card_transactions');
-      const backup = await database.exportBackupJson();
-      await database.restoreBackupJson(backup);
+      const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+      await replaceBackupFixture(database, backup);
       const restored = JSON.parse(
         String(
           rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_review_filters'")[0][
@@ -6053,9 +6077,13 @@ describe('Durable first-run data, additive read migration and private portable b
     await database.initialise();
     const store = TestBed.inject(CardNestStore);
     await store.initialisePreferences();
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
+      databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
+    backup.databaseVersion = 6;
     const candidates = backup.tables.find((table) => table.name === 'sms_candidates')!;
     candidates.rows = [
       {
@@ -6068,10 +6096,10 @@ describe('Durable first-run data, additive read migration and private portable b
         updated_at: 'before',
       },
     ];
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     expect(rows('SELECT read_at FROM sms_candidates')).toEqual([{ read_at: 'before' }]);
     candidates.rows = [];
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     config.seedDemoData = true;
     await store.initialisePreferences();
     expect(count('credit_cards')).toBe(0);
@@ -6158,7 +6186,7 @@ describe('Durable first-run data, additive read migration and private portable b
     schema(7);
     installFinancialData();
     await database.initialise();
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     const before = rows('SELECT * FROM sms_candidates');
     const clearDiscovery = vi.spyOn(
       database as unknown as { clearPlatformDiscoveryAfterCommit: () => Promise<void> },
@@ -6167,165 +6195,12 @@ describe('Durable first-run data, additive read migration and private portable b
     sql.exec(
       "CREATE TRIGGER fail_restore BEFORE INSERT ON sms_candidates BEGIN SELECT RAISE(ABORT,'synthetic restore failure'); END",
     );
-    await expect(database.restoreBackupJson(backup)).rejects.toThrow('synthetic restore failure');
+    await expect(replaceBackupFixture(database, backup)).rejects.toThrow(
+      'synthetic restore failure',
+    );
     expect(clearDiscovery).not.toHaveBeenCalled();
     expect(rows('SELECT * FROM sms_candidates')).toEqual(before);
     expect(count('card_transactions')).toBe(1);
     expect(count('sms_reconciliation')).toBe(1);
-  });
-  it('rolls back a failed legacy plugin import without losing pending SMS or financial data', async () => {
-    await database.initialise();
-    const store = TestBed.inject(CardNestStore);
-    await store.initialisePreferences();
-    const transaction = {
-      id: 'legacy-import-rollback-transaction',
-      cardId: '',
-      type: 'PURCHASE',
-      amountMinor: 1200,
-      currencyCode: 'INR',
-      transactionDate: '2026-10-25',
-      categoryId: 'other',
-      attachmentIds: [],
-      createdAt: '2026-10-25T10:00:00Z',
-      updatedAt: '2026-10-25T10:00:00Z',
-    };
-    await database.run(
-      'INSERT INTO card_transactions(id,card_id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      [
-        transaction.id,
-        null,
-        transaction.categoryId,
-        transaction.type,
-        transaction.amountMinor,
-        transaction.currencyCode,
-        transaction.transactionDate,
-        JSON.stringify(transaction),
-        transaction.createdAt,
-        transaction.updatedAt,
-      ],
-    );
-    await database.run(
-      "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES('rollback-sms','synthetic','2026-10-25','BANK_DEBIT','PENDING','{\"message\":\"private pending evidence\"}','before')",
-    );
-    const originalTransactions = rows('SELECT * FROM card_transactions ORDER BY id');
-    const originalCandidates = rows('SELECT * FROM sms_candidates ORDER BY id');
-    const originalPreferences = rows('SELECT * FROM app_preferences ORDER BY key');
-    vi.mocked(CapacitorSQLite.isJsonValid).mockResolvedValue({ result: true });
-    vi.mocked(CapacitorSQLite.importFromJson).mockImplementation(async () => {
-      sql.exec(
-        'DELETE FROM card_transactions; DELETE FROM sms_candidates; DELETE FROM app_preferences;',
-      );
-      throw new Error('synthetic legacy import failure');
-    });
-
-    await expect(
-      database.restoreBackupJson(
-        JSON.stringify({ database: 'synthetic-legacy', version: 7, tables: [] }),
-      ),
-    ).rejects.toThrow('synthetic legacy import failure');
-    expect(database.ready()).toBe(true);
-    expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(originalTransactions);
-    expect(rows('SELECT * FROM sms_candidates ORDER BY id')).toEqual(originalCandidates);
-    expect(rows('SELECT * FROM app_preferences ORDER BY key')).toEqual(originalPreferences);
-  });
-
-  it('rolls back original data when a legacy import fails during a forward migration', async () => {
-    await database.initialise();
-    const store = TestBed.inject(CardNestStore);
-    await store.initialisePreferences();
-    const transaction = {
-      id: 'legacy-migration-rollback-transaction',
-      cardId: '',
-      type: 'PURCHASE',
-      amountMinor: 2400,
-      currencyCode: 'INR',
-      transactionDate: '2026-10-26',
-      categoryId: 'other',
-      attachmentIds: [],
-      createdAt: '2026-10-26T10:00:00Z',
-      updatedAt: '2026-10-26T10:00:00Z',
-    };
-    await database.run(
-      'INSERT INTO card_transactions(id,card_id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      [
-        transaction.id,
-        null,
-        transaction.categoryId,
-        transaction.type,
-        transaction.amountMinor,
-        transaction.currencyCode,
-        transaction.transactionDate,
-        JSON.stringify(transaction),
-        transaction.createdAt,
-        transaction.updatedAt,
-      ],
-    );
-    await database.run(
-      "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES('migration-rollback-sms','synthetic','2026-10-26','BANK_DEBIT','PENDING','{\"message\":\"preserve this evidence\"}','before')",
-    );
-    const originalTransactions = rows('SELECT * FROM card_transactions ORDER BY id');
-    const originalCandidates = rows('SELECT * FROM sms_candidates ORDER BY id');
-    const originalPreferences = rows('SELECT * FROM app_preferences ORDER BY key');
-    const execute = vi.mocked(CapacitorSQLite.execute).getMockImplementation()!;
-    let failLatestMigration = true;
-    vi.mocked(CapacitorSQLite.isJsonValid).mockResolvedValue({ result: true });
-    vi.mocked(CapacitorSQLite.execute).mockImplementation(async (options) => {
-      if (
-        failLatestMigration &&
-        options.transaction &&
-        options.statements?.includes('PRAGMA user_version = 15')
-      ) {
-        failLatestMigration = false;
-        throw new Error('synthetic forward migration failure');
-      }
-      return execute(options);
-    });
-    vi.mocked(CapacitorSQLite.importFromJson).mockImplementation(async () => {
-      sql.close();
-      sql = new DatabaseSync(':memory:');
-      sql.exec('PRAGMA foreign_keys=ON');
-      schema(14);
-      installFinancialData();
-      return { changes: { changes: 1 } };
-    });
-
-    await expect(
-      database.restoreBackupJson(
-        JSON.stringify({ database: 'synthetic-legacy', version: 14, tables: [] }),
-      ),
-    ).rejects.toThrow('The restored database could not be opened.');
-    expect(database.ready()).toBe(true);
-    expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(originalTransactions);
-    expect(rows('SELECT * FROM sms_candidates ORDER BY id')).toEqual(originalCandidates);
-    expect(rows('SELECT * FROM app_preferences ORDER BY key')).toEqual(originalPreferences);
-  });
-
-  it('reopens and migrates a legacy plugin import before recording RESTORED, without introducing demo data', async () => {
-    await database.initialise();
-    vi.mocked(CapacitorSQLite.isJsonValid).mockResolvedValue({ result: true });
-    // The platform importer is the boundary stub; its resulting old-version database is real SQLite.
-    vi.mocked(CapacitorSQLite.importFromJson).mockImplementation(async () => {
-      sql.close();
-      sql = new DatabaseSync(':memory:');
-      sql.exec('PRAGMA foreign_keys=ON');
-      schema(7);
-      installFinancialData();
-      return { changes: { changes: 1 } };
-    });
-    await database.restoreBackupJson(
-      JSON.stringify({ database: 'synthetic-legacy', version: 7, tables: [] }),
-    );
-    expect(database.ready()).toBe(true);
-    expect(marker()).toBe('RESTORED');
-    expect(count('credit_cards')).toBe(1);
-    expect(count('card_transactions')).toBe(1);
-    expect(rows("SELECT read_at FROM sms_candidates WHERE id='synthetic-read'")).toEqual([
-      { read_at: 'before' },
-    ]);
-    expect(vi.mocked(CapacitorSQLite.closeConnection)).toHaveBeenCalled();
-    expect(CapacitorSQLite.createConnection).toHaveBeenCalledTimes(2);
-    expect(sql.prepare('PRAGMA user_version').get()?.['user_version']).toBe(
-      DATABASE_MIGRATIONS.at(-1)?.version,
-    );
   });
 });

@@ -10,7 +10,7 @@ Feature branch: `feature/8-android-sms-transaction-sync`. SMS discovery never po
 
 ## Architecture and regeneration
 
-Tracked Kotlin sources live in `native/android/sms-sync`. `scripts/patch-android-sms.mjs` copies production Kotlin and JVM tests separately, copies the supplied synthetic corpus into test resources, registers the Capacitor plugin, and installs manifest/Gradle configuration. The existing Java bridge remains in place. AGP 9.0.1 supplies Kotlin; a second Kotlin Android plugin is deliberately not applied. Java 21, SDK 36, Gradle 9.1.0 and core-library desugaring support API 24 devices.
+Tracked Kotlin sources live in `native/android/sms-sync`. `scripts/patch-android-sms.mjs` copies production Kotlin and JVM tests separately, copies the supplied synthetic corpus into test resources, registers the Capacitor plugin, and installs manifest/Gradle configuration. The existing Java bridge remains in place. AGP 9.0.1 supplies Kotlin; a second Kotlin Android plugin is deliberately not applied. Java 21, SDK 36, Gradle 9.1.0 and core-library desugaring support API 26 devices.
 
 `npm run build:android` uses `production,android` Angular configurations. File replacements install Android routes, navigation links and native data-cleanup hooks. The default production graph imports empty platform extensions. `npm run test:web-isolation` inspects every built JavaScript file for SMS route/UI/plugin/permission leakage. Never package the default web build as the SMS-enabled Android frontend.
 

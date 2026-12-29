@@ -1,3 +1,9 @@
+import { syntheticReceipts } from '../../features/backup/testing/synthetic-receipts';
+import {
+  createBackupFixture,
+  replaceBackupFixture,
+  restoreBackupFixture,
+} from './backup-fixture.testing';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
@@ -26,7 +32,6 @@ import {
   defaultReviewFilters,
   SMS_REVIEW_FILTERS_KEY,
 } from '../../features/sms-sync/sms-review-filters';
-import { BackupService } from '../services/backup.service';
 import { webcrypto } from 'node:crypto';
 import { provideRouter } from '@angular/router';
 import { TransactionsPage } from '../../features/transactions/transactions';
@@ -274,7 +279,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backup = await TestBed.inject(BackupService).create('synthetic-hardening-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-hardening-passphrase');
       await store.disableBankCashTracking();
       await activity.reload();
       expect(count('bank_activity_profiles')).toBe(1);
@@ -283,15 +288,12 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         "CREATE TRIGGER fail_monitor_restore BEFORE INSERT ON bank_activity_events BEGIN SELECT RAISE(ABORT,'monitor restore failure'); END",
       );
       await expect(
-        TestBed.inject(BackupService).restore(backup.contents, 'synthetic-hardening-passphrase'),
+        restoreBackupFixture(database, backup.contents, 'synthetic-hardening-passphrase'),
       ).rejects.toThrow('monitor restore failure');
       expect(rows('SELECT * FROM bank_activity_events ORDER BY id')).toEqual(beforeFailure);
       expect(financialState()).toEqual(before);
       sql.exec('DROP TRIGGER fail_monitor_restore');
-      await TestBed.inject(BackupService).restore(
-        backup.contents,
-        'synthetic-hardening-passphrase',
-      );
+      await restoreBackupFixture(database, backup.contents, 'synthetic-hardening-passphrase');
       await activity.reload();
       expect(
         activity
@@ -438,14 +440,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       await database.run(
         "INSERT INTO app_preferences(key,encrypted_value) VALUES('bank_activity_discovery_cursor','9999') ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value",
       );
-      const backup = await TestBed.inject(BackupService).create(
-        'synthetic-bank-discovery-passphrase',
-      );
+      const backup = await createBackupFixture(database, 'synthetic-bank-discovery-passphrase');
       await activity.dismissCandidates(activity.candidates().map((row) => row.fingerprint));
-      await TestBed.inject(BackupService).restore(
-        backup.contents,
-        'synthetic-bank-discovery-passphrase',
-      );
+      await restoreBackupFixture(database, backup.contents, 'synthetic-bank-discovery-passphrase');
       await activity.reload();
       expect(
         rows("SELECT * FROM app_preferences WHERE key='bank_activity_discovery_cursor'"),
@@ -546,11 +543,11 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backup = await TestBed.inject(BackupService).create('synthetic-identity-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-identity-passphrase');
       await database.run('DELETE FROM bank_activity_candidates');
       await activity.reload();
       expect(activity.candidates()).toHaveLength(0);
-      await TestBed.inject(BackupService).restore(backup.contents, 'synthetic-identity-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-identity-passphrase');
       await activity.reload();
       expect(activity.candidates()).toMatchObject([
         { fingerprint, resolvedProfileId: profile.id, reference: 'IDENTITY-REF' },
@@ -744,7 +741,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       reference: 'KEEP',
     });
     await store.saveManualTransaction(item);
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -786,7 +785,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       applies_to: 'BOTH',
       archived: 0,
     });
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     await store.initialisePreferences();
     expect(store.categories().find((row) => row.id === 'groceries')?.name).toBe('Pantry Staples');
     expect(store.categories().find((row) => row.id === 'travel')?.name).toBe('Travel & Lodging');
@@ -835,7 +834,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       categoryId: 'kids',
       reference: 'UNCHANGED',
       origin: 'SMS',
-      attachmentIds: ['receipt'],
+      attachmentIds: [syntheticReceipts[0]],
       merchant: 'Recorded item',
     });
     await store.saveManualTransaction(original);
@@ -867,8 +866,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-category-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-category-passphrase');
       await store.addCategory({
         id: 'recreated-kids',
         name: '  KIDS  ',
@@ -878,7 +876,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         archived: false,
       });
       expect(store.categories().find((row) => row.id === 'recreated-kids')?.name).toBe('Kids');
-      await backups.restore(backup.contents, 'synthetic-category-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-category-passphrase');
       await store.initialisePreferences();
       expect(store.categories().some((row) => row.name === 'Kids')).toBe(false);
       expect(store.categoryCatalog().find((row) => row.canonical_id === 'kids')?.deleted).toBe(1);
@@ -1768,7 +1766,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       ),
     );
     expect(stored[0].categoryId).toBe('other');
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
     const pref = backup.tables
@@ -1827,7 +1827,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
       false,
     );
-    const backup = JSON.parse(await database.exportBackupJson()) as {
+    const backup = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
     const row = backup.tables
@@ -1838,7 +1840,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       allowMealCouponFunding: true,
     });
     fixture.destroy();
-    await database.restoreBackupJson(JSON.stringify(backup));
+    await replaceBackupFixture(database, JSON.stringify(backup));
     await store.initialisePreferences();
     await wallets.initialise();
     expect(wallets.wallets().find((item) => item.id === wallet.id)?.allowMealCouponFunding).toBe(
@@ -1997,7 +1999,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         SqliteDatabase,
         CardNestStore,
         SmsReviewService,
-        BackupService,
+
         { provide: AppLockService, useValue: lock },
         {
           provide: APP_ENVIRONMENT,
@@ -2262,9 +2264,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         const recoveredState = commitmentState();
         vi.stubGlobal('crypto', webcrypto);
         vi.stubGlobal('Blob', NodeBlob);
-        const backups = TestBed.inject(BackupService);
-        const backup = await backups.create('synthetic-startup-history-backup');
-        await backups.restore(backup.contents, 'synthetic-startup-history-backup');
+
+        const backup = await createBackupFixture(database, 'synthetic-startup-history-backup');
+        await restoreBackupFixture(database, backup.contents, 'synthetic-startup-history-backup');
         const restored = TestBed.runInInjectionContext(() => new CardNestStore());
         await restored.initialisePreferences();
         expect(restored.emiPlans()).toHaveLength(2);
@@ -2336,17 +2338,17 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       .sort();
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
-    const backups = TestBed.inject(BackupService);
-    const backup = await backups.create('synthetic-recurring-editor-backup');
+
+    const backup = await createBackupFixture(database, 'synthetic-recurring-editor-backup');
     sql.exec(
       "CREATE TRIGGER fail_editor_restore BEFORE INSERT ON recurring_rules BEGIN SELECT RAISE(ABORT,'editor restore failure'); END",
     );
     await expect(
-      backups.restore(backup.contents, 'synthetic-recurring-editor-backup'),
+      restoreBackupFixture(database, backup.contents, 'synthetic-recurring-editor-backup'),
     ).rejects.toThrow('editor restore failure');
     expect(commitmentState()).toEqual(before);
     sql.exec('DROP TRIGGER fail_editor_restore');
-    await backups.restore(backup.contents, 'synthetic-recurring-editor-backup');
+    await restoreBackupFixture(database, backup.contents, 'synthetic-recurring-editor-backup');
     const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
     await restarted.initialisePreferences();
     expect(commitmentState()).toEqual(before);
@@ -3177,9 +3179,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       const before = [financialState(), rows('SELECT * FROM recurring_rules ORDER BY id')];
       vi.stubGlobal('crypto', webcrypto);
       vi.stubGlobal('Blob', NodeBlob);
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-local-calendar-passphrase');
-      await backups.restore(backup.contents, 'synthetic-local-calendar-passphrase');
+
+      const backup = await createBackupFixture(database, 'synthetic-local-calendar-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-local-calendar-passphrase');
       const restored = TestBed.runInInjectionContext(() => new CardNestStore());
       await restored.initialisePreferences();
       expect([financialState(), rows('SELECT * FROM recurring_rules ORDER BY id')]).toEqual(before);
@@ -3749,13 +3751,12 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const backup = await backups.create('synthetic-durable-backup-passphrase');
+      const backup = await createBackupFixture(database, 'synthetic-durable-backup-passphrase');
       sql.exec(
         "CREATE TRIGGER fail_durable_restore BEFORE INSERT ON emi_installments BEGIN SELECT RAISE(ABORT,'durable restore failure'); END",
       );
       await expect(
-        backups.restore(backup.contents, 'synthetic-durable-backup-passphrase'),
+        restoreBackupFixture(database, backup.contents, 'synthetic-durable-backup-passphrase'),
       ).rejects.toThrow('durable restore failure');
       expect([
         financialState(),
@@ -3764,7 +3765,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         rows('SELECT * FROM recurring_rules ORDER BY id'),
       ]).toEqual(before);
       sql.exec('DROP TRIGGER fail_durable_restore');
-      await backups.restore(backup.contents, 'synthetic-durable-backup-passphrase');
+      await restoreBackupFixture(database, backup.contents, 'synthetic-durable-backup-passphrase');
       const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
       await restarted.initialisePreferences();
       expect([
@@ -4299,7 +4300,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     expect([stored(bank.id), stored('source-cash')]).toEqual([950_000, 70_000]);
     expect(count('source_transfers')).toBe(2);
     expect(store.transactions()).toEqual([]);
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     await store.deleteTransfer('deposit');
     expect([balance(bank.id), balance('source-cash')]).toEqual([900_000, 120_000]);
     expect(count('source_transfers')).toBe(1);
@@ -4309,7 +4310,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     expect(restarted.paymentSources().find((source) => source.id === bank.id)?.balanceMinor).toBe(
       900_000,
     );
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     await restarted.initialisePreferences();
     expect(
       restarted
@@ -5080,11 +5081,10 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const encrypted = await backups.create('synthetic-bank-cash-passphrase');
-      expect(encrypted.fileName.endsWith('.cnbak')).toBe(true);
-      expect(encrypted.contents).not.toContain('Fiction primary');
-      expect(encrypted.contents).not.toContain('Synthetic Bank');
+      const encrypted = await createBackupFixture(database, 'synthetic-bank-cash-passphrase');
+      expect(encrypted.fileName.endsWith('.bkcn')).toBe(true);
+      expect(await encrypted.contents.text()).not.toContain('Fiction primary');
+      expect(await encrypted.contents.text()).not.toContain('Synthetic Bank');
       await database.run('DELETE FROM source_transfers');
       await database.run('DELETE FROM source_balance_adjustments');
       await database.run('DELETE FROM card_transactions');
@@ -5092,7 +5092,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       await database.run(
         "DELETE FROM app_preferences WHERE key IN ('payment_sources','bank_cash_tracking','sms_review_filters','sms_swipe_actions_enabled')",
       );
-      await backups.restore(encrypted.contents, 'synthetic-bank-cash-passphrase');
+      await restoreBackupFixture(database, encrypted.contents, 'synthetic-bank-cash-passphrase');
       const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
       await restarted.initialisePreferences();
       expect(restarted.paymentSources()).toEqual(before.sources);
@@ -6137,16 +6137,15 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       ),
       sources: structuredClone(store.paymentSources()),
     };
-    const plaintext = await database.exportBackupJson();
+    const plaintext = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     expect(plaintext).not.toContain('Synthetic bank alert');
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backups = TestBed.inject(BackupService);
-      const encrypted = await backups.create('synthetic-annotation-passphrase');
+      const encrypted = await createBackupFixture(database, 'synthetic-annotation-passphrase');
       await database.run('DELETE FROM source_transfers');
       await database.run('DELETE FROM card_transactions');
-      await backups.restore(encrypted.contents, 'synthetic-annotation-passphrase');
+      await restoreBackupFixture(database, encrypted.contents, 'synthetic-annotation-passphrase');
       const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
       await restarted.initialisePreferences();
       expect(
@@ -6449,11 +6448,11 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     }
     expect(balances()).toEqual([990_000, 20_000, 310_000]);
     expect(count('source_transfers')).toBe(6);
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     await store.deleteTransfer('bank-bank-after');
     await store.deleteTransfer('bank-cash-before');
     expect(balances()).toEqual([1_000_000, 20_000, 300_000]);
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
     await restarted.initialisePreferences();
     expect(balances()).toEqual([990_000, 20_000, 310_000]);
@@ -6750,13 +6749,13 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
     await restarted.initialisePreferences();
     expect(balances()).toEqual(final);
-    const backup = await database.exportBackupJson();
+    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
     for (const move of historical) await restarted.deleteTransfer(move.id);
     store.deleteTransaction('old-buy');
     store.deleteTransaction('old-credit');
     await settle();
     expect(balances()).toEqual([950_000, 20_000, 300_000]);
-    await database.restoreBackupJson(backup);
+    await replaceBackupFixture(database, backup);
     await restarted.initialisePreferences();
     expect(balances()).toEqual(final);
     expect(

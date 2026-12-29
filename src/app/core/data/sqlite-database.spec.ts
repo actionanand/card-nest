@@ -60,15 +60,14 @@ describe('SQLite shared write queue', () => {
     expect(database.datasetGeneration()).toBe(original + 1);
     expect(database.replacingDataset()).toBe(true);
     await commitStarted.promise;
-    const replacement = database.restoreBackupJson('invalid JSON');
-    const rejected = expect(replacement).rejects.toThrow(SyntaxError);
-    expect(database.datasetGeneration()).toBe(original + 2);
-    expect(database.replacingDataset()).toBe(true);
+    const signal = new AbortController().signal;
+    const replacement = database.replaceBackup('invalid JSON', 'stale', () => undefined, signal);
+    const rejected = expect(replacement).rejects.toMatchObject({ code: 'local-changed' });
     commit.resolve({ changes: { changes: 0 } });
     await deletion;
     await rejected;
     expect(database.replacingDataset()).toBe(false);
-    expect(database.datasetGeneration()).toBe(original + 2);
+    expect(database.datasetGeneration()).toBe(original + 1);
   });
 
   it('ends the replacement state after a failed deletion without reviving the prior generation', async () => {
@@ -172,7 +171,9 @@ describe('SQLite shared write queue', () => {
     await expect(database.run('next-write')).resolves.toBe(1);
   });
   it('backs up processing tombstones without extracted message payloads', async () => {
-    const value = JSON.parse(await database.exportBackupJson()) as { tables: { name: string }[] };
+    const value = JSON.parse(
+      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+    ) as { tables: { name: string }[] };
     expect(value.tables.some((t) => t.name === 'sms_candidates')).toBe(true);
     expect(value.tables.map((table) => table.name)).toEqual(
       expect.arrayContaining([

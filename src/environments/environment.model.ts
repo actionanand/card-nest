@@ -13,6 +13,7 @@ type DropboxBrowserConfig = Required<
     | 'extension'
     | 'redirectUri'
     | 'passwordProtection'
+    | 'requireEncryptedRestore'
     | 'passwordPolicy'
     | 'compressionEnabled'
     | 'initialSchedule'

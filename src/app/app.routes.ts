@@ -1,6 +1,5 @@
 import { EnvironmentInjector, inject, runInInjectionContext } from '@angular/core';
-import { CanDeactivateFn, CanMatchFn, Router, Routes } from '@angular/router';
-import { Capacitor } from '@capacitor/core';
+import { CanDeactivateFn, Routes, UrlMatcher } from '@angular/router';
 import { platformRoutes } from './platform-routes';
 
 interface DirtyTransactionEditor {
@@ -10,10 +9,13 @@ interface DirtyTransactionEditor {
 const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (component) =>
   component.canDeactivate();
 
-const canUseBackupSuite: CanMatchFn = () =>
-  Capacitor.getPlatform() !== 'android' ||
-  Capacitor.isPluginAvailable('NgArManualBackup') ||
-  inject(Router).createUrlTree(['/settings']);
+// Keep Settings and the registered OAuth callback in one lazy provider scope.
+const matchBackup: UrlMatcher = (segments) => {
+  const path = segments.map((segment) => segment.path).join('/');
+  return path === 'settings/backup' || path === 'dropbox/callback' || path === 'dropbox'
+    ? { consumed: segments }
+    : null;
+};
 
 function loadBackupRoutes() {
   const injector = inject(EnvironmentInjector);
@@ -110,7 +112,6 @@ export const routes: Routes = [
     path: 'payables',
     loadComponent: () => import('./features/payables/payables').then((item) => item.PayablesPage),
   },
-  { path: 'settings/backup', canMatch: [canUseBackupSuite], loadChildren: loadBackupRoutes },
-  { path: 'dropbox', canMatch: [canUseBackupSuite], loadChildren: loadBackupRoutes },
+  { matcher: matchBackup, loadChildren: loadBackupRoutes },
   { path: '**', redirectTo: '' },
 ];

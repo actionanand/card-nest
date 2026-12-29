@@ -4,10 +4,9 @@ export const CARDNEST_APP_NAME = 'CardNest';
 
 export const backupFile = {
   extension: 'bkcn',
-  legacyExtensions: ['cnbak'],
 } as const;
 
-const passwordPolicy: DropboxEnvironment['passwordPolicy'] = {
+export const backupPasswordPolicy: DropboxEnvironment['passwordPolicy'] = {
   minimumLength: 16,
   maximumLength: 128,
   rejectWeakPasswords: true,
@@ -37,8 +36,9 @@ export function createDropboxEnvironment(target: DropboxTarget): DropboxEnvironm
     retentionCount: 2,
     retentionScope: 'managed-directory',
     passwordProtection: true,
-    passwordPolicy,
+    passwordPolicy: backupPasswordPolicy,
     compressionEnabled: true,
+    requireEncryptedRestore: true,
     showAndroidSizeSettings: false,
     showAndroidRetentionSettings: false,
     initialSchedule: {

@@ -83,7 +83,7 @@ Copy the single-line content of `keystore.b64.txt` into `KEYSTORE_BASE64`. Store
 2. `npm ci` installs the locked dependencies.
 3. Angular builds `dist/card-nest/browser`.
 4. Capacitor generates and syncs the Android project.
-5. `scripts/patch-android.mjs` adds the native shell and bridges, upgrades the generated project to Android Gradle Plugin 9.0.1 with Gradle 9.1.0, and enables R8 optimization for release builds.
+5. `scripts/patch-android.mjs` adds the native shell and bridges, upgrades the generated project to Android Gradle Plugin 9.3.1 with Gradle 9.5.0, and enables R8 optimization for release builds.
 6. CI applies the Android version, minimum SDK 24, and compile/target SDK 36.
 7. ImageMagick generates launcher icons from `public/card-nest.png`.
 8. Gradle creates unsigned release APK/AAB inputs.
@@ -96,7 +96,7 @@ Copy the single-line content of `keystore.b64.txt` into `KEYSTORE_BASE64`. Store
 
 The generated Capacitor Android template disables release minification by default. CardNest corrects that during every CI build rather than editing the uncommitted `android/` directory manually:
 
-- Android Gradle Plugin is pinned to 9.0.1 and its compatible Gradle wrapper to 9.1.0.
+- Android Gradle Plugin is pinned to 9.3.1 and its compatible Gradle wrapper to 9.5.0.
 - Capacitor's generated modules use the same AGP version, and Kotlin-based plugins are guarded against AGP 9's built-in Kotlin duplicate-extension conflict.
 - SQLCipher's Tink dependency references two compile-time-only JSR-305 annotations. The generated R8 rules suppress only `javax.annotation.Nullable` and `javax.annotation.concurrent.GuardedBy`; no global warning suppression is used.
 - `minifyEnabled true` enables R8 code shrinking, optimization, and obfuscation.
@@ -214,3 +214,7 @@ TARGET_SDK_VERSION: 36
 ```
 
 Raise the target when Google Play requirements change and verify Capacitor compatibility before merging.
+
+### Backup Suite minimum
+
+CardNest 1.3.0 requires Android 8.0 or API 26 for the published Backup Suite bridges. Android 7.0 and 7.1 can continue to run an installed older release. Compile and target SDK remain at 36. The isolated Backup Validation application uses a separate application ID and no production Dropbox registration. See [Backup & Restore configuration](DROPBOX_CONFIGURATION.md).

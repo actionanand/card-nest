@@ -8,9 +8,7 @@ import { webcrypto } from 'node:crypto';
 import { SqliteDatabase } from '../../core/data/sqlite-database';
 import { AppLockService } from '../../core/services/app-lock.service';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
-import { decodeLegacyBackup } from '../../core/services/legacy-backup-decode';
 import { CardNestBackup } from './card-nest-backup';
-import { historicalBackups } from './testing/legacy-fixtures';
 
 describe('CardNest backup suite integration', () => {
   const currentPassword = 'CardNest synthetic cloud passphrase';
@@ -70,18 +68,20 @@ describe('CardNest backup suite integration', () => {
         ...provideBackup(
           {
             appName: 'CardNest',
+            prefix: 'CardNest',
             adapter,
             extension: 'bkcn',
             initialHostAccess: false,
             manual: {
+              requireEncryptedRestore: true,
+              restoreExtensions: ['bkcn'],
               compressionEnabled: false,
-              legacyExtensions: ['cnbak'],
-              legacyDecode: decodeLegacyBackup,
             },
             dropbox: {
               enabled: true,
               directory: '/cardnest-managed-test-backups',
               passwordProtection: true,
+              requireEncryptedRestore: true,
               compressionEnabled: false,
             },
           },
@@ -165,19 +165,41 @@ describe('CardNest backup suite integration', () => {
     });
   });
 
-  it.each(historicalBackups)(
-    'uses the original .cnbak passwords for historical version $version',
-    async (envelope) => {
-      await backup.authorize('');
-      suite.setHostAccess(true);
-      vi.stubGlobal('DecompressionStream', globalDecompressionStream);
-      const file = new File([JSON.stringify(envelope)], 'historical.cnbak');
-      await expect(manual.preview(file)).rejects.toMatchObject({ code: 'password-required' });
-      const review = await manual.retryPreview('OldSynthetic9!');
-      await manual.restore(review.id, 'replace', true);
-      expect(replace).toHaveBeenCalledWith(expect.stringContaining('"version":1'), '42');
-    },
-  );
+  it('rejects plaintext and a disallowed extension before CardNest receives the data', async () => {
+    await backup.authorize('');
+    suite.setHostAccess(true);
+    await manual.setPassword(originalPassword, originalPassword);
+    const inspect = TestBed.inject(SqliteDatabase).inspectBackup;
+    const prepared = await manual.prepare();
+    await manual.save(prepared.id);
+    await expect(manual.preview(new File([data], 'renamed.bkcn'))).rejects.toMatchObject({
+      code: 'invalid-backup',
+    });
+    await expect(manual.preview(new File([delivered!], 'unsupported.cnbak'))).rejects.toMatchObject(
+      {
+        code: 'invalid-backup',
+      },
+    );
+    expect(inspect).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('rejects plaintext Dropbox files before preview or application', async () => {
+    await backup.authorize('');
+    suite.setHostAccess(true);
+    await cloud.connect();
+    await cloud.setBrowserSessionPassword(currentPassword, currentPassword);
+    const plaintext = await mockCloud.create(
+      '/cardnest-managed-test-backups/CardNest.bkcn',
+      new Blob([data]),
+      controller.signal,
+    );
+    await expect(cloud.previewRestore(plaintext, currentPassword)).rejects.toMatchObject({
+      code: 'invalid-backup',
+    });
+    expect(TestBed.inject(SqliteDatabase).inspectBackup).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
 
   it('uses a separate cloud password and sends encrypted data to the isolated Dropbox transport', async () => {
     await backup.authorize('');
@@ -204,5 +226,3 @@ describe('CardNest backup suite integration', () => {
     ).rejects.toMatchObject({ code: 'wrong-password' });
   });
 });
-
-const globalDecompressionStream = globalThis.DecompressionStream;

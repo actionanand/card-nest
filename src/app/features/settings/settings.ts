@@ -1,7 +1,6 @@
 import {
   Component,
   afterNextRender,
-  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -11,7 +10,6 @@ import {
 } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { BackupDeliveryDialog } from '../../shared/backup-delivery-dialog';
 import { PlatformTools } from '../../shared/platform-tools';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { SqliteDatabase } from '../../core/data/sqlite-database';
@@ -32,7 +30,6 @@ import {
 } from '../../core/services/source-balance';
 import { AppIcon } from '../../shared/app-icon';
 import { SnackbarService } from '../../core/services/snackbar.service';
-import { BackupService } from '../../core/services/backup.service';
 import { ExportService } from '../../core/services/export.service';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { AppDateFormat, DateFormatService } from '../../core/services/date-format.service';
@@ -52,7 +49,6 @@ import { UtilitiesService } from '../utilities/utilities.service';
 import { ProfileModal } from '../../shared/profile-modal';
 
 type PinAction = 'CHANGE' | 'DISABLE';
-type BackupAction = 'CREATE' | 'RESTORE';
 type ProtectedDataAction = 'DELETE_ALL' | 'RETENTION';
 
 @Component({
@@ -65,7 +61,6 @@ type ProtectedDataAction = 'DELETE_ALL' | 'RETENTION';
     PaymentSourcePicker,
     AppSelectPicker,
     PlatformTools,
-    BackupDeliveryDialog,
     RouterLink,
   ],
   templateUrl: './settings.html',
@@ -150,9 +145,6 @@ export class SettingsPage {
   readonly cardExpiry = inject(CardExpiryService);
   private readonly themes = inject(ThemeService);
   private readonly snackbar = inject(SnackbarService);
-  private readonly backups = inject(BackupService);
-  readonly legacyAndroidBackup =
-    Capacitor.getPlatform() === 'android' && !Capacitor.isPluginAvailable('NgArManualBackup');
 
   private readonly exporter = inject(ExportService);
   readonly dateFormats = inject(DateFormatService);
@@ -171,21 +163,6 @@ export class SettingsPage {
   readonly walletSetupBusy = signal(false);
   readonly walletSetupError = signal<string | null>(null);
   readonly savingPin = signal(false);
-  readonly showBackupDialog = signal(false);
-  readonly backupAction = signal<BackupAction>('CREATE');
-  readonly backupPin = signal('');
-  readonly backupPassphrase = signal('');
-  readonly backupConfirmation = signal('');
-  readonly backupError = signal<string | null>(null);
-  readonly processingBackup = signal(false);
-  readonly pendingBackup = signal<{ fileName: string; contents: string } | null>(null);
-  readonly deliveringBackup = signal(false);
-  readonly deliveryError = signal<string | null>(null);
-  readonly backupSharingOpened = signal(false);
-  readonly canShareBackup = () => this.backups.canShare();
-  readonly revealBackupPassphrase = signal(false);
-  readonly revealBackupConfirmation = signal(false);
-  readonly restoreConfirmationOpen = signal(false);
   readonly deleteAllConfirmationOpen = signal(false);
   readonly retentionConfirmationOpen = signal(false);
   readonly retentionYears = signal(5);
@@ -242,12 +219,9 @@ export class SettingsPage {
       .transactions()
       .filter((transaction) => transaction.transactionDate < cutoffIso).length;
   });
-  private selectedBackupContents = '';
-  private pendingRestorePassphrase = '';
   readonly pinButton = viewChild<ElementRef<HTMLButtonElement>>('pinButton');
   readonly currentPinInput = viewChild<ElementRef<HTMLInputElement>>('currentPinInput');
   readonly newPinInput = viewChild<ElementRef<HTMLInputElement>>('newPinInput');
-  readonly createBackupButton = viewChild<ElementRef<HTMLButtonElement>>('createBackupButton');
   readonly pinForm = new FormGroup({
     currentPin: new FormControl('', { nonNullable: true }),
     newPin: new FormControl('', {
@@ -259,72 +233,6 @@ export class SettingsPage {
       validators: [Validators.required, Validators.pattern(/^\d{4,8}$/)],
     }),
   });
-
-  constructor() {
-    effect(() => {
-      if (this.appLock.locked()) {
-        this.pendingBackup.set(null);
-        this.backupSharingOpened.set(false);
-        this.clearBackupCredentials();
-        this.showBackupDialog.set(false);
-      }
-    });
-    inject(DestroyRef).onDestroy(() => {
-      this.pendingBackup.set(null);
-      this.clearBackupCredentials();
-    });
-  }
-
-  private clearBackupCredentials(): void {
-    this.backupPin.set('');
-    this.backupPassphrase.set('');
-    this.backupConfirmation.set('');
-    this.revealBackupPassphrase.set(false);
-    this.revealBackupConfirmation.set(false);
-    this.pendingRestorePassphrase = '';
-    this.selectedBackupContents = '';
-    this.restoreConfirmationOpen.set(false);
-  }
-
-  closeBackupDelivery(): void {
-    if (this.deliveringBackup()) return;
-    this.pendingBackup.set(null);
-    this.deliveryError.set(null);
-    this.backupSharingOpened.set(false);
-    if (!this.appLock.locked())
-      queueMicrotask(() => this.createBackupButton()?.nativeElement.focus());
-  }
-
-  async deliverBackup(action: 'SAVE' | 'SHARE'): Promise<void> {
-    const backup = this.pendingBackup();
-    if (!backup || this.deliveringBackup() || this.appLock.locked()) return;
-    this.deliveringBackup.set(true);
-    this.deliveryError.set(null);
-    this.backupSharingOpened.set(false);
-    try {
-      if (action === 'SAVE') {
-        await this.backups.save(backup.fileName, backup.contents);
-        this.snackbar.show('Encrypted backup saved.');
-      } else {
-        const opened = await this.backups.share(backup.fileName, backup.contents);
-        if (!opened) return;
-        // Android resolves once the chooser is launched, not when a recipient finishes.
-        // Keep this recovery state in place while the selected app runs.
-        this.backupSharingOpened.set(true);
-        this.snackbar.show('Backup sharing opened. Finish saving in the selected app.', 'INFO');
-        return;
-      }
-      this.pendingBackup.set(null);
-    } catch (error: unknown) {
-      this.deliveryError.set(
-        error instanceof Error ? error.message : 'The backup could not be delivered. Try again.',
-      );
-    } finally {
-      this.deliveringBackup.set(false);
-      if (!this.pendingBackup() && !this.appLock.locked())
-        queueMicrotask(() => this.createBackupButton()?.nativeElement.focus());
-    }
-  }
 
   setTheme(theme: AppTheme): void {
     void this.themes.setTheme(theme);
@@ -453,10 +361,7 @@ export class SettingsPage {
       this.closeProtectedAction();
       return;
     }
-    if (this.showBackupDialog()) {
-      this.closeBackupDialog();
-      return;
-    }
+
     this.closePinForm();
   }
 
@@ -811,94 +716,8 @@ export class SettingsPage {
     );
   }
 
-  openCreateBackup(): void {
-    this.resetBackupDialog('CREATE');
-    this.showBackupDialog.set(true);
-  }
-
   exportMaskedCsv(): void {
     this.exporter.exportTransactions('CSV', 'ALL', this.store.transactions());
-  }
-
-  async openRestoreBackup(): Promise<void> {
-    try {
-      this.selectedBackupContents = await this.backups.chooseBackup();
-      this.resetBackupDialog('RESTORE');
-      this.showBackupDialog.set(true);
-    } catch (error: unknown) {
-      this.snackbar.show(
-        error instanceof Error ? error.message : 'The backup file could not be opened.',
-        'WARNING',
-      );
-    }
-  }
-
-  closeBackupDialog(): void {
-    if (this.processingBackup()) return;
-    this.showBackupDialog.set(false);
-    this.backupError.set(null);
-    this.backupSharingOpened.set(false);
-    this.clearBackupCredentials();
-  }
-
-  async submitBackup(event: Event): Promise<void> {
-    event.preventDefault();
-    if (this.processingBackup() || this.pendingBackup()) return;
-    this.processingBackup.set(true);
-    this.backupError.set(null);
-    try {
-      const passphrase = this.backupPassphrase();
-      if (this.pin.hasPin() && !(await this.pin.verifyPin(this.backupPin()))) {
-        this.backupError.set('The application PIN is incorrect.');
-        return;
-      }
-      if (this.backupAction() === 'CREATE' && passphrase !== this.backupConfirmation()) {
-        this.backupError.set('The backup passphrases do not match.');
-        return;
-      }
-      if (this.backupAction() === 'RESTORE') {
-        this.pendingRestorePassphrase = passphrase;
-        this.restoreConfirmationOpen.set(true);
-        return;
-      }
-      if (this.backupAction() === 'CREATE') {
-        const backup = await this.backups.create(passphrase);
-        this.showBackupDialog.set(false);
-        this.clearBackupCredentials();
-        if (!this.appLock.locked()) this.pendingBackup.set(backup);
-        return;
-      }
-    } catch (error: unknown) {
-      this.backupError.set(
-        error instanceof Error ? error.message : 'The backup operation could not be completed.',
-      );
-    } finally {
-      this.processingBackup.set(false);
-    }
-  }
-
-  async confirmRestoreBackup(): Promise<void> {
-    this.restoreConfirmationOpen.set(false);
-    this.processingBackup.set(true);
-    this.backupError.set(null);
-    try {
-      await this.backups.restore(this.selectedBackupContents, this.pendingRestorePassphrase);
-      this.clearBackupCredentials();
-      this.showBackupDialog.set(false);
-      const cleanupWarning = this.database.discoveryCleanupWarning();
-      this.snackbar.show(
-        cleanupWarning ?? 'Backup restored. CardNest will reload now.',
-        cleanupWarning ? 'WARNING' : 'SUCCESS',
-      );
-      globalThis.setTimeout(() => globalThis.location.reload(), 900);
-    } catch (error: unknown) {
-      this.backupError.set(
-        error instanceof Error ? error.message : 'The backup operation could not be completed.',
-      );
-    } finally {
-      this.processingBackup.set(false);
-      this.pendingRestorePassphrase = '';
-    }
   }
 
   async confirmDeleteAllData(): Promise<void> {
@@ -981,16 +800,5 @@ export class SettingsPage {
       this.processingProtectedAction.set(false);
     }
     this.closeProtectedAction();
-  }
-
-  private resetBackupDialog(action: BackupAction): void {
-    this.backupAction.set(action);
-    this.backupPin.set('');
-    this.backupPassphrase.set('');
-    this.backupConfirmation.set('');
-    this.backupError.set(null);
-    this.revealBackupPassphrase.set(false);
-    this.revealBackupConfirmation.set(false);
-    this.restoreConfirmationOpen.set(false);
   }
 }

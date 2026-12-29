@@ -3,9 +3,7 @@
   [attr.aria-hidden]="
     showPinForm() ||
     walletSetupOpen() ||
-    showBackupDialog() ||
     protectedAction() ||
-    pendingBackup() ||
     bankTrackingConfirmationOpen() ||
     cashTrackingSetupOpen()
       ? 'true'
@@ -14,9 +12,7 @@
   [attr.inert]="
     showPinForm() ||
     walletSetupOpen() ||
-    showBackupDialog() ||
     protectedAction() ||
-    pendingBackup() ||
     bankTrackingConfirmationOpen() ||
     cashTrackingSetupOpen()
       ? ''
@@ -589,37 +585,10 @@
             <p>Encrypted backups protected by a separate passphrase.</p>
           </div>
         </div>
-        @if (legacyAndroidBackup) {
-          <div class="data-actions">
-            <button
-              class="btn btn-primary"
-              type="button"
-              [disabled]="!database.ready()"
-              (click)="openCreateBackup()"
-              #createBackupButton
-            >
-              <app-icon name="cloud_backup" /> Create encrypted backup</button
-            ><button
-              class="btn"
-              type="button"
-              [disabled]="!database.ready()"
-              (click)="openRestoreBackup()"
-            >
-              <app-icon name="cloud_restore" /> Restore backup
-            </button>
-          </div>
-          <p class="fine-print">
-            Save locally or share the encrypted file to an installed cloud-storage app. You can
-            restore from local storage or an Android document provider. Keep your backup passphrase
-            separately.
-          </p>
-        }
         <div class="data-actions">
-          @if (!legacyAndroidBackup) {
-            <a class="btn btn-primary" routerLink="/settings/backup">
-              <app-icon name="cloud_backup" /> Backup &amp; Restore
-            </a>
-          }
+          <a class="btn btn-primary" routerLink="/settings/backup">
+            <app-icon name="cloud_backup" /> Backup &amp; Restore
+          </a>
           <button class="btn" type="button" (click)="exportMaskedCsv()">
             <app-icon name="file_csv" /> Export masked CSV
           </button>
@@ -711,122 +680,6 @@
       </div>
     </form>
   </app-profile-modal>
-}
-
-@if (showBackupDialog()) {
-  <div class="pin-backdrop">
-    <section
-      class="panel pin-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="backup-dialog-title"
-    >
-      <div class="pin-heading">
-        <div>
-          <p class="eyebrow">Backup & data</p>
-          <h2 id="backup-dialog-title">
-            {{ backupAction() === 'CREATE' ? 'Create encrypted backup' : 'Restore backup' }}
-          </h2>
-        </div>
-        <button
-          class="pin-close"
-          type="button"
-          (click)="closeBackupDialog()"
-          aria-label="Close backup dialog"
-        >
-          <app-icon name="close" />
-        </button>
-      </div>
-      <form (submit)="submitBackup($event)">
-        @if (pin.hasPin()) {
-          <label
-            >Application PIN<input
-              type="password"
-              inputmode="numeric"
-              autocomplete="current-password"
-              maxlength="8"
-              [value]="backupPin()"
-              (input)="backupPin.set($any($event.target).value)"
-          /></label>
-        }
-        <label>
-          Backup passphrase
-          <span class="password-field">
-            <input
-              [type]="revealBackupPassphrase() ? 'text' : 'password'"
-              autocomplete="off"
-              minlength="8"
-              [value]="backupPassphrase()"
-              (input)="backupPassphrase.set($any($event.target).value)"
-            />
-            <button
-              type="button"
-              (click)="revealBackupPassphrase.set(!revealBackupPassphrase())"
-              [attr.aria-label]="
-                revealBackupPassphrase() ? 'Hide backup passphrase' : 'Show backup passphrase'
-              "
-            >
-              <app-icon [name]="revealBackupPassphrase() ? 'hide_credit' : 'show_credit'" />
-            </button>
-          </span>
-          <small>At least 8 characters. This cannot be recovered if forgotten.</small>
-        </label>
-        @if (backupAction() === 'CREATE') {
-          <label>
-            Confirm backup passphrase
-            <span class="password-field">
-              <input
-                [type]="revealBackupConfirmation() ? 'text' : 'password'"
-                autocomplete="off"
-                minlength="8"
-                [value]="backupConfirmation()"
-                (input)="backupConfirmation.set($any($event.target).value)"
-              />
-              <button
-                type="button"
-                (click)="revealBackupConfirmation.set(!revealBackupConfirmation())"
-                [attr.aria-label]="
-                  revealBackupConfirmation()
-                    ? 'Hide backup confirmation'
-                    : 'Show backup confirmation'
-                "
-              >
-                <app-icon [name]="revealBackupConfirmation() ? 'hide_credit' : 'show_credit'" />
-              </button>
-            </span>
-          </label>
-        }
-        @if (backupError(); as error) {
-          <p class="pin-error" role="alert">{{ error }}</p>
-        }
-        <div class="pin-actions">
-          <button class="btn" type="button" (click)="closeBackupDialog()">Cancel</button>
-          <button class="btn btn-primary" type="submit" [disabled]="processingBackup()">
-            {{
-              processingBackup()
-                ? 'Working…'
-                : backupAction() === 'CREATE'
-                  ? 'Create backup'
-                  : 'Restore data'
-            }}
-          </button>
-        </div>
-      </form>
-    </section>
-  </div>
-}
-
-@if (pendingBackup(); as backup) {
-  <app-backup-delivery-dialog
-    [filename]="backup.fileName"
-    [busy]="deliveringBackup()"
-    [canShare]="canShareBackup()"
-    [sharingOpened]="backupSharingOpened()"
-    [error]="deliveryError()"
-    (save)="deliverBackup('SAVE')"
-    (share)="deliverBackup('SHARE')"
-    (dismissed)="closeBackupDelivery()"
-  />
 }
 
 @if (showPinForm()) {
@@ -939,16 +792,6 @@
       </button>
     </div>
   </app-profile-modal>
-}
-
-@if (restoreConfirmationOpen()) {
-  <app-confirmation-dialog
-    title="Replace all CardNest data?"
-    message="Restoring this backup will replace the cards, transactions, settings, and history currently stored on this device."
-    confirmLabel="Restore backup"
-    (confirmed)="confirmRestoreBackup()"
-    (cancelled)="restoreConfirmationOpen.set(false)"
-  />
 }
 
 @if (deleteAllConfirmationOpen()) {

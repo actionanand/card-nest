@@ -1,103 +1,56 @@
 # CardNest Backup & Restore
 
-Open **Settings → Backup & data → Backup & Restore** on web or in the
-isolated Android candidate. The suite owns backup passwords, file delivery,
-restore review and Dropbox UI. CardNest supplies startup authorization, a
-SQLite snapshot and a guarded SQLite replacement. Angular stays zoneless.
+Open **Settings → Backup & data → Backup & Restore** in the browser or on Android. CardNest uses one zoneless Angular panel from the published Backup UI Suite. Install it with `npm install --save-exact @ng-ar/backup-ui@22.3.2` when updating the dependency. Use `npm ci` to install the committed dependency tree.
 
-| Layer                       | Published dependency                                                         |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| Direct npm dependency       | @ng-ar/backup-ui 22.3.1                                                      |
-| Transitive npm dependencies | @ng-ar/backup-core, @ng-ar/manual-backup and @ng-ar/dropbox-sync, all 22.3.1 |
-| Native bridge dependency    | io.github.actionanand.ar:dropbox-sync:1.6.0 from Maven Central               |
+| Layer          | Published dependency                                                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------- |
+| Direct npm     | `@ng-ar/backup-ui@22.3.2`                                                                                       |
+| Transitive npm | `@ng-ar/backup-core`, `@ng-ar/manual-backup` and `@ng-ar/dropbox-sync`, all at `22.3.2`                         |
+| Android        | `io.github.actionanand.ar:dropbox-sync:1.6.1` from Maven Central, with `sync-core` and `sync-crypto` at `1.6.1` |
 
-The Android candidate uses its own application ID
-(`com.actionanand.cardnest.app.backupvalidation`) and app-private SQLite
-database. It requires API 26. Android 7.0 and 7.1 devices cannot install it.
-The regular API 24 build keeps the prior local backup flow until the minimum
-SDK and production rollout receive separate approval.
+## Backup files and passwords
 
-## Default settings
+Manual Backup and Dropbox use the `.bkcn` extension. Both create compressed, password-encrypted backups and require authenticated encryption for restore. Manual Backup checks the filename allowlist before decoding. Supported ARDS formats and their original passwords remain valid for CardNest payloads. Historical CardNest `.cnbak` files are unsupported. The upgrade leaves existing files and Dropbox objects on their current storage.
 
-| Setting                              | Default                                                     |
-| ------------------------------------ | ----------------------------------------------------------- |
-| App and filename prefix              | CardNest                                                    |
-| Production and validation namespaces | cardnest and cardnest-test                                  |
-| Dropbox production directory         | /cardnest-managed-backups                                   |
-| Dropbox validation directory         | /cardnest-managed-test-backups                              |
-| New and historical extensions        | bkcn and cnbak                                              |
-| Password protection                  | Enabled for manual and Dropbox                              |
-| New password policy                  | 16–128 characters with weak-password rejection              |
-| Compression                          | On                                                          |
-| Initial schedule                     | Manual, 03:00, Sunday, connected                            |
-| Native retention target              | 2 in the managed directory, pending the native Dropbox host |
-| Browser and legacy transport         | 64 MiB stored and 64 MiB decoded                            |
-| Android manual file transport        | 256 MiB stored and decoded by default, up to 1 GiB each     |
+Manual and Dropbox credentials have independent scopes. New passwords use the configured 16–128 character policy and weak-password screening. Android can offer the library's biometric reset when an authorized CardNest session has enabled biometric unlocking and a supported biometric is enrolled. The native prompt grants one expiring authorization for the specific engine and operation. Dropbox password recovery can require destructive confirmation and review of eligible remote backups.
 
-Configuration lives in `src/environments`. Android manual file transport
-bounds bridge transfers. CardNest still materializes SQLite rows, JSON and
-Blobs in the WebView. Actual dataset capacity depends on device memory.
+## CardNest host responsibilities
 
-New suite snapshots omit the PIN verifier, device-specific unlock
-preferences, the sensitive card-secret store and its key, and pending SMS
-message payloads. SQLite retains the receiving device's PIN verifier and
-security preferences when restoring. CardNest restores ledgers, preferences
-and embedded receipt bytes in replace mode. Historical encrypted CardNest
-files use an import-only decoder and their original password.
+CardNest authorizes access with its application PIN and lock state, supplies SQLite backup and restore adapters, validates its own ledger schema and refreshes data after a committed replacement. The suite owns backup credentials and dialogs, compression and encryption, file naming, manual document delivery, Dropbox OAuth, transfers, history, scheduling, retention and restore consent.
+
+The host stores canonical data and inline JPEG receipts in its SQLite tables. Replace runs with SQLite constraints, cancellation, a revision fence and authorization checks before commit. The receiving device keeps its PIN verifier, biometric and lock preferences, and device-bound key. Backups exclude the sensitive card-secret store, full card credentials and unreviewed SMS content. Merge is unavailable. A snapshot with missing receipt bytes cannot serve as a valid restore.
+
+Android Manual Backup uses `nativeFiles: {}`. The published bridge stages and streams fixed-size chunks with separate 256 MiB limits for stored and decoded bytes. Its Angular `BackupDataAdapter` still supplies and receives a Blob. CardNest's WebView adapter materializes SQLite JSON and parses that JSON during restore, so WebView memory remains a capacity constraint. Native Dropbox uses the Maven `FileBackupDataAdapter` directly with its own SQLite connection and separate 256 MiB limits. It reads ledger rows incrementally. The browser applies separate 64 MiB limits to the stored and decoded data.
 
 ## Dropbox registration
 
-Production Dropbox stays disabled. Use a separate Dropbox **App Folder**
-application and an isolated browser profile with synthetic records. The
-registration needs account info read, file metadata read, and file content
-read/write. Register the exact callback URL for the validation target.
+Production Dropbox remains disabled pending authorized live testing. Configure a Dropbox **App Folder** app with CardNest as the assigned folder name and grant account-info read, file metadata read, and file content read/write. These are dedicated managed directories relative to the authorized App Folder.
 
-- Hosted validation uses `https://actionanand.github.io/card-nest/dropbox/callback`.
-- Local validation uses `http://localhost:3028/dropbox/callback`.
+| Environment                          | Namespace       | Managed directory                |
+| ------------------------------------ | --------------- | -------------------------------- |
+| Production                           | `cardnest`      | `/cardnest-managed-backups`      |
+| Hosted pilot and isolated validation | `cardnest-test` | `/cardnest-managed-test-backups` |
 
-GitHub Actions continues to pass the public Dropbox App key in
-`DROPBOX_APP_KEY`. Run `npm run configure:dropbox` to substitute the
-placeholder in the eligible environment files. The browser integration runs
-while an eligible page is available. Native Dropbox registration,
-background synchronization and transactional restore need the app-native
-dataset adapter. The isolated Android build leaves Dropbox disabled.
+The browser uses the exact registered redirect URI. Hosted validation uses `https://actionanand.github.io/card-nest/dropbox/callback`. Local validation can use `http://localhost:3028/dropbox/callback`. Android uses the library manifest's `db-<app-key>` scheme generated at Capacitor sync. Use `npm run configure:dropbox` with the registered App Key in the existing CI environment variable. Never commit credentials or use the production registration in automated tests.
 
-## WSL2 Android validation build
+The browser must keep an eligible page open for scheduling. Android registers the host dataset in `Application.onCreate` and uses the library's WorkManager scheduling, network checks and foreground notifications. CardNest interrupts work on loss of host authorization. Unattended backups are available when CardNest has no application PIN. PIN-protected installations require an authorized session. Restore requires an active reviewed native session. Default scheduling is manual, with a 03:00 local time and connected network policy. The application retains two matching backups in the configured managed directory.
 
-Use a Linux-filesystem checkout, the repository's Node/npm versions,
-JDK 21 and Android SDK 36.
+## Android compatibility and review
+
+CardNest 1.3.0 requires Android 8.0 or API 26. Android 7.0 and 7.1 devices can keep their installed release. The new release is unavailable to those devices. Use an [Angular-supported WebView](https://angular.dev/reference/versions#browser-support). CardNest retains the production package ID, target and compile SDK 36, signing and versionCode automation.
+
+The isolated validation package `com.actionanand.cardnest.app.backupvalidation` has private app data and runs with Dropbox disabled and without SMS permissions. Use JDK 21, Android SDK 36, and the repository Node and npm versions in a Linux-filesystem checkout.
 
 ```sh
 nvm use
 test "$(node -p 'process.platform')" = linux
 npm ci
 npm run build:android:backup-validation
-npx cap add android   # once in a new checkout
+npx cap add android
 CARDNEST_BACKUP_VALIDATION=1 npx cap sync android
 node scripts/verify-backup-validation.mjs
-(cd android && ./gradlew --max-workers=2 testDebugUnitTest assembleDebug assembleRelease)
-sha256sum android/app/build/outputs/apk/debug/app-debug.apk
+(cd android && ./gradlew --max-workers=2 testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)
+(cd android && ./gradlew -I ../scripts/verify-backup-maven.gradle verifyBackupMaven)
 ```
 
-The isolated app asks for synthetic-data consent. It uses the Android
-document picker with the published native manual transport. Manual
-biometric reset uses CardNest's existing unlock preference and the Maven
-system prompt. The native grant expires and can only be used once. Dropbox
-and manual backup passwords have independent scopes.
-
-## Device and release gates
-
-- Check the package ID, Android API and active WebView before installing on
-  a dedicated test device or profile.
-- Verify document picker cancellations, process and WebView recreation,
-  authorized restore, stale-review rejection and receipt bytes. Exercise
-  the requested large datasets and record time, memory and disk use.
-- Exercise physical biometrics, including failure, cancellation, expiry,
-  app lock and preference changes.
-- Restore representative historical backups, exercise authorized live
-  Dropbox on the isolated registration, and confirm destructive resets
-  require confirmation.
-- Validate a production-signed in-place upgrade and obtain separate
-  approval before raising the production minimum SDK or enabling Dropbox.
-
-See the [CardNest validation report](BACKUP_VALIDATION.md) for the executed checks and APK hashes.
+For executed results, native device commands and release gates, see the [CardNest validation report](BACKUP_VALIDATION.md).

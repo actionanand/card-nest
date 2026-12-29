@@ -15,7 +15,7 @@ concurrency:
 
 env:
   DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-  MIN_SDK_VERSION: 24
+  MIN_SDK_VERSION: 26
   COMPILE_SDK_VERSION: 36
   TARGET_SDK_VERSION: 36
   RELEASE_BASENAME: card-nest-release
@@ -75,8 +75,8 @@ jobs:
       - name: Verify R8 release configuration
         shell: bash
         run: |
-          grep -Fq 'com.android.tools.build:gradle:9.0.1' android/build.gradle
-          grep -Fq 'com.android.tools.build:gradle:9.0.1' android/capacitor-cordova-android-plugins/build.gradle
+          grep -Fq 'com.android.tools.build:gradle:9.3.1' android/build.gradle
+          grep -Fq 'com.android.tools.build:gradle:9.3.1' android/capacitor-cordova-android-plugins/build.gradle
           if grep -R -Eq "com\.android\.tools\.build:gradle:(8\.|7\.)" node_modules/@capacitor node_modules/@capacitor-community --include='build.gradle'; then
             echo 'A Capacitor Android module still uses an older Android Gradle plugin.'
             exit 1
@@ -87,7 +87,7 @@ jobs:
               exit 1
             fi
           done < <(grep -Rl "apply plugin: 'kotlin-android'" node_modules/@capacitor --include='build.gradle')
-          grep -Fq 'gradle-9.1.0-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fq 'gradle-9.5.0-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
           grep -Eq 'minifyEnabled[[:space:]]+true' android/app/build.gradle
           grep -Eq 'shrinkResources[[:space:]]+true' android/app/build.gradle
           grep -Fq "proguard-android-optimize.txt" android/app/build.gradle

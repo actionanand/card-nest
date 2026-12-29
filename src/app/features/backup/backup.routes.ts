@@ -2,9 +2,12 @@ import { inject } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
 import type { Routes } from '@angular/router';
 import { provideBackup } from '@ng-ar/backup-ui';
-import { CARDNEST_APP_NAME, backupFile } from '../../../environments/dropbox.config';
+import {
+  CARDNEST_APP_NAME,
+  backupFile,
+  backupPasswordPolicy,
+} from '../../../environments/dropbox.config';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
-import { decodeLegacyBackup } from '../../core/services/legacy-backup-decode';
 import { CardNestBackup } from './card-nest-backup';
 import { BackupPage } from './backup';
 
@@ -21,18 +24,19 @@ export function backupRoutes(): Routes {
         adapter: inject(CardNestBackup),
         initialHostAccess: false,
         manual: {
-          passwordPolicy: environment?.passwordPolicy,
+          passwordPolicy: backupPasswordPolicy,
+          passwordProtection: true,
+          requireEncryptedRestore: true,
+          compressionEnabled: true,
+          restoreExtensions: [backupFile.extension],
           nativeFiles: {},
-          legacyExtensions: backupFile.legacyExtensions,
-          legacyDecode: decodeLegacyBackup,
         },
         dropbox:
-          environment?.enabled && Capacitor.getPlatform() === 'web' ? environment : undefined,
+          environment?.enabled && ['web', 'android'].includes(Capacitor.getPlatform())
+            ? environment
+            : undefined,
       }),
-      children: [
-        { path: '', pathMatch: 'full', component: BackupPage },
-        { path: 'callback', component: BackupPage },
-      ],
+      component: BackupPage,
     },
   ];
 }
