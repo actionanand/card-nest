@@ -16,9 +16,25 @@ The four official npm registry archives match the reviewed upstream manifest. Th
 | `sync-core-1.6.2.jar`            | `a36ec2e91659f847270d6f2e58f6fe31724fd9f8962dfc7cc2874d8860f13fa2` |
 | `sync-crypto-1.6.2.jar`          | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` |
 
-The clean Linux install and registry audit verified 823 signatures and 233 attestations. The initial upgrade run passed all 1,259 Angular tests across 76 suites and Angular lint. The CardNest Android and SMS workflows cover the upgrade branch.
+The clean Linux install and registry audit verified 823 signatures and 233 attestations. The upgrade passed all 1,259 Angular tests in 76 suites, Angular lint, the production web build and web SMS isolation. On desktop and mobile, Chromium passed the scoped AXE scans and created and restored the encrypted compressed .bkcn archive. The browser also restored an Android archive from the previous release. The CardNest Android and SMS workflows cover the upgrade branch.
 
 The upstream 22.3.4 fixture passed all six document-lifecycle cases, recovered waiting-notification reconciliation and dismissal, host authorization retirement, interrupted-transfer recovery and WorkManager execution with synthetic data. Maven 1.6.2 owns the waiting-notification observer and its backoff. CardNest keeps its existing host authorization and SQLite responsibilities. [Pinned upstream fixture run](https://github.com/actionanand/angular-lib-demo/actions/runs/52816446748), [Maven release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.2).
+
+Review this feature branch from a Linux-filesystem checkout with the repository's Node and npm versions.
+
+```sh
+git fetch origin feature/backup-ui-22-3-4
+git switch feature/backup-ui-22-3-4
+git pull --ff-only origin feature/backup-ui-22-3-4
+git rev-parse HEAD
+git ls-remote origin refs/heads/feature/backup-ui-22-3-4
+git status --short
+git diff --check 1ce7d8fec91a8a6c4f599bab90cfd63bf93df6c7..HEAD
+nvm use
+test "$(node -p process.platform)" = linux
+npm ci
+npm ls @ng-ar/backup-ui @ng-ar/backup-core @ng-ar/manual-backup @ng-ar/dropbox-sync
+```
 
 ## Historical 22.3.3 and Maven 1.6.1 evidence
 
