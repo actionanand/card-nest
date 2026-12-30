@@ -1770,7 +1770,10 @@ export class ConsumerWalletService {
       );
       const alreadyReversed =
         Number(reversedRow?.reversed ?? 0) + (reversedByFundedLoad.get(origin.id) ?? 0);
-      const fundedPrincipal = origin.loadedAmountMinor ?? origin.amountMinor;
+      const fundedPrincipal = Math.min(
+        origin.loadedAmountMinor ?? origin.amountMinor,
+        origin.debitAmountMinor ?? origin.amountMinor,
+      );
       const reversedMinor = Math.min(overlap, Math.max(0, fundedPrincipal - alreadyReversed));
       if (!reversedMinor) continue;
       reversals.push({

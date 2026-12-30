@@ -171,7 +171,7 @@ interface NativeSms {
   disable(): Promise<ScanStatus>;
   cancel(): Promise<ScanStatus>;
   scanPage(): Promise<ScanStatus>;
-  beginScan(): Promise<void>;
+  beginScan(options?: { rescanHistory: boolean }): Promise<void>;
   catchUp(): Promise<void>;
   pending(): Promise<{ items: unknown[] }>;
   acknowledge(options: { ids: string[] }): Promise<void>;
@@ -1071,7 +1071,7 @@ export class SmsReviewService {
       this.status.set(status);
     }
   }
-  async scan(): Promise<void> {
+  async scan(rescanHistory = false): Promise<void> {
     if (this.busy()) return;
     this.assertUnlocked();
     this.busy.set(true);
@@ -1085,7 +1085,8 @@ export class SmsReviewService {
         );
         return;
       }
-      await native.beginScan();
+      if (rescanHistory) await native.beginScan({ rescanHistory });
+      else await native.beginScan();
       let more = true;
       while (more && !this.cancelled && !this.lock.locked() && this.lock.foreground()) {
         await this.handoff();
@@ -1435,6 +1436,7 @@ export class SmsReviewService {
     confirmed: boolean,
     existingTransactionId = '',
     identityConfirmed = false,
+    allowSeparate = false,
   ): Promise<void> {
     this.assertUnlocked();
     if (!confirmed) throw new Error('Review and explicitly confirm the FASTag funding debit.');
@@ -1503,6 +1505,18 @@ export class SmsReviewService {
         (!fundingSource || fundingSource.kind !== 'DEBIT' || fundingSource.archived)
       )
         throw new Error('Choose an active Bank/UPI source or credit card.');
+      const decisionPrefix = `FASTAG_TOPUP_FUNDED:${fastag.id}:`;
+      const decision = decisionPrefix + fundingSourceId;
+      if (parsed.eventTimeExplicit) {
+        const [sameCredit] = await tx.query<{ id: string }>(
+          'SELECT c.id FROM sms_candidates c JOIN sms_reconciliation r ON r.candidate_id=c.id ' +
+            "WHERE c.kind='FASTAG_TOPUP' AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND r.target_id IS NOT NULL " +
+            "AND substr(r.decision,1,length(?))=? AND json_extract(c.payload,'$.eventTimeExplicit')=1 " +
+            "AND json_extract(c.payload,'$.eventAt')=? AND json_extract(c.payload,'$.amountMinor')=? LIMIT 1",
+          [decisionPrefix, decisionPrefix, parsed.eventAt, parsed.amountMinor],
+        );
+        if (sameCredit) throw new Error('This FASTag credit is already linked to a funding debit.');
+      }
       let transaction: CardTransaction;
       if (existingTransactionId) {
         const [existingRow] = await tx.query<{ payload: string }>(
@@ -1519,12 +1533,20 @@ export class SmsReviewService {
           existing.transactionDate !== parsed.eventDate
         )
           throw new Error('Choose a matching existing source debit for this FASTag top-up.');
-        transaction = {
-          ...existing,
-          paymentMethod: 'WALLET_LOADING',
-          updatedAt: new Date().toISOString(),
-        };
+        transaction =
+          existing.paymentMethod === 'WALLET_LOADING'
+            ? existing
+            : { ...existing, paymentMethod: 'WALLET_LOADING', updatedAt: new Date().toISOString() };
       } else {
+        const [possibleDebit] = await tx.query<{ id: string }>(
+          "SELECT id FROM card_transactions WHERE type='PURCHASE' AND amount_minor=? AND currency_code='INR' " +
+            "AND transaction_date=? AND COALESCE(card_id,json_extract(payload,'$.cardId'))=? LIMIT 1",
+          [debitAmountMinor, parsed.eventDate, fundingSourceId],
+        );
+        if (possibleDebit && !allowSeparate)
+          throw new Error(
+            'Review the possible existing funding debit. Link it or confirm a separate debit.',
+          );
         const timestamp = new Date().toISOString();
         transaction = {
           id: `fastag-funding-sms-${parsed.id}`,
@@ -1549,14 +1571,18 @@ export class SmsReviewService {
         loadedAmountMinor: parsed.amountMinor,
       });
       const now = new Date().toISOString();
-      const decision = `FASTAG_TOPUP_FUNDED:${fastag.id}:${fundingSourceId}`;
-      await this.resolveSmsCandidate(tx, candidate.id, 'IMPORTED', {
-        targetId: saved.transaction.id,
-        table: 'card_transactions',
-        decision,
-        amountMinor: parsed.amountMinor,
-        at: now,
-      });
+      await this.resolveSmsCandidate(
+        tx,
+        candidate.id,
+        existingTransactionId ? 'MATCHED_EXISTING' : 'IMPORTED',
+        {
+          targetId: saved.transaction.id,
+          table: 'card_transactions',
+          decision,
+          amountMinor: parsed.amountMinor,
+          at: now,
+        },
+      );
       return { transaction: saved.transaction, sources: saved.sources };
     });
     if (!result) {
@@ -2679,10 +2705,12 @@ export class SmsReviewService {
           ],
         );
       };
-      const assertUnclaimed = async (transactionId: string) => {
+      const assertUnclaimed = async (transactionId: string, allowFastagCredit = false) => {
         const [claimed] = await tx.query<{ id: string }>(
-          "SELECT id FROM sms_candidates WHERE transaction_id=? AND state IN ('IMPORTED','MATCHED_EXISTING') AND id<>?",
-          [transactionId, item.id],
+          "SELECT c.id FROM sms_candidates c WHERE c.transaction_id=? AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND c.id<>? " +
+            "AND NOT (?=1 AND c.kind='FASTAG_TOPUP' AND EXISTS (SELECT 1 FROM sms_reconciliation r " +
+            "WHERE r.candidate_id=c.id AND r.target_id=c.transaction_id AND r.decision GLOB 'FASTAG_TOPUP_FUNDED:*'))",
+          [transactionId, item.id, allowFastagCredit ? 1 : 0],
         );
         if (claimed) throw new Error('That entry is already linked to another message.');
       };
@@ -2748,7 +2776,7 @@ export class SmsReviewService {
             throw new Error(
               'The selected purchase no longer matches its currency, reference or timing. Review it again.',
             );
-          await assertUnclaimed(existing.id);
+          await assertUnclaimed(existing.id, existing.paymentMethod === 'WALLET_LOADING');
           targetId = linkedTransactionId = existing.id;
           state = 'MATCHED_EXISTING';
           if (approval.purpose === 'WALLET_LOADING' || hasAnnotationValues(annotation)) {

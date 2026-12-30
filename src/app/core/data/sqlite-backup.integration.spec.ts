@@ -898,71 +898,268 @@ describe('Durable first-run data, additive read migration and private portable b
       vi.unstubAllGlobals();
     }
   });
-  it('approves Bank SMS wallet loading through the real store atomically and idempotently', async () => {
-    await database.initialise();
-    const store = TestBed.inject(CardNestStore);
-    await store.initialisePreferences();
-    const wallets = TestBed.inject(ConsumerWalletService);
-    await wallets.initialise();
-    const bank = await store.addBankAccount({ institution: 'ICICI Bank', lastDigits: '419' });
-    const wallet = await wallets.registerWallet({ providerId: 'amazon-pay' });
-    const today = indiaTodayIso();
-    const item: SmsEvidence = {
-      id: 'a'.repeat(64),
-      providerId: 'synthetic-bank',
-      parserVersion: 3,
-      kind: 'BANK_DEBIT',
-      direction: 'DEBIT',
-      issuer: 'ICICI Bank',
-      accountDigits: '419',
-      amountMinor: 32000,
-      currency: 'INR',
-      eventDate: today,
-      eventAt: `${today}T10:00:00Z`,
-      receivedAt: Date.parse(`${today}T10:00:00Z`),
-      dateFallback: false,
-      evidence: 'Synthetic wallet funding',
-    };
-    await database.run(
-      "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES(?,?,?,?,'PENDING',?,'now')",
-      [item.id, item.providerId, item.eventAt, item.kind, JSON.stringify(item)],
-    );
-    const candidate: SmsCandidate = {
-      id: item.id,
-      kind: item.kind,
-      eventAt: item.eventAt,
-      state: 'PENDING',
-      item,
-    };
-    const review = TestBed.inject(SmsReviewService);
-    vi.spyOn(review, 'refresh').mockResolvedValue();
-    const approval = {
-      purpose: 'WALLET_LOADING' as const,
-      sourceId: bank.id,
-      amountMinor: 32000,
-      description: 'Synthetic wallet funding',
-      transactionDate: today,
-      walletLoading: { walletId: wallet.id, loadedAmountMinor: 30000 },
-      walletLoadingApproved: true,
-    };
-    await review.approveBank(candidate, approval);
-    await review.approveBank(candidate, approval);
-    await wallets.reloadFinancialHistory();
-    expect(count('card_transactions')).toBe(1);
-    expect(count('consumer_wallet_events')).toBe(1);
-    expect(count('sms_reconciliation')).toBe(1);
-    expect(wallets.balances().get(wallet.id)).toBe(30000);
-    expect(wallets.events()[0]).toMatchObject({
-      eventType: 'FUNDED_LOAD',
-      debitAmountMinor: 32000,
-      loadedAmountMinor: 30000,
-      feeMinor: 2000,
-      sourceTransactionId: `sms-${item.id}`,
-      fundingSourceId: bank.id,
-    });
-    expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(32000);
-    expect(rows('PRAGMA foreign_key_check')).toEqual([]);
-  });
+  it.each([
+    { providerId: 'amazon-pay', debit: 32000, credit: 30000 },
+    { providerId: 'upi-lite', debit: 30000, credit: 35000 },
+  ] as const)(
+    'approves Bank SMS wallet loading for $providerId atomically and idempotently',
+    async ({ providerId, debit, credit }) => {
+      await database.initialise();
+      const store = TestBed.inject(CardNestStore);
+      await store.initialisePreferences();
+      const wallets = TestBed.inject(ConsumerWalletService);
+      await wallets.initialise();
+      const bank = await store.addBankAccount({ institution: 'ICICI Bank', lastDigits: '419' });
+      const wallet = await wallets.registerWallet({ providerId });
+      const today = indiaTodayIso();
+      const item: SmsEvidence = {
+        id: 'a'.repeat(64),
+        providerId: 'synthetic-bank',
+        parserVersion: 3,
+        kind: 'BANK_DEBIT',
+        direction: 'DEBIT',
+        issuer: 'ICICI Bank',
+        accountDigits: '419',
+        amountMinor: debit,
+        currency: 'INR',
+        eventDate: today,
+        eventAt: `${today}T04:30:00Z`,
+        receivedAt: Date.parse(`${today}T04:30:00Z`),
+        eventTime: '10:00',
+        eventTimeExplicit: true,
+        dateFallback: false,
+        evidence: 'Synthetic wallet funding',
+      };
+      await database.run(
+        "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES(?,?,?,?,'PENDING',?,'now')",
+        [item.id, item.providerId, item.eventAt, item.kind, JSON.stringify(item)],
+      );
+      const candidate: SmsCandidate = {
+        id: item.id,
+        kind: item.kind,
+        eventAt: item.eventAt,
+        state: 'PENDING',
+        item,
+      };
+      const review = TestBed.inject(SmsReviewService);
+      vi.spyOn(review, 'refresh').mockResolvedValue();
+      const approval = {
+        purpose: 'WALLET_LOADING' as const,
+        sourceId: bank.id,
+        amountMinor: debit,
+        description: 'Synthetic wallet funding',
+        transactionDate: today,
+        walletLoading: { walletId: wallet.id, loadedAmountMinor: credit },
+        walletLoadingApproved: true,
+      };
+      await review.approveBank(candidate, approval);
+      await review.approveBank(candidate, approval);
+      await wallets.reloadFinancialHistory();
+      expect(count('card_transactions')).toBe(1);
+      expect(count('consumer_wallet_events')).toBe(1);
+      expect(count('sms_reconciliation')).toBe(1);
+      expect(wallets.balances().get(wallet.id)).toBe(credit);
+      expect(wallets.events()[0]).toMatchObject({
+        eventType: 'FUNDED_LOAD',
+        debitAmountMinor: debit,
+        loadedAmountMinor: credit,
+        sourceTransactionId: `sms-${item.id}`,
+        fundingSourceId: bank.id,
+      });
+      expect(wallets.events()[0].feeMinor).toBeUndefined();
+      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit);
+      if (providerId === 'upi-lite') {
+        await store.enableBankTracking({ [bank.id]: 50000 });
+        const preview = await wallets.previewUpiLiteReturn({
+          id: 'synthetic-independent-upi-return',
+          bankSourceId: bank.id,
+          walletId: wallet.id,
+          amountMinor: credit,
+          eventDate: today,
+          eventTime: '11:00',
+        });
+        expect(preview).toMatchObject({
+          fundedPrincipalReversalMinor: 30000,
+          nonFundedReturnMinor: 5000,
+          remainingWalletBalanceMinor: 0,
+        });
+      }
+      expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+    },
+  );
+  it.each([
+    { debit: 29391, credit: 30000, first: 'debit', funding: 'card' },
+    { debit: 33000, credit: 30000, first: 'credit', funding: 'bank' },
+    { debit: 30000, credit: 30000, first: 'debit', funding: 'card' },
+    { debit: 30000, credit: 35000, first: 'credit', funding: 'card' },
+  ] as const)(
+    'reconciles FASTag SMS $funding funding of $debit and wallet credit of $credit ($first first)',
+    async ({ debit, credit, first, funding }) => {
+      await database.initialise();
+      const store = TestBed.inject(CardNestStore);
+      await store.initialisePreferences();
+      const wallets = TestBed.inject(ConsumerWalletService);
+      await wallets.initialise();
+      const card = await installWalletLoadTestCard(store);
+      const bank = await store.addBankAccount({ institution: 'Synthetic Bank', lastDigits: '419' });
+      const sourceId = funding === 'bank' ? bank.id : card.id;
+      const fastagSource = {
+        id: 'fastag-sms-example',
+        nickname: 'Synthetic FASTag',
+        kind: 'FASTAG' as const,
+        institution: 'HDFC Bank',
+        vehicleNumber: 'TN00ZZ0001',
+        fastagId: '99900000000001',
+        noLimit: false,
+        balanceMinor: 0,
+        autoLoad: false,
+        archived: false,
+      };
+      await wallets.saveFastagWallet(fastagSource);
+      const wallet = wallets.fastagWallets()[0];
+      const review = TestBed.inject(SmsReviewService);
+      vi.spyOn(review, 'refresh').mockResolvedValue();
+
+      const eventDate = indiaTodayIso();
+      const stageCandidate = async (
+        fingerprint: string,
+        kind: SmsEvidence['kind'],
+        amountMinor: number,
+        identity: Partial<SmsEvidence>,
+      ): Promise<SmsCandidate> => {
+        const isCredit = kind === 'FASTAG_TOPUP';
+        const eventAt = isCredit ? eventDate + 'T06:30:04Z' : eventDate + 'T06:30:00Z';
+        const item: SmsEvidence = {
+          id: fingerprint.repeat(64),
+          providerId: 'synthetic-' + fingerprint,
+          parserVersion: 5,
+          kind,
+          amountMinor,
+          currency: 'INR',
+          eventDate,
+          eventAt,
+          receivedAt: Date.parse(eventAt),
+          eventTime: isCredit ? '12:00:04' : '12:00:00',
+          eventTimeExplicit: true,
+          dateFallback: false,
+          evidence: 'Synthetic FASTag funding',
+          ...identity,
+        };
+        await database.run(
+          "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES(?,?,?,?,'PENDING',?,'now')",
+          [item.id, item.providerId, item.eventAt, item.kind, JSON.stringify(item)],
+        );
+        return { id: item.id, kind: item.kind, eventAt: item.eventAt, state: 'PENDING', item };
+      };
+      const debitCandidate = await stageCandidate(
+        'a',
+        funding === 'bank' ? 'BANK_DEBIT' : 'PURCHASE',
+        debit,
+        funding === 'bank'
+          ? { issuer: bank.institution, accountDigits: bank.lastDigits, direction: 'DEBIT' }
+          : { issuer: card.issuerName, cardDigits: card.lastDigits, merchant: 'CRED_FASTAG' },
+      );
+      const creditIdentity = { issuer: fastagSource.institution, fastagId: fastagSource.fastagId };
+      const creditCandidate = await stageCandidate('b', 'FASTAG_TOPUP', credit, creditIdentity);
+      const walletLoading = { walletId: wallet.id, loadedAmountMinor: credit };
+      const approveDebit = (existingId = '') =>
+        funding === 'bank'
+          ? review.approveBank(debitCandidate, {
+              purpose: 'WALLET_LOADING',
+              sourceId,
+              amountMinor: debit,
+              description: 'Synthetic wallet funding',
+              transactionDate: eventDate,
+              existingId,
+              walletLoading,
+              walletLoadingApproved: true,
+            })
+          : review.approve(
+              debitCandidate,
+              sourceId,
+              debit,
+              'CRED_FASTAG',
+              existingId,
+              'PENDING',
+              false,
+              '',
+              0,
+              { walletLoading, walletLoadingApproved: true },
+            );
+      const approveCredit = (existingId = '', candidate = creditCandidate) =>
+        review.approveFastagTopup(candidate, fastagSource.id, sourceId, debit, true, existingId);
+      const approveFirst = first === 'debit' ? approveDebit : approveCredit;
+      const approveSecond = first === 'debit' ? approveCredit : approveDebit;
+
+      await database.run(
+        "CREATE TRIGGER fail_sms_fastag_audit BEFORE INSERT ON sms_reconciliation BEGIN SELECT RAISE(ABORT,'synthetic SMS audit failure'); END",
+      );
+      await expect(approveFirst()).rejects.toThrow('synthetic SMS audit failure');
+      expect(count('card_transactions')).toBe(0);
+      expect(count('consumer_wallet_events')).toBe(0);
+      expect(count('sms_reconciliation')).toBe(0);
+      expect(rows('SELECT state FROM sms_candidates ORDER BY id')).toEqual([
+        { state: 'PENDING' },
+        { state: 'PENDING' },
+      ]);
+      await database.run('DROP TRIGGER fail_sms_fastag_audit');
+
+      await approveFirst();
+      const [transaction] = await database.query<{ id: string; amount_minor: number }>(
+        'SELECT id,amount_minor FROM card_transactions',
+      );
+      expect(transaction.amount_minor).toBe(debit);
+      expect(count('sms_reconciliation')).toBe(1);
+      await wallets.reloadFinancialHistory();
+      expect(wallets.balances().get(wallet.id)).toBe(credit);
+
+      await expect(approveSecond()).rejects.toThrow(/possible existing/i);
+      const transactionId = transaction.id;
+      await approveSecond(transactionId);
+      await approveFirst();
+      await approveSecond(transactionId);
+      const duplicateCredit = await stageCandidate('c', 'FASTAG_TOPUP', credit, creditIdentity);
+      await expect(approveCredit(transactionId, duplicateCredit)).rejects.toThrow(
+        'This FASTag credit is already linked',
+      );
+      expect(rows('SELECT id,amount_minor FROM card_transactions')).toEqual([transaction]);
+      expect(rows('SELECT target_id FROM sms_reconciliation ORDER BY candidate_id')).toEqual([
+        { target_id: transactionId },
+        { target_id: transactionId },
+      ]);
+      expect(
+        rows(
+          'SELECT event_type,amount_minor,balance_delta_minor,debit_amount_minor,loaded_amount_minor,fee_minor FROM consumer_wallet_events WHERE wallet_id=?',
+          [wallet.id],
+        ),
+      ).toEqual([
+        {
+          event_type: 'FUNDED_LOAD',
+          amount_minor: credit,
+          balance_delta_minor: credit,
+          debit_amount_minor: debit,
+          loaded_amount_minor: credit,
+          fee_minor: null,
+        },
+      ]);
+      await wallets.reloadFinancialHistory();
+      expect(wallets.balances().get(wallet.id)).toBe(credit);
+      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit);
+
+      await recordApprovedWalletPurchase(wallets, {
+        id: 'synthetic-toll-after-sms-load',
+        walletId: wallet.id,
+        amountMinor: 10000,
+        eventDate,
+        eventTime: '12:01:00',
+        categoryId: 'other',
+        merchant: 'Synthetic toll plaza',
+      });
+      expect(wallets.balances().get(wallet.id)).toBe(credit - 10000);
+      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit);
+      expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+    },
+  );
   it('persists Add-On attribution on the primary account through archive, backup, and retention', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);

@@ -73,6 +73,12 @@ describe('SMS approved import integrity', () => {
     balances: signal(new Map<string, number>()),
     reloadFinancialHistory: vi.fn().mockResolvedValue(undefined),
   };
+  function walletStore() {
+    const actual = TestBed.runInInjectionContext(() => new CardNestStore());
+    actual.cards.set(store.cards());
+    actual.paymentSources.set(sources());
+    return actual;
+  }
   const store = {
     cards: signal([card]),
     paymentSources: sources,
@@ -89,116 +95,18 @@ describe('SMS approved import integrity', () => {
         ]);
       sources.set(wallets);
     },
-    saveSmsFastagFunding: async (
+    saveSmsFastagFunding: (
       tx: DatabaseSession,
       transaction: CardTransaction,
       input: WalletLoadingDetails,
-    ) => {
-      await tx.run(
-        'INSERT INTO card_transactions(id,card_id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES(?,NULL,?,?,?,?,?,?,?,?)',
-        [
-          transaction.id,
-          transaction.categoryId,
-          transaction.type,
-          transaction.amountMinor,
-          transaction.currencyCode,
-          transaction.transactionDate,
-          JSON.stringify(transaction),
-          transaction.createdAt,
-          transaction.updatedAt,
-        ],
-      );
-      await store.saveApprovedWalletLoad(tx, transaction, input);
-      return { transaction, sources: sources() };
-    },
+    ) => walletStore().saveSmsFastagFunding(tx, transaction, input),
     acceptCommittedStatement: vi.fn(),
     acceptCommittedTransfer: vi.fn(),
-    saveApprovedWalletLoad: async (
+    saveApprovedWalletLoad: (
       tx: DatabaseSession,
       transaction: CardTransaction,
       input: WalletLoadingDetails,
-    ) => {
-      if (transaction.type !== 'PURCHASE' || transaction.paymentMethod !== 'WALLET_LOADING')
-        throw new Error('Invalid wallet load transaction.');
-      const now = new Date().toISOString();
-      const fundedMinor = Math.min(input.loadedAmountMinor, transaction.amountMinor);
-      const promotionalMinor = Math.max(0, input.loadedAmountMinor - transaction.amountMinor);
-      const event: ConsumerWalletEvent = {
-        id: `sms-wallet-load-${transaction.id}`,
-        walletId: input.walletId,
-        eventType: 'FUNDED_LOAD',
-        eventDate: transaction.transactionDate,
-        eventTime: transaction.transactionTime,
-        amountMinor: fundedMinor,
-        balanceDeltaMinor: fundedMinor,
-        debitAmountMinor: transaction.amountMinor,
-        loadedAmountMinor: input.loadedAmountMinor,
-        feeMinor: transaction.amountMinor - fundedMinor,
-        fundingSourceKind: store.cards().some((card) => card.id === transaction.cardId)
-          ? 'CARD'
-          : 'BANK',
-        fundingSourceId: transaction.cardId,
-        sourceTransactionId: transaction.id,
-        fundingCategoryId: transaction.categoryId,
-        merchant: transaction.merchant,
-        createdAt: now,
-        updatedAt: now,
-      };
-      await tx.run(
-        `INSERT INTO consumer_wallet_events(id,wallet_id,event_type,event_date,event_time,amount_minor,balance_delta_minor,debit_amount_minor,loaded_amount_minor,fee_minor,funding_source_kind,funding_source_id,source_transaction_id,funding_category_id,merchant,payload,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          event.id,
-          event.walletId,
-          event.eventType,
-          event.eventDate,
-          event.eventTime ?? null,
-          event.amountMinor,
-          event.balanceDeltaMinor,
-          event.debitAmountMinor,
-          event.loadedAmountMinor,
-          event.feeMinor,
-          event.fundingSourceKind,
-          event.fundingSourceId,
-          event.sourceTransactionId,
-          event.fundingCategoryId,
-          event.merchant ?? null,
-          JSON.stringify(event),
-          now,
-          now,
-        ],
-      );
-      if (promotionalMinor > 0) {
-        const promo: ConsumerWalletEvent = {
-          id: `wallet-load-promo:${transaction.id}`,
-          walletId: input.walletId,
-          eventType: 'PROMOTIONAL_CREDIT',
-          eventDate: transaction.transactionDate,
-          amountMinor: promotionalMinor,
-          balanceDeltaMinor: promotionalMinor,
-          sourceTransactionId: transaction.id,
-          memo: 'Promotional FASTag or wallet bonus',
-          createdAt: now,
-          updatedAt: now,
-        };
-        await tx.run(
-          'INSERT INTO consumer_wallet_events(id,wallet_id,event_type,event_date,event_time,amount_minor,balance_delta_minor,source_transaction_id,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-          [
-            promo.id,
-            promo.walletId,
-            promo.eventType,
-            promo.eventDate,
-            null,
-            promo.amountMinor,
-            promo.balanceDeltaMinor,
-            promo.sourceTransactionId,
-            JSON.stringify(promo),
-            now,
-            now,
-          ],
-        );
-      }
-    },
+    ) => walletStore().saveApprovedWalletLoad(tx, transaction, input),
   };
   function rows<T extends Record<string, unknown>>(
     statement: string,
@@ -317,7 +225,7 @@ describe('SMS approved import integrity', () => {
     sql.close();
     vi.restoreAllMocks();
   });
-  it('requires explicit funding confirmation and records a FASTAG top-up once with promotional credit', async () => {
+  it('requires explicit funding confirmation and records the confirmed FASTag debit and credit once', async () => {
     const bank: PaymentSource = {
       id: 'fastag-topup-bank',
       nickname: 'Synthetic Bank',
@@ -389,10 +297,7 @@ describe('SMS approved import integrity', () => {
       rows(
         'SELECT event_type,amount_minor,balance_delta_minor FROM consumer_wallet_events ORDER BY event_type',
       ),
-    ).toEqual([
-      { event_type: 'FUNDED_LOAD', amount_minor: 30000, balance_delta_minor: 30000 },
-      { event_type: 'PROMOTIONAL_CREDIT', amount_minor: 5000, balance_delta_minor: 5000 },
-    ]);
+    ).toEqual([{ event_type: 'FUNDED_LOAD', amount_minor: 35000, balance_delta_minor: 35000 }]);
     expect(
       JSON.parse(String(rows('SELECT payload FROM card_transactions')[0]['payload'])),
     ).toMatchObject({ cardId: bank.id, paymentMethod: 'WALLET_LOADING', amountMinor: 30000 });
@@ -412,7 +317,7 @@ describe('SMS approved import integrity', () => {
       service.approveFastagTopup(candidate, fastag.id, bank.id, 30000, true),
     ]);
     expect(count('card_transactions')).toBe(1);
-    expect(count('consumer_wallet_events')).toBe(2);
+    expect(count('consumer_wallet_events')).toBe(1);
     expect(savedReconciliation(candidate.id)).toMatchObject({
       id: audit['id'],
       target_id: audit['target_id'],
@@ -579,7 +484,7 @@ describe('SMS approved import integrity', () => {
     });
   });
 
-  it('approves a Bank SMS Wallet Loading once with the full debit, loaded principal and included fee', async () => {
+  it('approves a Bank SMS Wallet Loading once with the full debit and independent wallet credit', async () => {
     const bank: PaymentSource = {
       id: 'sms-bank',
       nickname: 'Everyday',
@@ -663,7 +568,7 @@ describe('SMS approved import integrity', () => {
     ).toMatchObject({
       amount_minor: 30000,
       loaded_amount_minor: 30000,
-      fee_minor: 2000,
+      fee_minor: null,
       source_transaction_id: debit.id,
     });
     expect(rows('PRAGMA foreign_key_check')).toEqual([]);
@@ -683,7 +588,7 @@ describe('SMS approved import integrity', () => {
       amount_minor: 32000,
     });
     expect(rows('SELECT amount_minor,fee_minor FROM consumer_wallet_events')).toEqual([
-      { amount_minor: 30000, fee_minor: 2000 },
+      { amount_minor: 30000, fee_minor: null },
     ]);
   });
   it('applies a restored bank debit once and rolls the balance back on a failed audit write', async () => {
@@ -990,12 +895,12 @@ describe('SMS approved import integrity', () => {
       )[0],
     ).toMatchObject({
       amount_minor: 40000,
-      fee_minor: 5000,
+      fee_minor: null,
       funding_source_kind: 'CARD',
       source_transaction_id: debit.id,
     });
   });
-  it('rejects unapproved card Wallet Loading and records approved promotional excess once', async () => {
+  it('rejects unapproved card Wallet Loading and records a larger confirmed wallet credit once', async () => {
     const candidate = stage(evidence());
     const wallet: ConsumerWallet = {
       id: 'sms-card-load-wallet',
@@ -1035,13 +940,10 @@ describe('SMS approved import integrity', () => {
       walletLoadingApproved: true,
     });
     expect(count('card_transactions')).toBe(1);
-    expect(count('consumer_wallet_events')).toBe(2);
+    expect(count('consumer_wallet_events')).toBe(1);
     expect(
       rows('SELECT event_type,amount_minor FROM consumer_wallet_events ORDER BY event_type'),
-    ).toEqual([
-      { event_type: 'FUNDED_LOAD', amount_minor: 45000 },
-      { event_type: 'PROMOTIONAL_CREDIT', amount_minor: 1 },
-    ]);
+    ).toEqual([{ event_type: 'FUNDED_LOAD', amount_minor: 45001 }]);
     expect(count('sms_reconciliation')).toBe(1);
   });
   it('dismisses durably with exact Undo and guards against concurrent resolution and repeated Undo', async () => {

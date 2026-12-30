@@ -112,6 +112,7 @@ class SmsQueue(private val context: Context) : SQLiteOpenHelper(context, "sms-di
       put("amountDueMinor", r.amountDueMinor)
       put("dueDate", r.dueDate); put("evidence", r.evidence)
       put("eventTime", r.eventTime); put("timeZone", r.timeZone); put("cardNetwork", r.cardNetwork)
+      put("cardProduct", r.cardProduct)
       put("confidence", r.confidence); put("earnedForPeriod", r.earnedForPeriod); put("statementDate", r.statementDate)
       put("balancePosition", r.balancePosition)
       put("standingInstructionReference", r.standingInstructionReference)

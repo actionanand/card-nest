@@ -11,7 +11,7 @@ import java.util.Locale
 
 /** Offline discovery only. A result is evidence, never permission to write money. */
 object SmsTransactionParser {
-  const val PARSER_VERSION = 4
+  const val PARSER_VERSION = 5
   enum class Kind {
     PURCHASE, BANK_DEBIT, BANK_CREDIT, BANK_TRANSFER, CARD_PAYMENT_RECEIVED, PAYMENT_INITIATED,
     CASHBACK, REFUND, PLUXEE_TOPUP, PLUXEE_PURCHASE, PLUXEE_FEE, FASTAG_TOLL, FASTAG_TOPUP,
@@ -39,7 +39,7 @@ object SmsTransactionParser {
     val counterpartyAccountMask: String? = null,
     val fastagId: String? = null, val paymentChannel: String? = null,
     val eventTimeFromReceipt: Boolean = false,
-    val nativeMessageDigest: String = ""
+    val nativeMessageDigest: String = "", val cardProduct: String? = null
   )
   private data class AccountIdentifier(val suffix: String, val mask: String)
 
@@ -69,7 +69,7 @@ object SmsTransactionParser {
   private fun rx(s: String) = Regex(s, RegexOption.IGNORE_CASE)
   private const val DATE_TIME = "\\b(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/][0-9]{1,2}[-/](?:[0-9]{4}|[0-9]{2})|[0-9]{1,2}[-/ ][A-Za-z]{3,9}[-/ ](?:[0-9]{4}|[0-9]{2})|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Za-z]{3} [0-9]{1,2} [0-9]{4})(?:(?: at)? [0-9]{1,2}:[0-9]{2}(?::[0-9]{1,2})?(?: [AP]M)?)?"
   private const val NUMBER = "((?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\\.[0-9]{1,2})?)(?![0-9]|\\.[0-9]|,[0-9])"
-  private const val MONEY = "(?:₹|\\bINR\\b|\\bRs\\.?)[\\s:.]*(?:Dr\\.?\\s*)?"
+  private const val MONEY = "(?:₹|\\bINR|\\bRs\\.?)[\\s:.]*(?:Dr\\.?\\s*)?"
   private const val ACCOUNT_TOKEN = "[0-9xX*•●×](?:[0-9xX*•●× -]{1,60}[0-9xX*•●×])?"
   private const val ACCOUNT_MENTION = "\\b(?:acct|acc|a/c|account)\\s*(?:no\\.?\\s*)?($ACCOUNT_TOKEN)\\b"
   private val money = rx(MONEY + NUMBER)
@@ -99,9 +99,15 @@ object SmsTransactionParser {
     if (has("\\b(otp|one.time.password|verification code|login code)\\b")) return null
     if (has("not been used|has not been used|reward points|exclusive offer|cashback offer")) return null
     val meal = has("pluxee|sodexo")
-    val tag = has("fastag|toll paid|toll plaza")
     val bank = has("\\b(acct|acc|account|a/c)\\b")
-    val card = !meal && !tag && has("card") && !has("debit card")
+    val card = !meal && has("card") && !has("debit card")
+    if (has("\\bannual pass\\b") && has("\\b(?:crossed|remaining trips)\\b")) return null
+    // A card purchase or bank debit can name a FASTag merchant. A wallet alert has
+    // its own FASTag identity or an explicit toll-paid heading.
+    val tag = !card && !bank && has(
+      "\\b(?:netc\\s+fastag|fastag\\s+(?:alert|wallet|id|[0-9]{6,32})|toll paid)\\b|^fastag\\b"
+    )
+    val pixelPurchase = card && has("$MONEY$NUMBER\\s+used\\s+on\\s+hdfc\\s+bank\\s+pixel\\s+card\\s+at\\s+\\S")
     val hdfcUpiCard = has("\\btxn\\s+$MONEY$NUMBER\\s+on\\s+hdfc\\s+bank\\s+card\\s+[0-9]{4}\\s+at\\s+\\S+\\s+by\\s+upi\\s+[0-9]{9,30}\\s+on\\s+[0-9]{1,2}-[0-9]{1,2}(?:-[0-9]{2,4})?\\b")
     val debit = has("\\b(spent|debited|charged|sent|toll paid)\\b|\\bpaid:") || has("transaction of.+was made using|thank you for using.+card")
     val credit = has("\\b(credited|received)\\b")
@@ -162,10 +168,10 @@ object SmsTransactionParser {
     val completedCardUse = card && has("\\b(?:credit\\s+)?card\\b.{0,50}\\b(?:(?:was|has been|has)\\s+)?used\\s+at\\b.{0,100}\\bfor\\s+$MONEY$NUMBER")
     val statement = card && (has("statement.{0,120}\\b(?:sent|generated|issued|available(?!\\s+limit)|ready|emailed|delivered)\\b|your\\s+(?:credit\\s+)?card\\s+statement|statement\\s+(?:total|amount)") ||
       (has("\\bstatement\\b") && due && has("total|minimum") && !has("reminder")))
-    val purchase = has("\\b(spent|debited|charged)\\b|transaction of.+was made using|thank you for using.+card") || completedCardUse || hdfcUpiCard
+    val purchase = has("\\b(spent|debited|charged)\\b|transaction of.+was made using|thank you for using.+card") || completedCardUse || hdfcUpiCard || pixelPurchase
     val scheduled = card && has("will be (?:charged|debited)|is scheduled to be (?:charged|debited)|standing instruction.{0,60}registered")
     // A failed attempt is not a debit; a reversal remains refund evidence below.
-    if (has("failed|declined|unsuccessful|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
+    if (has("failed|declined|unsuccessful|transaction(?: was| is)? cancelle?d|payment(?: was| is)? cancelle?d|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
     val kind = when {
       has("refunded|refund successful|refund of|reversal|reversed") && (credit || has("refunded|reversed")) -> Kind.REFUND
       scheduled -> Kind.SCHEDULED_CHARGE
@@ -199,16 +205,16 @@ object SmsTransactionParser {
     val amountDue = value(flat, "(?:amount\\s+due|due\\s+amount|(?<!minimum )due)")
     // Prefer verb-scoped monetary events; statement amounts and balance are separate evidence.
     val eventText = flat.split(rx(if (meal)
-      "(?:current\\s+)?meal wallet balance|current balance|avbl?\\.?|avl|available|wallet bal|\\bbal(?:ance)?(?:\\s*[:.]?)\\s*(?=(?:₹|\\bINR\\b|\\bRs))|statement total|minimum|total due|\\bdue\\b"
-      else "avbl?\\.?|avl|available|wallet bal|\\bbal(?:ance)?(?:\\s*[:.]?)\\s*(?=(?:₹|\\bINR\\b|\\bRs))|current meal|statement total|minimum|total due|\\bdue\\b"))[0]
+      "(?:current\\s+)?meal wallet balance|current balance|avbl?\\.?|avl|available|wallet bal|\\bbal(?:ance)?(?:\\s*[:.]?)\\s*(?=(?:₹|\\bINR|\\bRs))|statement total|minimum|total due|\\bdue\\b"
+      else "avbl?\\.?|avl|available|wallet bal|\\bbal(?:ance)?(?:\\s*[:.]?)\\s*(?=(?:₹|\\bINR|\\bRs))|current meal|statement total|minimum|total due|\\bdue\\b"))[0]
     val amount = if (kind == Kind.STATEMENT || (kind == Kind.PAYMENT_REMINDER && total != null)) total ?: minimum ?: money.find(flat)?.groupValues?.get(1)?.let(::minor) else {
       val matches = money.findAll(eventText).map { minor(it.groupValues[1]) }.toList()
       if (matches.size > 1 && kind !in setOf(Kind.PAYMENT_REMINDER, Kind.LOAN_REMINDER)) return null
       matches.firstOrNull()
     }
     if (amount == null || amount <= 0) return null
-    val digits = rx("\\b(?:credit card|card|bobcard)(?:\\s+(?:no\\.?|ending(?: with)?))?\\s*[x*]*\\s*([0-9]{4,5})\\b")
-      .find(flat)?.groupValues?.get(1)
+    val digits = rx("\\b(?:credit card|card|bobcard)(?:\\s+(?:no\\.?|ending(?: with| in)?))?\\s*(?:\\(\\s*([0-9]{4,5})\\s*\\)|[x*]*\\s*([0-9]{4,5})\\b)")
+      .find(flat)?.let { it.groups[1]?.value ?: it.groups[2]?.value }
       ?: if (meal) rx("\\b(?:meal card|wallet|card)(?:\\s+(?:number|no\\.?|ending(?:\\s+(?:with|in))?))?\\s*[:#-]?\\s*(?:[x*]\\s*)*([0-9]{4})\\b").find(flat)?.groupValues?.get(1) else null
     val accounts = accountMentions.map { it.groupValues[1] }
     val account = primaryMention?.groupValues?.get(1)
@@ -217,7 +223,7 @@ object SmsTransactionParser {
     val counterpartyIdentifier = accountIdentifier(counterpartyRaw)
     val issuer = listOf("Pluxee" to "pluxee|sodexo", "Axis" to "axis", "ICICI" to "icici",
       "HDFC" to "hdfc", "HSBC" to "hsbc", "PNB" to "pnb", "AMEX" to "amex|american express", "Standard Chartered" to "stanchart|standard chartered",
-      "Federal" to "federal", "BOBCARD" to "bobcard", "IDFC FIRST" to "idfc", "AU Bank" to "au bank", "Slice" to "slice",
+      "Federal" to "federal", "BOBCARD" to "bobcard", "IDFC FIRST" to "idfc", "AU Bank" to "au bank|au small finance(?: bank)?", "RBL Bank" to "\\b(?:rbl(?: bank)?|ratnakar bank)\\b", "Slice" to "slice",
       "Yes Bank" to "yes bank|yesbank", "IndusInd Bank" to "indusind",
       "IDBI Bank" to "idbi(?: bank)?")
       .firstOrNull { has(it.second) }?.first?.let { if (tag && it == "HDFC") "HDFC Bank" else it }
@@ -237,7 +243,7 @@ object SmsTransactionParser {
         ?: payee("\\bfrom\\s+(?!(?:your\\s+)?(?:a/c|acct|acc|account)\\b)([A-Za-z][^.;(]*?)(?=\\s+(?:via|on|ref|upi|through)\\b|\\s*[.;(]|$)")
         ?: payee("\\bto\\s+(?!(?:your\\s+)?(?:a/c|acct|acc|account)\\b)([A-Za-z][^.;(]*?)(?=\\s+(?:via|on|ref|upi|through)\\b|\\s*[.;(]|$)")
         ?: payee("\\btowards\\s+([A-Za-z][^.;(]*?)(?=\\s+for\\b|\\s*[.;(]|$)")
-    val cardUseMerchant = rx("\\b(?:credit\\s+)?card\\b.{0,50}\\b(?:(?:was|has been|has)\\s+)?used\\s+at\\s+(.+?)\\s+for\\s+(?:₹|\\bINR\\b|\\bRs\\.?)").find(flat)?.groupValues?.get(1)
+    val cardUseMerchant = rx("\\b(?:credit\\s+)?card\\b.{0,50}\\b(?:(?:was|has been|has)\\s+)?used\\s+at\\s+(.+?)\\s+for\\s+(?:₹|\\bINR|\\bRs\\.?)").find(flat)?.groupValues?.get(1)
     val feeMerchant = if (mealFee) rx("\\b(?:towards|for)\\s+(.+?\\bfee\\b)").find(flat)?.groupValues?.get(1) else null
     val merchant = feeMerchant ?: privateFastagMerchant ?: if (bankEvent) counterparty else (if (hdfcUpiCard) rx("\\bat\\s+(\\S+)\\s+by\\s+upi\\b").find(flat)?.groupValues?.get(1)?.takeUnless { it.equals("NA", true) } else null) ?: cardUseMerchant ?: rx("\\bfor (.+?) has been charged").find(flat)?.groupValues?.get(1)
       ?: rx("\\bby (.+?) on [0-9]{1,2}[-/]").find(flat)?.groupValues?.get(1)
@@ -273,7 +279,7 @@ object SmsTransactionParser {
         else "current meal wallet balance is|current balance|(?:avl|available|wallet)\\.?\\s*bal(?:ance)?\\.?|\\bbal(?:ance)?\\b"),
       if (tag) rx("\\b[A-Z]{2}\\s?[0-9]{1,2}\\s?[A-Z]{1,3}\\s?[0-9]{4}\\b").find(flat)?.value?.replace(" ", "")?.uppercase(Locale.ROOT) else null,
       eventAt = event.first.toInstant().toString(), receivedAt = receivedAtMillis, dateFallback = event.second,
-      availableLimitMinor = value(flat, "(?:avbl?\\.?|avl|available) limit"), statementTotalMinor = total,
+      availableLimitMinor = value(flat, "(?:avbl?\\.?|avl|available) limit\\s*-?"), statementTotalMinor = total,
       minimumDueMinor = minimum, dueDate = parsedDue,
       fingerprint = fingerprint(text + if (event.second) "|${event.first.toLocalDate()}" else ""),
       eventTime = event.first.toLocalTime().toString(), timeZone = event.first.zone.id,
@@ -306,7 +312,7 @@ object SmsTransactionParser {
       fastagId = fastagId,
       paymentChannel = if (hdfcUpiCard) "UPI" else null,
       legacyId = if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) fingerprint(text) else null,
-      nativeMessageDigest = digest(body))
+      nativeMessageDigest = digest(body), cardProduct = if (pixelPurchase) "PIXEL Card" else null)
   }
 
   private fun event(text: String, receipt: Long, zone: ZoneId): Triple<ZonedDateTime, Boolean, Boolean>? {

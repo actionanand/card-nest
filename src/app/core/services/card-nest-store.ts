@@ -3776,7 +3776,7 @@ export class CardNestStore {
         );
       return;
     }
-    await this.saveWalletLoadEvent(tx, transaction, input, null);
+    await this.saveWalletLoadEvent(tx, transaction, input, null, false);
   }
 
   async saveSmsFastagFunding(
@@ -3786,15 +3786,16 @@ export class CardNestStore {
   ): Promise<{ transaction: CardTransaction; sources: PaymentSource[] }> {
     if (transaction.type !== 'PURCHASE' || transaction.paymentMethod !== 'WALLET_LOADING')
       throw new Error('FASTag funding requires an explicitly approved purchase debit.');
-    const [previousLoadRow] = await tx.query<{ payload: string }>(
+    const [recorded] = await tx.query<{ payload: string }>(
       "SELECT payload FROM consumer_wallet_events WHERE event_type='FUNDED_LOAD' AND source_transaction_id=?",
       [transaction.id],
     );
-    const previousLoad = previousLoadRow
-      ? (JSON.parse(previousLoadRow.payload) as ConsumerWalletEvent)
-      : null;
+    if (recorded) {
+      await this.saveApprovedWalletLoad(tx, transaction, input);
+      return { transaction, sources: await this.readStoredSources(tx) };
+    }
     const result = await this.writeTransaction(tx, transaction, true);
-    await this.saveWalletLoadEvent(tx, result.persisted, input, previousLoad);
+    await this.saveApprovedWalletLoad(tx, result.persisted, input);
     return { transaction: result.persisted, sources: result.wallets };
   }
 
@@ -3803,11 +3804,16 @@ export class CardNestStore {
     transaction: CardTransaction,
     input: WalletLoadingDetails,
     previous: ConsumerWalletEvent | null,
+    classifyDifference = !previous || previous.feeMinor != null,
   ): Promise<void> {
     if (!Number.isSafeInteger(input.loadedAmountMinor) || input.loadedAmountMinor <= 0)
       throw new Error('Enter a positive wallet loaded amount.');
-    const fundedAmountMinor = Math.min(input.loadedAmountMinor, transaction.amountMinor);
-    const promotionalMinor = Math.max(0, input.loadedAmountMinor - transaction.amountMinor);
+    const fundedAmountMinor = classifyDifference
+      ? Math.min(input.loadedAmountMinor, transaction.amountMinor)
+      : input.loadedAmountMinor;
+    const promotionalMinor = classifyDifference
+      ? Math.max(0, input.loadedAmountMinor - transaction.amountMinor)
+      : 0;
     const promotionalEventId = `wallet-load-promo:${transaction.id}`;
     const [feature] = await tx.query<{ encrypted_value: string }>(
       'SELECT encrypted_value FROM app_preferences WHERE key=?',
@@ -3934,7 +3940,7 @@ export class CardNestStore {
       balanceDeltaMinor: fundedAmountMinor,
       debitAmountMinor: transaction.amountMinor,
       loadedAmountMinor: input.loadedAmountMinor,
-      feeMinor: transaction.amountMinor - fundedAmountMinor,
+      feeMinor: classifyDifference ? transaction.amountMinor - fundedAmountMinor : undefined,
       fundingSourceKind: card ? 'CARD' : source?.kind === 'MEAL' ? 'MEAL' : 'BANK',
       fundingSourceId: transaction.cardId,
       sourceTransactionId: transaction.id,

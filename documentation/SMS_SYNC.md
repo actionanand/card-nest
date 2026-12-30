@@ -24,6 +24,8 @@ The user chooses a 30-day, 90-day or all-history range. The accessible **SMS syn
 
 Kotlin queries the SMS inbox using ascending `(date, _id)` keyset pages. Each financial result is durably staged before that record's cursor advances. Query/staging failures leave unread records eligible for retry. Completed scans replay a two-day overlap. A streaming engine bounds allocations; tests cover 0/1/199/200/201/400/1001 records, cancellation, backpressure and crash replay. Queue capacity is 5,000 outstanding suggestions: reaching capacity stops cursor advancement until the app drains the queue. There is no inbox-wide in-memory list.
 
+Use **SMS Review → Saved message checks & storage → Rescan saved SMS range** to recover older messages that the previous parser skipped. The rescan uses the saved history range and the retention cutoff. It keeps the incremental cursor and existing review decisions. Use the main scan button for incremental discovery. If a history rescan was paused, the next scan resumes it within the same bounds.
+
 The protected `SMS_RECEIVED` receiver only schedules a persisted Android JobScheduler job. It accepts broadcasts protected by `BROADCAST_SMS`; it does not trust arbitrary intent bodies or need a WebView. A separate non-exported restart receiver handles boot, app replacement and unlock. Work checks opt-in and permissions, processes at most ten pages per invocation, and reschedules remaining work. Force-stop and OEM battery restrictions can defer discovery until Android permits the app to run again. A foreground scan interrupted by app locking/backgrounding schedules catch-up; explicit cancellation does not.
 
 The separate app-private `sms-discovery.db` stores only SHA-256 identities and AES-GCM encrypted extracted JSON. Keys are non-exportable Android Keystore AES keys; each encryption uses a fresh IV. Raw bodies, senders, OTPs and marketing are not stored. The queue never opens Capacitor's ledger database. Android OS backup is disabled to prevent restoring encrypted queues without their keys; CardNest's explicit encrypted financial backups remain available. No SMS notification feature is enabled, so no financial SMS details appear on the lock screen.
@@ -37,6 +39,12 @@ Rules distinguish purchases, issuer-confirmed card repayments, payment initiatio
 Integer paise is checked for precision and overflow; conflicting event amounts fail closed. Financial event date/time, original receipt time, local clock time, timezone and fallback disclosure are separate. Indian templates default to Asia/Kolkata; an explicit IST marker overrides a supplied zone. Strict date parsing uses 2000–2099 for two-digit years, supports malformed one-digit seconds, and rejects invalid explicit dates. Unknown date formats remain a limitation: verify the disclosed fallback before approving. Dates in URLs/security instructions are excluded. Cashback uses credit-event/receipt date and can retain `earnedForPeriod=previous month` as evidence.
 
 Card suffixes require card context and cannot come from block commands, phone numbers, CODE tags or UPI references. Issuer aliases are normalized; a missing issuer permits suffix-only suggestions while an explicit conflicting issuer excludes a card. AMEX four/five-digit variants may suggest the same source. Exactly one reliable match is preselected, and every import still requires explicit user approval. Ambiguous suffixes require selection. FASTag plate equality narrows eligible wallets but does not prove ownership. Archived sources remain available for historical review; auto-suggestions require a recorded archive date after the event.
+
+AU Bank card purchases at merchants such as `CRED_FASTAG` appear as purchases. FASTag wallet credits and tolls require their own wallet or toll context. A bank-account recharge debit stays a bank debit.
+
+HDFC Bank PIXEL Card purchases can arrive without verified card digits. CardNest shows the product and lists relevant HDFC cards first. Choose the card manually, even if there is only one HDFC card. Digits in the BLOCKPCC footer are excluded from the evidence.
+
+RBL Bank purchases support amounts with or without a space after INR and suffixes such as `(5678)`, `x5678` and `ending 5678`. An available limit appears separately from the purchase amount. Messages with only a transaction date retain date-only evidence. Review suggests an AU or RBL card when issuer and suffix reliably match. Otherwise choose the source explicitly.
 
 The EXTRA-06 annotation erratum corrects its expected kind to BANK_DEBIT_REVIEW and its ledger policy to explicit reconciliation. Its INFT wording has no ECS/loan evidence, just like BASE-41; amounts and security trailers cannot establish a loan. The SMS text remains unchanged. Corpus tests now use the corrected annotation directly, without a fixture-ID exception. Additional tests vary amounts/trailers and require actual ECS/loan/mandate markers for loan-debit evidence. Even explicit ECS evidence requires user matching; it never proves a particular loan was paid. The provenance validator projects only this declared annotation correction back to the original reviewed checksum, preserving the integrity check for every SMS and identifier.
 
@@ -63,6 +71,12 @@ Legacy meal balances can contain simulated monthly credits. Startup preserves sa
 Pluxee and Sodexo identify the same supported provider. A suffix-free message suggests the sole active provider-identified meal wallet. Explicit conflicting digits, account-only identifiers, unrelated providers, archived sources and ambiguous wallets cannot establish an automatic source identity. Source selection does not authorize ledger insertion.
 
 Actual top-ups are CREDIT rows; purchases are PURCHASE rows. New Pluxee purchases default to active, expense-compatible `dining`; top-ups default to active, credit-compatible `contra-expenses`. Both fall back to durable `other`. Explicit user category selections and historical categories are preserved.
+
+### FASTag funding from SMS
+
+From a card purchase or Bank/UPI debit, choose **Wallet Loading**, select a registered FASTag or other eligible wallet, and enter the amount actually credited. Keep the source debit from the SMS. From a FASTag wallet credit alert, verify the destination, choose an active INR credit card or Bank/UPI source, enter the actual debit and confirm. Review shows the two amounts independently. The wallet receives the confirmed credit and the source records the confirmed debit. Spending counts the funding debit once and a later toll reduces the wallet balance.
+
+Either message is enough to record the load. If the other arrives later, choose the existing funding debit in review to link the evidence to that load. When review finds a possible existing debit, select it or explicitly confirm a separate transaction. A scan alone never links or approves the financial entry.
 
 ### One-time Pluxee baseline reconciliation
 

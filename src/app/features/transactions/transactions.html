@@ -480,11 +480,13 @@
                         <dt>Credited</dt>
                         <dd>{{ money(summary.loadedAmountMinor, 'INR') }}</dd>
                       </div>
-                      <div>
-                        <dt>Included fee</dt>
-                        <dd>{{ money(summary.feeMinor, 'INR') }}</dd>
-                      </div>
-                      @if (summary.promotionalMinor > 0) {
+                      @if (summary.feeMinor !== undefined) {
+                        <div>
+                          <dt>Included fee</dt>
+                          <dd>{{ money(summary.feeMinor, 'INR') }}</dd>
+                        </div>
+                      }
+                      @if (summary.promotionalMinor && summary.promotionalMinor > 0) {
                         <div>
                           <dt>Promotional credit</dt>
                           <dd>{{ money(summary.promotionalMinor, 'INR') }}</dd>

@@ -66,6 +66,7 @@ import {
   existingSuggestions,
   ledgerType,
   merchantTitle,
+  normalizedIssuer,
   suspectEvidence,
   BankPurpose,
   accountSuffixMatches,
@@ -202,7 +203,11 @@ export class SmsSyncPage {
       ...this.sources().map((source) => ({
         value: source.id,
         label: source.label,
-        detail: source.suggested ? 'Suggested — verify before approval' : undefined,
+        detail: source.suggested
+          ? 'Suggested — verify before approval'
+          : source.relevantIssuer
+            ? 'Same issuer — choose manually'
+            : undefined,
       })),
     ];
   }
@@ -946,11 +951,21 @@ export class SmsSyncPage {
     const available = wallets
       ? this.store.paymentSources().filter((source) => source.kind === wallets && !source.archived)
       : this.store.cards().filter((card) => !card.archived && !card.deletedAt);
-    return available.map((s) => ({
-      id: s.id,
-      label: this.store.sourceDetail(s.id),
-      suggested: suggested.includes(s.id),
-    }));
+    return available
+      .map((source) => ({
+        id: source.id,
+        label: this.store.sourceDetail(source.id),
+        suggested: suggested.includes(source.id),
+        relevantIssuer:
+          !!item.cardProduct &&
+          'issuerName' in source &&
+          normalizedIssuer(source.issuerName) === normalizedIssuer(item.issuer),
+      }))
+      .sort(
+        (first, second) =>
+          Number(second.suggested) - Number(first.suggested) ||
+          Number(second.relevantIssuer) - Number(first.relevantIssuer),
+      );
   });
   sourceLabel(candidate: SmsCandidate): string {
     this.editorChanges();
@@ -1087,6 +1102,7 @@ export class SmsSyncPage {
   }
   fastagFundingOptions(): readonly AppSelectOption[] {
     return [
+      { value: '', label: 'Choose a funding source' },
       ...this.store
         .cards()
         .filter((card) => !card.archived && !card.deletedAt && card.currencyCode === 'INR')
@@ -1137,10 +1153,7 @@ export class SmsSyncPage {
       this.store.paymentSources().find((paymentSource) => paymentSource.id === sourceId);
     if (!item || !fastag || !source || !debitMinor)
       return 'Choose a FASTag wallet, funding source and debit amount.';
-    const delta = debitMinor - item.amountMinor;
-    const difference =
-      delta >= 0 ? `included fee ${this.money(delta)}` : `promotional credit ${this.money(-delta)}`;
-    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)}; ${this.money(item.amountMinor)} credited to ${fastag.nickname}; ${difference}. ${this.editor.controls.fastagExistingFunding.value ? 'The existing debit will be linked; no duplicate debit will be created.' : 'A new debit will be created only after confirmation.'}`;
+    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)}; ${this.money(item.amountMinor)} credited to ${fastag.nickname}. ${this.editor.controls.fastagExistingFunding.value ? 'The existing debit will be linked; no duplicate debit will be created.' : 'A new debit will be created only after confirmation.'}`;
   }
   fastagFundingConfirmationKey(): string {
     const item = this.selected()?.item;
@@ -1157,6 +1170,7 @@ export class SmsSyncPage {
           item.eventAt,
           this.editor.controls.fastagExistingFunding.value,
           this.editor.controls.fastagIdentityConfirmed.value,
+          this.editor.controls.separate.value,
         ])
       : '';
   }
@@ -1276,12 +1290,7 @@ export class SmsSyncPage {
       mode === 'CARD'
         ? this.editor.controls.merchant.value
         : this.bankEditor.controls.description.value;
-    const difference = debitMinor - loadedMinor;
-    const differenceLabel =
-      difference >= 0
-        ? `included fee ${this.money(difference)}`
-        : `promotional credit ${this.money(-difference)}`;
-    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)} on ${value.transactionDate} at ${eventTime}; ${this.money(loadedMinor)} credited to ${wallet.nickname || wallet.customName || wallet.providerId} (${wallet.fastagSourceId ? 'FASTag' : 'wallet'}); ${differenceLabel}. Merchant: ${merchant || 'not supplied'}. Reference: ${item?.reference || 'not supplied'}.`;
+    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)} on ${value.transactionDate} at ${eventTime}; ${this.money(loadedMinor)} credited to ${wallet.nickname || wallet.customName || wallet.providerId} (${wallet.fastagSourceId ? 'FASTag' : 'wallet'}). Merchant: ${merchant || 'not supplied'}. Reference: ${item?.reference || 'not supplied'}.`;
   }
   setCardWalletLoading(enabled: boolean): void {
     this.editor.controls.walletLoading.setValue(enabled);
@@ -2186,8 +2195,8 @@ export class SmsSyncPage {
   openSettings(): void {
     void this.run(() => this.sync.openSettings());
   }
-  scan(): void {
-    void this.run(() => this.sync.scan());
+  scan(rescanHistory = false): void {
+    void this.run(() => this.sync.scan(rescanHistory));
   }
   disable(): void {
     void this.run(() => this.sync.disable());
@@ -2422,8 +2431,10 @@ export class SmsSyncPage {
             this.fastagFundingApproved(),
             value.fastagExistingFunding || undefined,
             value.fastagIdentityConfirmed,
+            value.separate,
           );
           this.notice.set(this.sync.notice());
+          this.saving.set(false);
           this.closeEditor();
           this.snackbar.show(this.notice());
         } finally {

@@ -20,10 +20,10 @@ object SmsDiscovery {
     SmsPageEngine.rescanEnabled(config)
   } catch (_: Exception) { false }
 
-  fun begin(context: Context) = synchronized(lock) {
+  fun begin(context: Context, rescanHistory: Boolean = false) = synchronized(lock) {
     val prefs = settings(context)
     if (!prefs.getBoolean("enabled",false) || !permitted(context)) throw SecurityException("SMS access unavailable")
-    SmsScanLifecycle.begin(prefs, rescanEnabled(context), SmsTransactionParser.PARSER_VERSION, System.currentTimeMillis())
+    SmsScanLifecycle.begin(prefs, rescanEnabled(context), SmsTransactionParser.PARSER_VERSION, System.currentTimeMillis(), rescanHistory)
   }
   fun clear(context: Context) = synchronized(lock) {
     settings(context).edit().clear().commit()
@@ -50,7 +50,8 @@ object SmsDiscovery {
     val prefs = settings(context)
     if (!prefs.getBoolean("enabled", false) || !permitted(context)) throw SecurityException("SMS access unavailable")
     val batch = prefs.getInt("batch", 200).coerceIn(1, 500)
-    val historical = SmsPageEngine.scanHistory(rescanEnabled(context), prefs.getInt("historicalParserVersion", 0),
+    val historyEnabled = rescanEnabled(context) || prefs.getBoolean("historyExplicit", false)
+    val historical = SmsPageEngine.scanHistory(historyEnabled, prefs.getInt("historicalParserVersion", 0),
       prefs.getInt("historyActiveVersion", 0), SmsTransactionParser.PARSER_VERSION,
       prefs.getBoolean("incrementalMore", prefs.getBoolean("more", false)))
     val cutoff = maxOf(prefs.getLong("since", 0), prefs.getLong("retentionSince", 0))
@@ -71,7 +72,7 @@ object SmsDiscovery {
             { received,providerId -> if (!prefs.edit().putLong(if (historical) "historyCursorDate" else "cursorDate",received).putLong(if (historical) "historyCursorId" else "cursorId",providerId).commit()) error("Cursor could not be saved") })
         } ?: throw IllegalStateException("SMS provider query unavailable")
     }
-    SmsScanLifecycle.completePage(prefs, rescanEnabled(context), SmsTransactionParser.PARSER_VERSION,
+    SmsScanLifecycle.completePage(prefs, historyEnabled, SmsTransactionParser.PARSER_VERSION,
       historical, progress, System.currentTimeMillis())
   }
 }

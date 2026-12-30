@@ -251,6 +251,87 @@ class SmsTransactionParserTest {
     assertEquals("2026-08-07", a.eventDate)
   }
 
+  @Test fun merchantAndFundingDebitsAreNotFastagWalletEvents() {
+    val au = parse("INR 293.91 spent at CRED_FASTAG on AU Bank Credit Card x1234 10-11-2026 12:25:58 AM. Not you? Call 18000000000 or SMS PBLOCK 1234 to 5670000")
+    assertEquals(SmsTransactionParser.Kind.PURCHASE, au.kind)
+    assertEquals("AU Bank", au.issuer)
+    assertEquals("1234", au.cardDigits)
+    assertEquals("CRED_FASTAG", au.merchant)
+    assertEquals(29391L, au.amountMinor)
+    assertEquals("2026-11-10", au.eventDate)
+    assertEquals("00:25:58", au.eventTime)
+    assertEquals("Asia/Kolkata", au.timeZone)
+    assertTrue(au.eventTimeExplicit)
+    val bank = parse("HDFC Bank A/c XX1234 is debited INR 293.91 towards NETC FASTag recharge on 10-11-2026")
+    assertEquals(SmsTransactionParser.Kind.BANK_DEBIT, bank.kind)
+    assertEquals(29391L, bank.amountMinor)
+    val credit = parse("FASTag Alert Rs.300 added to HDFC Bank NETC FASTag 99900000000001 on 2026-11-10 00:26:02.0. Activate Auto-Recharge: https://example.invalid/recharge HDFC Bank")
+    assertEquals(SmsTransactionParser.Kind.FASTAG_TOPUP, credit.kind)
+    assertEquals("HDFC Bank", credit.issuer)
+    assertEquals("99900000000001", credit.fastagId)
+    assertEquals(30000L, credit.amountMinor)
+    assertEquals("2026-11-10", credit.eventDate)
+    assertEquals("00:26:02", credit.eventTime)
+    assertNull(credit.cardDigits)
+    assertNull(credit.accountDigits)
+    assertNull(SmsTransactionParser.parse("Annual Pass Trip! Vehicle TN00ZZ0001 crossed Krishnagiri Plaza on 2026-11-10 11:12:57.0 Remaining Trips: 199 Not you? Call 18000000000 -HDFC Bank FASTag!", received))
+  }
+
+  @Test fun pixelPurchasesHaveProductButNoVerifiedSuffix() {
+    val fixtures = listOf(
+      listOf("726.82", "MYJIO", "11/11/26", "09:43", "2026-11-11", "pixel-a"),
+      listOf("480.82", "MYJIO", "11/11/26", "09:50", "2026-11-11", "pixel-b"),
+      listOf("458.00", "RELIANCE RETAIL LIMITE", "15/11/26", "18:57", "2026-11-15", "pixel-c"),
+    )
+    val identities = fixtures.mapIndexed { index, (amount, shop, date, time, iso) ->
+      val product = if (index == 1) "pixel card" else "PIXEL Card"
+      val message = "Rs $amount used on HDFC Bank $product at $shop on $date $time.Not You? SMS BLOCKPCC 4321 to 8000000000 or https://example.invalid/" + fixtures[index][5]
+      val sms = parse(message)
+      assertEquals(SmsTransactionParser.Kind.PURCHASE, sms.kind)
+      assertEquals("HDFC", sms.issuer)
+      assertEquals("PIXEL Card", sms.cardProduct)
+      assertEquals(amount.replace(".", "").toLong(), sms.amountMinor)
+      assertEquals(shop, sms.merchant)
+      assertEquals(iso, sms.eventDate)
+      assertEquals(time, sms.eventTime)
+      assertTrue(sms.eventTimeExplicit)
+      assertNull(sms.cardDigits)
+      assertNull(sms.accountDigits)
+      assertNull(SmsTransactionParser.parse("Transaction cancelled. $message", received))
+      sms.fingerprint
+    }
+    assertEquals(3, identities.toSet().size)
+  }
+
+  @Test fun rblDateOnlyPurchasesSeparateAvailableLimitAndSupportAmountAndCardSyntax() {
+    val samples = listOf(
+      "INR591.00 spent at SWIGGY INSTAMART on RBL Bank credit card (5678) on 16-11-2026.AVL limit- INR52,910.64. Not you? Call 02000000000",
+      "INR394.00 spent at RAZ*SWIGGY INSTAMART on RBL Bank credit card (5678) on 15-11-2026.AVL limit- INR53,491.64. Not you? Call 02000000000"
+    )
+    val first = parse(samples[0])
+    val second = parse(samples[1])
+    for (parsed in listOf(first, second)) {
+      assertEquals(SmsTransactionParser.Kind.PURCHASE, parsed.kind)
+      assertEquals("RBL Bank", parsed.issuer)
+      assertEquals("5678", parsed.cardDigits)
+      assertFalse(parsed.dateFallback)
+      assertFalse(parsed.eventTimeExplicit)
+      assertFalse(parsed.eventTimeFromReceipt)
+    }
+    assertEquals(listOf(59100L, 39400L), listOf(first.amountMinor, second.amountMinor))
+    assertEquals(listOf(5291064L, 5349164L), listOf(first.availableLimitMinor, second.availableLimitMinor))
+    assertEquals(listOf("SWIGGY INSTAMART", "RAZ*SWIGGY INSTAMART"), listOf(first.merchant, second.merchant))
+    assertEquals(listOf("2026-11-16", "2026-11-15"), listOf(first.eventDate, second.eventDate))
+    for (amount in listOf("INR 591.00", "Rs.591.00", "Rs 591.00", "₹591.00"))
+      for (card in listOf("x5678", "ending 5678", "ending in 5678")) {
+        val sms = parse(samples[0].replace("INR591.00", amount).replace("(5678)", card)
+          .replace("AVL limit- INR52,910.64", "Available limit INR 1,52,910.64"))
+        assertEquals("5678", sms.cardDigits)
+        assertEquals(59100L, sms.amountMinor)
+        assertEquals(15291064L, sms.availableLimitMinor)
+      }
+  }
+
   @Test fun fastagTollIsNotWalletBalance() {
     val a = parse("Toll Paid! Rs.76.0 for KA01AB1234 At Sample Plaza On 2026-08-07 13:57:10 Wallet Bal: Rs.830.00 HDFC Bank")
     assertEquals(SmsTransactionParser.Kind.FASTAG_TOLL, a.kind)

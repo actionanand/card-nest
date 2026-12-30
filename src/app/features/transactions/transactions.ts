@@ -964,9 +964,11 @@ export class TransactionsPage {
     if (this.form.controls.paymentMethod.value !== 'WALLET_LOADING') return null;
     const debitAmountMinor = parseMoneyToMinor(this.form.controls.amount.value);
     if (debitAmountMinor === null) return null;
+    const existingLoad = this.fundedWalletLoad(this.editingId() ?? '');
     const amounts = resolveWalletLoadAmounts(
       debitAmountMinor,
       this.form.controls.walletLoadedAmount.value,
+      !existingLoad || existingLoad.feeMinor != null,
     );
     const wallet = this.walletLoadWalletOptions().find(
       (item) => item.value === this.form.controls.walletId.value,
@@ -2148,12 +2150,7 @@ export class TransactionsPage {
     this.closeDetails();
     this.editingId.set(transaction.id);
     this.form.controls.cardId.setValidators(Validators.required);
-    const walletLoad = this.consumerWallets
-      .events()
-      .find(
-        (event) =>
-          event.eventType === 'FUNDED_LOAD' && event.sourceTransactionId === transaction.id,
-      );
+    const walletLoad = this.fundedWalletLoad(transaction.id);
     this.form.reset({
       cardId: transaction.cardId,
       addOnCardId: transaction.addOnCardId ?? '',
@@ -3075,12 +3072,10 @@ export class TransactionsPage {
         };
     let walletLoading: WalletLoadingDetails | undefined;
     if (value.paymentMethod === 'WALLET_LOADING') {
-      const loadAmounts = resolveWalletLoadAmounts(amountMinor, value.walletLoadedAmount);
       const walletLoadSummary = this.walletLoadSummary();
       if (
         !this.canLoadConsumerWallet() ||
         !this.walletLoadWalletOptions().some((option) => option.value === value.walletId) ||
-        !loadAmounts ||
         !walletLoadSummary ||
         !walletLoadApprovalMatches(
           value.walletLoadConfirmedFor,
@@ -3099,7 +3094,7 @@ export class TransactionsPage {
       annotation = { paymentMethod: 'WALLET_LOADING' };
       walletLoading = {
         walletId: value.walletId,
-        loadedAmountMinor: loadAmounts.loadedAmountMinor,
+        loadedAmountMinor: walletLoadSummary.loadedAmountMinor,
       };
     } else {
       try {

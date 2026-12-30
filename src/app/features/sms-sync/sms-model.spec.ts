@@ -88,6 +88,7 @@ describe('Reliable SMS source matching', () => {
     ['State Bank of India', 'SBI Card'],
     ['IDFC First Bank', 'IDFC'],
     ['AU Small Finance Bank', 'AU Bank'],
+    ['Ratnakar Bank', 'RBL Bank'],
     ['HDFC Bank Ltd', 'HDFC'],
   ])('normalizes %s and %s', (saved, detected) => {
     expect(

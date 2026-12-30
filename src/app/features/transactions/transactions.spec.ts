@@ -454,13 +454,14 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
     expect(page.walletLoadingUnavailableMessage()).toContain('Register an active');
   });
 
-  it('shows the credited amount and wallet in a funded purchase detail', () => {
+  it('shows both SMS wallet amounts in transaction details and editing', () => {
     const store = TestBed.inject(CardNestStore);
     const transaction: CardTransaction = {
       id: 'synthetic-wallet-funding',
-      cardId: 'synthetic-card',
+      cardId: 'synthetic-wallet-bank',
       type: 'PURCHASE',
-      amountMinor: 50000,
+      amountMinor: 30000,
+      paymentMethod: 'WALLET_LOADING',
       currencyCode: 'INR',
       transactionDate: '2026-12-01',
       categoryId: 'other',
@@ -468,6 +469,16 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
       createdAt: '2026-12-01T10:00:00Z',
       updatedAt: '2026-12-01T10:00:00Z',
     };
+    store.paymentSources.set([
+      {
+        id: transaction.cardId,
+        nickname: 'Synthetic Bank',
+        kind: 'DEBIT',
+        noLimit: true,
+        autoLoad: false,
+        archived: false,
+      },
+    ]);
     store.transactions.set([transaction]);
     wallets.events.set([
       {
@@ -475,10 +486,10 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
         walletId: 'wallet',
         eventType: 'FUNDED_LOAD',
         eventDate: transaction.transactionDate,
-        amountMinor: 49000,
-        balanceDeltaMinor: 49000,
-        debitAmountMinor: 50000,
-        loadedAmountMinor: 49000,
+        amountMinor: 35000,
+        balanceDeltaMinor: 35000,
+        debitAmountMinor: 30000,
+        loadedAmountMinor: 35000,
         sourceTransactionId: transaction.id,
         createdAt: transaction.createdAt,
         updatedAt: transaction.updatedAt,
@@ -487,7 +498,15 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
     page.openDetails(transaction);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Synthetic wallet');
-    expect(fixture.nativeElement.textContent).toContain('490.00 credited');
-    expect(fixture.nativeElement.textContent).toContain('500.00');
+    expect(fixture.nativeElement.textContent).toContain('350.00 credited');
+    expect(fixture.nativeElement.textContent).toContain('300.00');
+
+    page.edit(transaction);
+    fixture.detectChanges();
+    expect(page.walletLoadSummary()).toMatchObject({
+      debitAmountMinor: 30000,
+      loadedAmountMinor: 35000,
+    });
+    expect(fixture.nativeElement.textContent).not.toMatch(/included fee|promotional credit/i);
   });
 });

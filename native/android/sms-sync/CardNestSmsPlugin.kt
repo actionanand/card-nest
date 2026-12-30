@@ -146,7 +146,7 @@ class CardNestSmsPlugin : Plugin() {
     }
   }
   @PluginMethod fun beginScan(call: PluginCall) {
-    try { SmsDiscovery.begin(context); call.resolve() }
+    try { SmsDiscovery.begin(context, call.getBoolean("rescanHistory", false) == true); call.resolve() }
     catch (_: SecurityException) { call.reject("SMS permissions are unavailable. Check SMS access before scanning.") }
     catch (_: Exception) { call.reject("Scan could not start. Saved progress is preserved; retry safely.") }
   }

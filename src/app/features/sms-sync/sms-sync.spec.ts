@@ -215,7 +215,9 @@ describe('SMS review privacy and explicit approval UI', () => {
     confirmation.click();
     fixture.detectChanges();
     expect(page.walletLoadingApproved('CARD')).toBe(true);
-    expect(fixture.nativeElement.textContent).toContain('included fee');
+    expect(fixture.nativeElement.textContent).not.toMatch(/included fee|promotional credit/i);
+    expect(page.walletLoadingSummary('CARD')).toContain('100');
+    expect(page.walletLoadingSummary('CARD')).toContain('80');
 
     page.editor.controls.walletLoadedAmount.setValue('75');
     fixture.detectChanges();
@@ -223,6 +225,97 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(sync.approve).not.toHaveBeenCalled();
     fixture.destroy();
   }, 30000);
+  it('offers eligible cards and Bank/UPI for a FASTag credit without inventing its debit', async () => {
+    const card = { ...demoCard, currencyCode: 'INR' as const };
+    const wallet: PaymentSource = {
+      id: 'fastag',
+      kind: 'FASTAG',
+      nickname: 'Synthetic FASTag',
+      fastagId: '99900000000001',
+      archived: false,
+      noLimit: false,
+      autoLoad: false,
+    };
+    const bank: PaymentSource = {
+      id: 'bank',
+      kind: 'DEBIT',
+      nickname: 'Synthetic bank',
+      archived: false,
+      noLimit: true,
+      autoLoad: false,
+    };
+    store.cards.set([
+      card,
+      { ...card, id: 'foreign', currencyCode: 'USD' },
+      { ...card, id: 'archived', archived: true },
+    ]);
+    store.paymentSources.set([bank, wallet]);
+    const original = demoCandidate();
+    const candidate: SmsCandidate = {
+      ...original,
+      kind: 'FASTAG_TOPUP',
+      item: {
+        ...original.item!,
+        kind: 'FASTAG_TOPUP',
+        fastagId: wallet.fastagId,
+        amountMinor: 30000,
+      },
+    };
+    candidates.set([candidate]);
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    page.open(candidate);
+    fixture.detectChanges();
+
+    expect(page.editor.controls.source.value).toBe(wallet.id);
+    expect(page.editor.controls.fastagFundingSource.value).toBe('');
+    expect(page.editor.controls.fastagDebitAmount.value).toBe('');
+    expect(page.fastagFundingOptions().map(({ value }) => value)).toEqual(['', card.id, bank.id]);
+    page.editor.patchValue({ fastagFundingSource: card.id, fastagDebitAmount: '293.91' });
+    expect(page.fastagFundingSummary()).toContain('293.91');
+    expect(page.fastagFundingSummary()).toContain('300');
+    expect(page.fastagFundingSummary()).not.toMatch(/fee|promotional/i);
+    expect(page.fastagFundingApproved()).toBe(false);
+    fixture.destroy();
+  });
+
+  it('offers a PIXEL issuer match as a manual choice without preselecting even the only HDFC card', async () => {
+    const hdfc = { ...demoCard, issuerName: 'HDFC Bank', nickname: 'Synthetic PIXEL' };
+    store.cards.set([{ ...demoCard, id: 'other-card', issuerName: 'RBL Bank' }, hdfc]);
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    for (const [index, amountMinor] of [72682, 48082, 45800].entries()) {
+      const original = demoCandidate();
+      const id = String(index + 1).repeat(64);
+      const candidate: SmsCandidate = {
+        ...original,
+        id,
+        item: {
+          ...original.item!,
+          id,
+          amountMinor,
+          issuer: 'HDFC',
+          cardProduct: 'PIXEL Card',
+          cardDigits: undefined,
+        },
+      };
+      page.open(candidate);
+      expect(page.editor.controls.source.value).toBe('');
+      expect(page.sourceOptions()[1]).toMatchObject({
+        value: hdfc.id,
+        detail: 'Same issuer — choose manually',
+      });
+      page.editor.controls.source.setValue(hdfc.id);
+      expect(page.sourceLabel(candidate)).toContain('Manually selected');
+    }
+    expect(sync.approve).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
   it('offers Wallet Loading explicitly for Bank debit SMS without preselecting it', async () => {
     consumerWalletEnabled.set(true);
     consumerWalletList.set([

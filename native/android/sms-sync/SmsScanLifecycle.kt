@@ -8,19 +8,22 @@ object SmsScanLifecycle {
       .putBoolean("more", true).putInt("initialScanParserVersion", parserVersion)
   }
 
-  fun begin(prefs: SharedPreferences, historyEnabled: Boolean, parserVersion: Int, now: Long) {
+  fun begin(prefs: SharedPreferences, historyEnabled: Boolean, parserVersion: Int, now: Long, rescanHistory: Boolean = false) {
     val edit = prefs.edit().putBoolean("cancelled", false)
     val incrementalMore = prefs.getBoolean("incrementalMore", prefs.getBoolean("more", false))
-    val activeHistory = historyEnabled && prefs.getInt("historyActiveVersion", 0) == parserVersion &&
-      SmsPageEngine.requiresHistoryRescan(true, prefs.getInt("historicalParserVersion", 0), parserVersion)
-    if (!incrementalMore && !activeHistory && prefs.getLong("completedAt", 0) > 0) {
+    val activeHistory = (rescanHistory || historyEnabled || prefs.getBoolean("historyExplicit", false)) &&
+      prefs.getInt("historyActiveVersion", 0) == parserVersion
+    if (!rescanHistory && !incrementalMore && !activeHistory && prefs.getLong("completedAt", 0) > 0) {
       edit.putLong("cursorDate", maxOf(prefs.getLong("since", 0), prefs.getLong("cursorDate", 0) - 2L * 86400000))
         .putLong("cursorId", -1)
     }
-    edit.putBoolean("incrementalMore", true).putBoolean("more", true)
-    if (prefs.getInt("initialScanParserVersion", 0) != parserVersion &&
+    edit.putBoolean("incrementalMore", incrementalMore || !rescanHistory).putBoolean("more", true)
+    val upgradeHistory = prefs.getInt("initialScanParserVersion", 0) != parserVersion &&
       SmsPageEngine.startHistory(historyEnabled, prefs.getInt("historicalParserVersion", 0),
-        prefs.getInt("historyActiveVersion", 0), parserVersion)) {
+        prefs.getInt("historyActiveVersion", 0), parserVersion)
+    if (rescanHistory) edit.putBoolean("historyExplicit", true)
+    if (!activeHistory && (rescanHistory || upgradeHistory)) {
+      if (rescanHistory) edit.putInt("historicalParserVersion", parserVersion - 1)
       edit.putInt("historyActiveVersion", parserVersion)
         .putLong("historyCursorDate", maxOf(prefs.getLong("since", 0), prefs.getLong("retentionSince", 0)))
         .putLong("historyCursorId", -1).putLong("historyEnd", now)
@@ -41,7 +44,7 @@ object SmsScanLifecycle {
       .putBoolean("more", more).putString("error", "")
     if (SmsPageEngine.historyComplete(historical, progress)) {
       edit.putInt("historicalParserVersion", parserVersion)
-        .remove("historyActiveVersion").remove("historyCursorDate").remove("historyCursorId").remove("historyEnd")
+        .remove("historyActiveVersion").remove("historyExplicit").remove("historyCursorDate").remove("historyCursorId").remove("historyEnd")
     }
     if (!historical && !incrementalPending && !progress.cancelled && prefs.contains("initialScanParserVersion")) {
       if (historyEnabled && prefs.getInt("initialScanParserVersion", 0) == parserVersion)

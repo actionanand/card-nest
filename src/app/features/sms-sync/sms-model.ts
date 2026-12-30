@@ -80,6 +80,7 @@ export interface SmsEvidence {
   balancePosition?: 'AFTER' | 'BEFORE' | 'UNKNOWN';
   vehicleNumber?: string;
   fastagId?: string;
+  cardProduct?: 'PIXEL Card';
   availableLimitMinor?: number;
   statementTotalMinor?: number;
   minimumDueMinor?: number;
@@ -239,6 +240,7 @@ export function validEvidence(value: unknown): value is SmsEvidence {
       typeof item['eventTimeFromReceipt'] === 'boolean') &&
     (item['counterpartyAccountDigits'] === undefined ||
       /^\d{3,5}$/.test(String(item['counterpartyAccountDigits']))) &&
+    (item['cardProduct'] === undefined || item['cardProduct'] === 'PIXEL Card') &&
     (item['fastagId'] === undefined || /^\d{1,32}$/.test(String(item['fastagId']))) &&
     typeof item['receivedAt'] === 'number' &&
     typeof item['providerId'] === 'string' &&

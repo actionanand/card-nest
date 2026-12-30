@@ -6,8 +6,8 @@ export type WalletLoadingFundingKind = 'CARD' | 'BANK_UPI' | 'MEAL' | 'UNSUPPORT
 export interface WalletLoadAmounts {
   readonly debitAmountMinor: number;
   readonly loadedAmountMinor: number;
-  readonly feeMinor: number;
-  readonly promotionalMinor: number;
+  readonly feeMinor?: number;
+  readonly promotionalMinor?: number;
 }
 
 export function walletLoadConfirmationKey(
@@ -50,6 +50,7 @@ export function eligibleWalletLoadingDestinations(
 export function resolveWalletLoadAmounts(
   debitAmountMinor: number,
   loadedAmount: string,
+  classifyDifference = true,
 ): WalletLoadAmounts | null {
   if (!Number.isSafeInteger(debitAmountMinor) || debitAmountMinor <= 0) return null;
   const trimmedAmount = loadedAmount.trim();
@@ -60,6 +61,7 @@ export function resolveWalletLoadAmounts(
     loadedAmountMinor <= 0
   )
     return null;
+  if (!classifyDifference) return { debitAmountMinor, loadedAmountMinor };
   return {
     debitAmountMinor,
     loadedAmountMinor,

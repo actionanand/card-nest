@@ -151,4 +151,30 @@ class SmsScanLifecycleTest {
     assertEquals(maxOf(day, beforeNormal - 2 * day), prefs.getLong("cursorDate", -1))
     assertFalse(prefs.contains("historyActiveVersion"))
   }
+
+  @Test fun manualHistoryRescanKeepsIncrementalCursorAndHonorsRetentionAndCancellation() {
+    val prefs = Preferences().prefs
+    prefs.edit().putLong("since", day).putLong("retentionSince", 2 * day)
+      .putLong("cursorDate", 19 * day).putLong("cursorId", 42)
+      .putBoolean("incrementalMore", false).putBoolean("more", false)
+      .putInt("historicalParserVersion", version).commit()
+    SmsScanLifecycle.begin(prefs, false, version, now, rescanHistory = true)
+    assertTrue(prefs.getBoolean("historyExplicit", false))
+    assertEquals(version, prefs.getInt("historyActiveVersion", 0))
+    assertEquals(2 * day, prefs.getLong("historyCursorDate", 0))
+    assertEquals(now, prefs.getLong("historyEnd", 0))
+    assertEquals(19 * day, prefs.getLong("cursorDate", 0))
+    assertEquals(42L, prefs.getLong("cursorId", 0))
+    assertFalse(prefs.getBoolean("incrementalMore", true))
+
+    prefs.edit().putLong("historyCursorDate", 9 * day).commit()
+    assertTrue(SmsScanLifecycle.completePage(prefs, true, version, true, interrupted, now))
+    SmsScanLifecycle.begin(prefs, false, version, now + day, rescanHistory = true)
+    assertEquals(9 * day, prefs.getLong("historyCursorDate", 0))
+    assertEquals(now, prefs.getLong("historyEnd", 0))
+    assertEquals(19 * day, prefs.getLong("cursorDate", 0))
+    assertFalse(SmsScanLifecycle.completePage(prefs, true, version, true, complete, now))
+    assertFalse(prefs.contains("historyExplicit"))
+    assertEquals(version, prefs.getInt("historicalParserVersion", 0))
+  }
 }

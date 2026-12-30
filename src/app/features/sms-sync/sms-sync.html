@@ -226,6 +226,20 @@
           Reparse up to 50 saved pending messages with SMS permission. Missing originals stay
           unverified; scan progress and financial records are retained.
         </p>
+        @if (sync.canScan()) {
+          <button
+            class="btn"
+            type="button"
+            [disabled]="loading() || sync.busy()"
+            (click)="scan(true)"
+          >
+            Rescan saved SMS range
+          </button>
+          <p class="muted">
+            Search older messages within your configured range and retention limit. Recorded
+            transactions and review decisions are kept.
+          </p>
+        }
         <details>
           <summary><span>Private evidence storage</span><app-icon name="chevron_down" /></summary>
           <p class="muted">
@@ -875,15 +889,6 @@
                     [options]="fastagFundingOptions()"
                     [searchable]="true"
                   />
-                  @if (fastagIdentityNeedsConfirmation()) {
-                    <label class="check">
-                      <input type="checkbox" formControlName="fastagIdentityConfirmed" />
-                      <span
-                        >I verified this FASTag wallet even though the identifiers did not match
-                        uniquely.</span
-                      >
-                    </label>
-                  }
                   <label>
                     Amount debited (INR)
                     <input formControlName="fastagDebitAmount" inputmode="decimal" required />
@@ -898,6 +903,15 @@
                       ]"
                       [searchable]="true"
                     />
+                  }
+                  @if (
+                    !editor.controls.fastagExistingFunding.value &&
+                    fastagExistingFundingOptions().length
+                  ) {
+                    <label class="check">
+                      <input type="checkbox" formControlName="separate" />
+                      <span>I verified this is a separate debit from the listed transactions.</span>
+                    </label>
                   }
                   <p class="muted">{{ fastagFundingSummary() }}</p>
                   <p class="muted">
@@ -1604,6 +1618,9 @@
               <dt>Source evidence</dt>
               <dd>
                 {{ item.issuer || 'Unknown issuer' }} ·
+                @if (item.cardProduct) {
+                  {{ item.cardProduct }} ·
+                }
                 {{
                   item.cardDigits ||
                     accountIdentifierLabel(item.accountMask, item.accountDigits) ||
