@@ -283,6 +283,44 @@ export class SqliteDatabase {
     }
   }
 
+  /** Keep receipt-heavy startup reads under the SQLite bridge and CursorWindow limits. */
+  async readTransactionPayloads(): Promise<readonly { payload: string }[]> {
+    const select =
+      'SELECT payload FROM card_transactions ORDER BY transaction_date DESC, created_at DESC';
+    if (!this.isAndroid) return this.query<{ payload: string }>(select);
+
+    return this.exclusive(async () => {
+      const [size] = await this.query<{ total: number; widest: number }>(
+        'SELECT SUM(length(payload)) AS total, MAX(length(payload)) AS widest FROM card_transactions',
+      );
+      if ((size?.total ?? 0) <= 8 * 1024 * 1024 && (size?.widest ?? 0) <= 256 * 1024)
+        return this.query<{ payload: string }>(select);
+
+      await CapacitorSQLite.beginTransaction({ database: this.databaseName });
+      const rows: { date: string; created: string; payload: string }[] = [];
+      try {
+        const signal = new AbortController().signal;
+        for await (const row of this.portableRows('card_transactions', signal)) {
+          rows.push({
+            date: String(row['transaction_date']),
+            created: String(row['created_at']),
+            payload: String(row['payload']),
+          });
+        }
+        await CapacitorSQLite.commitTransaction({ database: this.databaseName });
+      } catch (error: unknown) {
+        await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+        throw error;
+      }
+      const descending = (left: string, right: string) =>
+        left > right ? -1 : left < right ? 1 : 0;
+      return rows.sort(
+        (left, right) =>
+          descending(left.date, right.date) || descending(left.created, right.created),
+      );
+    });
+  }
+
   /** Consistent snapshot, serialized with ledger writes on both platforms. */
   async exportBackupSnapshot(signal: AbortSignal): Promise<{ bytes: Blob; revision: string }> {
     if (!this.ready()) throw new Error('SQLite storage is unavailable.');

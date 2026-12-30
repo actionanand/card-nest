@@ -24,7 +24,7 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 ## CardNest changes
 
 - Both adapters classify wallets using shared SQLite logic. Fifteen regular active wallets plus FASTag or archived wallets are accepted. A sixteenth regular active wallet or a malformed classification is rejected.
-- Both adapters validate receipt ownership and inline bytes before delivering or applying portable backups. Android reads wide receipt columns in smaller pieces for Manual Backup and separately from the cursor for headless Dropbox. The WebView builds the snapshot Blob in batches and hashes fixed-size slices.
+- Both adapters validate receipt ownership and inline bytes before delivering or applying portable backups. Android reads wide receipt columns in smaller pieces for Manual Backup and separately from the cursor for headless Dropbox. The WebView builds the snapshot Blob in batches and hashes fixed-size slices. Android also pages the initial ledger read when receipts exceed the SQLite bridge budget, and the legacy cache limits transient JSON serialization.
 - Both adapters share the portable format, table allowlist, device-local preferences, category catalog data and reconciliation SQL, split defaults, bank activity reconciliation and parking retention. Category-alias reconciliation retains the primary budget and records the original settings.
 - Device-local SMS settings, drafts, scan state and raw candidates stay local. Imported transaction bindings, deduplication tombstones and financial entries remain portable. The browser hides Android SMS navigation and controls.
 - Android Manual Backup uses the current native authorization generation to commit the existing SQLite transaction. Native Dropbox commits a local dataset generation with the new ledger. Stale WebView writes are rejected inside the SQLite transaction. The root app receives the native restore notification regardless of the backup route or access grant.
@@ -32,7 +32,7 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 
 ## Validation
 
-- All 1,242 Angular tests passed across 76 suites. The affected integration tests include cross-restore through the browser test transport, cancellation at the native commit boundary, stale SQLite writers, active FASTag parity, receipt completeness and SMS sanitization.
+- All 1,243 Angular tests passed across 76 suites. The affected integration tests include cross-restore through the browser test transport, cancellation at the native commit boundary, stale SQLite writers, active FASTag parity, receipt completeness and SMS sanitization.
 - The pinned upstream Angular release `c087933ecd4f6090e16b617670ca3cd667956007` passed all six native document-lifecycle checks, file staging, process-death, concurrent ownership and orphan recovery.
 - The Android JVM run passed 182 tests across ten suites. Debug, Android instrumentation and minified unsigned release builds compiled. Android debug lint had no errors. Gradle verified the exact Maven 1.6.1 artifacts on both native bridges.
 - Desktop and mobile Chromium saved and restored authenticated compressed .bkcn files through the published UI. Both scoped AXE runs passed. The web build and browser smoke test excluded Android SMS navigation, controls and native integrations.

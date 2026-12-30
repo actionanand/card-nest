@@ -2457,6 +2457,35 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(count('card_transactions')).toBe(1);
   });
 
+  it('pages receipt-heavy Android ledger startup reads without fetching an oversized cursor row', async () => {
+    await database.initialise();
+    await TestBed.inject(CardNestStore).initialisePreferences();
+    const wide = JSON.stringify({
+      attachmentIds: ['data:image/jpeg;base64,' + 'A'.repeat(3 * 1024 * 1024)],
+    });
+    for (const [id, date, payload] of [
+      ['older', '2026-01-01', wide],
+      ['newer', '2026-02-01', '{}'],
+    ]) {
+      await database.run(
+        "INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES (?,'other','PURCHASE',1700,'INR',?,?,'now','now')",
+        [id, date, payload],
+      );
+    }
+    vi.mocked(CapacitorSQLite.query).mockClear();
+    const payloads = await database.readTransactionPayloads();
+    expect(payloads.map(({ payload }) => payload)).toEqual(['{}', wide]);
+    const statements = vi.mocked(CapacitorSQLite.query).mock.calls.map(([call]) => call.statement);
+    expect(
+      statements.some((statement) => statement?.startsWith('SELECT substr(payload,?,?)')),
+    ).toBe(true);
+    expect(
+      statements.some((statement) =>
+        statement?.startsWith('SELECT payload FROM card_transactions'),
+      ),
+    ).toBe(false);
+  });
+
   it('rejects a missing receipt before creating a portable snapshot', async () => {
     await database.initialise();
     await TestBed.inject(CardNestStore).initialisePreferences();

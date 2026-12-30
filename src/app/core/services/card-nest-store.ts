@@ -3629,9 +3629,7 @@ export class CardNestStore {
     this.walletReturnTransactionIds = new Set(
       returnTransactions.map((row) => row.source_transaction_id),
     );
-    const rows = await this.database.query<{ payload: string }>(
-      'SELECT payload FROM card_transactions ORDER BY transaction_date DESC, created_at DESC',
-    );
+    const rows = await this.database.readTransactionPayloads();
     if (!rows.length) {
       const [initialization] = await this.database.query<{ encrypted_value: string }>(
         'SELECT encrypted_value FROM app_preferences WHERE key=?',
@@ -4565,7 +4563,20 @@ function readCachedTransactions(): readonly CardTransaction[] | null {
 }
 function writeCachedTransactions(transactions: readonly CardTransaction[]): void {
   try {
-    globalThis.localStorage?.setItem(TRANSACTION_CACHE_KEY, JSON.stringify(transactions));
+    const rows: string[] = [];
+    let size = 2;
+    for (const transaction of transactions) {
+      const row = JSON.stringify(transaction);
+      // localStorage is only a legacy fallback. Keep its transient serialization
+      // within a small bound even when SQLite holds many large receipts.
+      size += row.length + 1;
+      if (size > 2 * 1024 * 1024) {
+        globalThis.localStorage?.removeItem(TRANSACTION_CACHE_KEY);
+        return;
+      }
+      rows.push(row);
+    }
+    globalThis.localStorage?.setItem(TRANSACTION_CACHE_KEY, '[' + rows.join(',') + ']');
   } catch {
     // The SQLite database remains the source of truth when browser storage is unavailable.
   }
