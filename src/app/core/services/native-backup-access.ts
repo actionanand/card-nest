@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
 
 interface NativeBackupSecurity {
   revokeBackupAccess(): void;
@@ -38,7 +38,7 @@ export async function commitNativeBackupRestore(
 }
 
 export function hasNativeBackupAccess(): boolean {
-  return Capacitor.getPlatform() !== 'android' || securityBridge()?.hasBackupAccess?.() === true;
+  return securityBridge()?.hasBackupAccess?.() === true;
 }
 
 export function revokeNativeBackupAccess(): void {

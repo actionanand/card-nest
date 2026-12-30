@@ -49,8 +49,9 @@ export class CardNestBackup implements BackupDataAdapter {
     const credential = this.pin.credentialRevision();
     const lock = this.lock.lockRevision();
     if (!this.available()) throw new DropboxSyncError('permission');
+    const native = Capacitor.getPlatform() === 'android';
     let nativeGeneration = null;
-    if (Capacitor.getPlatform() === 'android') {
+    if (native) {
       nativeGeneration = await authorizeNativeBackup(this.namespace, pin);
     } else if (this.pin.hasPin() && !(await this.pin.verifyPin(pin))) {
       throw new Error('The application PIN is incorrect.');
@@ -61,7 +62,7 @@ export class CardNestBackup implements BackupDataAdapter {
       credential !== this.pin.credentialRevision() ||
       lock !== this.lock.lockRevision() ||
       !this.available() ||
-      !hasNativeBackupAccess()
+      (native && (!nativeGeneration || !hasNativeBackupAccess()))
     ) {
       throw new DropboxSyncError('cancelled');
     }
@@ -77,7 +78,11 @@ export class CardNestBackup implements BackupDataAdapter {
 
   private requireAccess(signal: AbortSignal, generation: number): void {
     signal.throwIfAborted();
-    if (!this.authorized() || generation !== this.generation || !hasNativeBackupAccess()) {
+    if (
+      !this.authorized() ||
+      generation !== this.generation ||
+      (this.grant()?.nativeGeneration && !hasNativeBackupAccess())
+    ) {
       throw new DropboxSyncError('cancelled');
     }
   }

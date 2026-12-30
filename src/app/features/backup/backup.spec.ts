@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { BackupSuiteAccess, provideBackup } from '@ng-ar/backup-ui';
@@ -13,13 +14,6 @@ import { CardNestBackup } from './card-nest-backup';
 // Angular can preload Capacitor in the clean CI runner. Give the browser
 // integration and its imported adapters the same platform module before setup.
 vi.hoisted(() => vi.resetModules());
-vi.mock('@capacitor/core', async (importOriginal) => {
-  const runtime = await importOriginal<typeof import('@capacitor/core')>();
-  return {
-    ...runtime,
-    Capacitor: { ...runtime.Capacitor, getPlatform: () => 'web', isNativePlatform: () => false },
-  };
-});
 
 describe('CardNest backup suite integration', () => {
   const currentPassword = 'CardNest synthetic cloud passphrase';
@@ -51,6 +45,8 @@ describe('CardNest backup suite integration', () => {
   let mockCloud: MockDropboxTransport;
 
   beforeEach(() => {
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('web');
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
     lock.set(false);
     credential.set(0);
     lockRevision.set(0);

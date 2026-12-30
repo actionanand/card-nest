@@ -40,6 +40,7 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 
 - All five CardNest instrumentation tests passed on API 35. They include the captured-generation regression, wallet limit and category reconciliation, and encrypted Manual and native Dropbox cross-restore through the local demonstration provider.
 - API 35 WebView 124 returned from a cancelled system document picker, saved and restored an encrypted Android archive, and restored a browser-generated archive through the system picker. CardNest reloaded after both confirmed replacements.
+- On API 35 the genuine Android fingerprint prompt authenticated Manual Backup reset. Cancelling kept the password dialog closed. An expired proof did not change the credential, and fresh authentication completed the reset.
 
 ## Interoperability and capacity
 
