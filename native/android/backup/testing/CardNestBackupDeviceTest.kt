@@ -512,12 +512,22 @@ class CardNestBackupDeviceTest {
                 writeText(portable.replace("4100", "6100").replace("\"amount_minor\":123", "\"amount_minor\":777"))
             }
             restore(replaced)
+            restore(replaced)
             withDatabase(database) { sql ->
                 assertEquals(0L, sql.compileStatement("SELECT COUNT(*) FROM card_secrets").use { it.simpleQueryForLong() })
                 assertEquals("fixture-position", sql.compileStatement("SELECT value FROM sms_sync_state WHERE key='local-cursor'").use { it.simpleQueryForString() })
                 assertEquals("{\\\"local\\\":true}", sql.compileStatement("SELECT payload FROM sms_candidates WHERE id='local-pending'").use { it.simpleQueryForString() })
-                assertEquals("PENDING", sql.compileStatement("SELECT state FROM sms_candidates WHERE id='local-imported' AND transaction_id IS NULL").use { it.simpleQueryForString() })
-                assertEquals("RESTORE_REVIEW_REQUIRED", sql.compileStatement("SELECT decision FROM sms_reconciliation WHERE target_id IS NULL").use { it.simpleQueryForString() })
+                sql.rawQuery("SELECT c.state,c.transaction_id,c.decision,c.payload,r.id,r.target_id,r.decision FROM sms_candidates c JOIN sms_reconciliation r ON r.candidate_id=c.id WHERE c.id='local-imported'", emptyArray()).use { review ->
+                    assertTrue(review.moveToFirst())
+                    assertEquals("PENDING", review.getString(0))
+                    assertTrue(review.isNull(1))
+                    assertEquals("RESTORE_REVIEW_REQUIRED", review.getString(2))
+                    assertEquals("{}", review.getString(3))
+                    assertEquals("local-binding", review.getString(4))
+                    assertTrue(review.isNull(5))
+                    assertEquals("RESTORE_REVIEW_REQUIRED", review.getString(6))
+                    assertFalse(review.moveToNext())
+                }
             }
         }
     }

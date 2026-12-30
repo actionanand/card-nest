@@ -1,6 +1,6 @@
 # CardNest Backup UI Suite 22.3.3 validation
 
-CardNest 1.3.0 uses npm Backup UI Suite 22.3.3 and Maven Central 1.6.1. The independent review baseline for this hardening pass is `59da8a07eb7be735a4d5aa7e7449096412448e85`. The production minimum remains API 26, with compile and target SDK 36. The isolated application is `com.actionanand.cardnest.app.backupvalidation`, versionCode 55. It has a private database, separate backup namespace and Dropbox disabled. The production Dropbox flag remains disabled.
+CardNest 1.3.0 uses npm Backup UI Suite 22.3.3 and Maven Central 1.6.1. The SMS re-approval fix starts from reviewed commit `dbc556dc58a0153cbf89e73d9f06d1d45f6f07b8`. The production minimum remains API 26, with compile and target SDK 36. The isolated application is `com.actionanand.cardnest.app.backupvalidation`, versionCode 55. It has a private database, separate backup namespace and Dropbox disabled. The production Dropbox flag remains disabled.
 
 ## Published artifact identity
 
@@ -37,7 +37,9 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 
 The clean install recorded 62 affected package entries including development tooling. The production dependency graph has seven affected entries (five moderate and two high). The lockfile is byte-identical to the reviewed commit, so the integration adds no dependency exposure. Angular SSR, router and HTTP transfer cache advisories do not exercise CardNest's static client and WebView configuration. The Angular core and compiler host-binding advisory applies to versions present in the runtime dependency graph and remains open. Zod resolves through Angular Forms and development tools. CardNest calls no Zod collection validators and the production build emitted no Zod error marker. The hosted audit count still includes the package. [Angular host bindings](https://github.com/advisories/GHSA-hh8m-fm6v-7cvg), [Angular HTTP transfer cache](https://github.com/advisories/GHSA-p297-fm68-3q8c), [Angular SSR matrix parameters](https://github.com/advisories/GHSA-ff3f-86qr-9cv3), [Angular SSR route matching](https://github.com/advisories/GHSA-62vg-58rm-qff7), [Angular SSR query parameters](https://github.com/advisories/GHSA-57xq-rjx2-v5xh), [Zod collections](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
 
-## Hardening validation
+## SMS re-approval validation\n\nThe real SQLite integration reproduced the unique candidate constraint failure when re-approving after removal or matching after replacement. The unchanged-target case passed before the fix. The approval paths now share one guarded audit write. An explicit review can update a retired audit row with the validated target. An active reconciliation keeps its link and its row identity. The candidate and associated financial writes commit with that decision.\n\nThe regressions cover normal purchases, matching, FASTag funding and tolls, funded wallet loads, bank balance changes, explicit evidence, and concurrent re-approval. They also cover cancellation, rollback, unchanged targets, and preservation of local evidence when an incoming archive has the same provider ID. Android instrumentation checks the same restored decision and retained audit identity after repeated restores.\n\nAll 1,259 Angular tests in 76 suites and Angular lint passed for this correction. The production-build regression suite includes the 10,000-transaction portable receipt round trip.
+
+## Previous backup hardening validation
 
 - The complete Angular run passed 1,252 tests across 76 suites. The production web build passed the SMS exclusion check.
 - Clean Linux Node 24.16.0 and npm 11.13.0 installation verified the four package archives and 823 registry signatures. Android Gradle verified Maven 1.6.1 across the two published Capacitor bridges and runtime graphs.
@@ -58,7 +60,7 @@ Peak staging includes simultaneous copies retained by the test harness. These me
 
 ## Independent review baseline validation
 
-The following results record the prior reviewed build. Results for the hardening commit are listed separately.
+The following results record the earlier independently reviewed build.
 
 - All 1,243 Angular tests passed across 76 suites. The affected integration tests include cross-restore through the browser test transport, cancellation at the native commit boundary, stale SQLite writers, active FASTag parity, receipt completeness and SMS sanitization.
 - The pinned upstream Angular release `c087933ecd4f6090e16b617670ca3cd667956007` passed all six native document-lifecycle checks, file staging, process-death, concurrent ownership and orphan recovery.
@@ -101,7 +103,7 @@ git pull --ff-only origin feature/backup-ui-22-3-3
 git rev-parse HEAD
 git ls-remote origin refs/heads/feature/backup-ui-22-3-3
 git status --short
-git diff --check 59da8a07eb7be735a4d5aa7e7449096412448e85..HEAD
+git diff --check dbc556dc58a0153cbf89e73d9f06d1d45f6f07b8..HEAD
 nvm use
 test "$(node -p process.platform)" = linux
 npm ci

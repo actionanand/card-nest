@@ -5,6 +5,10 @@ import { of } from 'rxjs';
 import { TransactionsPage } from '../transactions/transactions';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
 import { Capacitor } from '@capacitor/core';
+import {
+  RECONCILE_LOCAL_SMS_BINDINGS,
+  STAGE_LOCAL_SMS_BINDINGS,
+} from '../../core/data/backup-local-sms';
 import { DATABASE_MIGRATIONS } from '../../core/data/migrations';
 import { DatabaseSession, SqliteDatabase } from '../../core/data/sqlite-database';
 import { CardNestStore } from '../../core/services/card-nest-store';
@@ -226,6 +230,21 @@ describe('SMS approved import integrity', () => {
     );
     return { id: item.id, kind: item.kind, eventAt: item.eventAt, state: 'PENDING', item };
   }
+  function replaceFixtureLedger(replacement: () => void) {
+    sql.exec('BEGIN');
+    try {
+      for (const statement of STAGE_LOCAL_SMS_BINDINGS) sql.exec(statement);
+      replacement();
+      for (const statement of RECONCILE_LOCAL_SMS_BINDINGS) sql.exec(statement);
+      sql.exec('COMMIT');
+    } catch (error) {
+      sql.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  const savedReconciliation = (id: string) =>
+    rows('SELECT * FROM sms_reconciliation WHERE candidate_id=?', [id])[0];
+
   beforeEach(() => {
     consumerWalletService.reloadFinancialHistory.mockClear();
     sql = new DatabaseSync(':memory:');
@@ -378,6 +397,27 @@ describe('SMS approved import integrity', () => {
       JSON.parse(String(rows('SELECT payload FROM card_transactions')[0]['payload'])),
     ).toMatchObject({ cardId: bank.id, paymentMethod: 'WALLET_LOADING', amountMinor: 30000 });
     expect(consumerWalletService.reloadFinancialHistory).toHaveBeenCalledOnce();
+
+    const audit = savedReconciliation(candidate.id);
+    replaceFixtureLedger(() =>
+      sql.exec('DELETE FROM consumer_wallet_events; DELETE FROM card_transactions;'),
+    );
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: null,
+      decision: 'RESTORE_REVIEW_REQUIRED',
+    });
+    await Promise.all([
+      service.approveFastagTopup(candidate, fastag.id, bank.id, 30000, true),
+      service.approveFastagTopup(candidate, fastag.id, bank.id, 30000, true),
+    ]);
+    expect(count('card_transactions')).toBe(1);
+    expect(count('consumer_wallet_events')).toBe(2);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: audit['target_id'],
+      amount_minor: 35000,
+    });
   });
 
   it('records an approved FASTAG toll as informational wallet activity and matches a replay', async () => {
@@ -489,6 +529,54 @@ describe('SMS approved import integrity', () => {
     expect(count('consumer_wallet_events')).toBe(3);
     expect(count('sms_reconciliation')).toBe(2);
     expect(consumerWalletService.reloadFinancialHistory).toHaveBeenCalledTimes(2);
+
+    const audit = savedReconciliation(candidate.id);
+    const tollId = String(audit['target_id']);
+    function restoreWithoutToll(id: string) {
+      replaceFixtureLedger(() => {
+        run('DELETE FROM consumer_wallet_event_allocations WHERE debit_event_id=?', [id]);
+        run('DELETE FROM consumer_wallet_events WHERE id=?', [id]);
+      });
+    }
+    // Re-record a toll removed by restore, with the separate crossing still present.
+    restoreWithoutToll(tollId);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      target_id: null,
+      decision: 'RESTORE_REVIEW_REQUIRED',
+    });
+    await service.approve(candidate, fastag.id, 15500, 'Nanguneri Toll Plaza', '', 'PENDING', true);
+    expect(count('consumer_wallet_events')).toBe(3);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: tollId,
+      decision: 'FASTAG_TOLL_RECORDED:' + tollId,
+    });
+
+    // A historical audit may point to a prior event ID. When that event is
+    // removed, the already-recorded toll for this SMS must be matched once.
+    run('UPDATE sms_reconciliation SET target_id=? WHERE candidate_id=?', [
+      savedReconciliation(separateMessage.id)['target_id'],
+      candidate.id,
+    ]);
+    restoreWithoutToll(String(savedReconciliation(separateMessage.id)['target_id']));
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      target_id: null,
+      decision: 'RESTORE_REVIEW_REQUIRED',
+    });
+    await Promise.all([
+      service.approve(candidate, fastag.id, 15500, 'Nanguneri Toll Plaza'),
+      service.approve(candidate, fastag.id, 15500, 'Nanguneri Toll Plaza'),
+    ]);
+    expect(count('consumer_wallet_events')).toBe(2);
+    expect(count('consumer_wallet_event_allocations')).toBe(1);
+    expect(
+      rows('SELECT state,transaction_id FROM sms_candidates WHERE id=?', [candidate.id]),
+    ).toEqual([{ state: 'MATCHED_EXISTING', transaction_id: null }]);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: tollId,
+      decision: 'FASTAG_TOLL_MATCHED:' + tollId,
+    });
   });
 
   it('approves a Bank SMS Wallet Loading once with the full debit, loaded principal and included fee', async () => {
@@ -579,7 +667,134 @@ describe('SMS approved import integrity', () => {
       source_transaction_id: debit.id,
     });
     expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+
+    const audit = savedReconciliation(candidate.id);
+    replaceFixtureLedger(() =>
+      sql.exec('DELETE FROM consumer_wallet_events; DELETE FROM card_transactions;'),
+    );
+    await service.approveBank(candidate, approval);
+    await service.approveBank(candidate, approval);
+    expect(count('card_transactions')).toBe(1);
+    expect(count('consumer_wallet_events')).toBe(1);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: debit.id,
+      decision: 'BANK_WALLET_LOADING',
+      amount_minor: 32000,
+    });
+    expect(rows('SELECT amount_minor,fee_minor FROM consumer_wallet_events')).toEqual([
+      { amount_minor: 30000, fee_minor: 2000 },
+    ]);
   });
+  it('applies a restored bank debit once and rolls the balance back on a failed audit write', async () => {
+    const bank: PaymentSource = {
+      id: 'tracked-bank',
+      kind: 'DEBIT',
+      nickname: 'Synthetic bank',
+      institution: 'ICICI Bank',
+      lastDigits: '1234',
+      balanceMinor: 90000,
+      balanceCutoverAt: '2026-10-17T00:00:00Z',
+      noLimit: false,
+      archived: false,
+      autoLoad: false,
+    };
+    const candidate = stage(
+      evidence({
+        kind: 'BANK_DEBIT',
+        amountMinor: 32000,
+        issuer: 'ICICI Bank',
+        accountDigits: '1234',
+        direction: 'DEBIT',
+        eventTime: '17:30:00',
+        eventTimeExplicit: true,
+      }),
+    );
+    sources.set([bank]);
+    run('INSERT INTO app_preferences VALUES(?,?)', ['bank_cash_tracking', '{"bankEnabled":true}']);
+    run('INSERT INTO app_preferences VALUES(?,?)', ['payment_sources', JSON.stringify([bank])]);
+    const approval = {
+      purpose: 'PURCHASE' as const,
+      sourceId: bank.id,
+      amountMinor: 32000,
+      description: 'Synthetic debit',
+      transactionDate: candidate.item!.eventDate,
+    };
+    await service.approveBank(candidate, approval);
+    const audit = savedReconciliation(candidate.id);
+    expect(sources()[0].balanceMinor).toBe(58000);
+
+    replaceFixtureLedger(() => sql.exec('DELETE FROM card_transactions;'));
+    run("UPDATE app_preferences SET encrypted_value=? WHERE key='payment_sources'", [
+      JSON.stringify([bank]),
+    ]);
+    const originalPreferences = rows("SELECT * FROM app_preferences WHERE key='payment_sources'");
+    sql.exec(
+      "CREATE TRIGGER fail_bank_reapproval BEFORE UPDATE ON sms_reconciliation BEGIN SELECT RAISE(ABORT,'synthetic audit update failure'); END",
+    );
+    await expect(service.approveBank(candidate, approval)).rejects.toThrow(
+      'synthetic audit update failure',
+    );
+    expect(rows("SELECT * FROM app_preferences WHERE key='payment_sources'")).toEqual(
+      originalPreferences,
+    );
+    expect(count('card_transactions')).toBe(0);
+    expect(savedReconciliation(candidate.id)).toMatchObject({ id: audit['id'], target_id: null });
+    sql.exec('DROP TRIGGER fail_bank_reapproval');
+
+    await Promise.all([
+      service.approveBank(candidate, approval),
+      service.approveBank(candidate, approval),
+    ]);
+    expect(sources()[0].balanceMinor).toBe(58000);
+    expect(count('card_transactions')).toBe(1);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: audit['target_id'],
+      amount_minor: 32000,
+    });
+  });
+
+  it('re-reviews explicit payment evidence and refuses to replace a valid reconciliation', async () => {
+    const first = manual({ id: 'first-payment', type: 'PAYMENT', amountMinor: 45000 });
+    const second = manual({ id: 'replacement-payment', type: 'PAYMENT', amountMinor: 45000 });
+    const candidate = stage(evidence({ kind: 'PAYMENT_INITIATED' }));
+    await service.reconcileEvidence(candidate, first.id, 'TRANSACTION');
+    const audit = savedReconciliation(candidate.id);
+    expect(audit['target_id']).toBe(first.id);
+    replaceFixtureLedger(() => run("DELETE FROM card_transactions WHERE id='first-payment'"));
+    const retired = savedReconciliation(candidate.id);
+    expect(retired).toMatchObject({
+      id: audit['id'],
+      target_id: null,
+      decision: 'RESTORE_REVIEW_REQUIRED',
+    });
+    lock.locked.set(true);
+    await expect(service.reconcileEvidence(candidate, second.id, 'TRANSACTION')).rejects.toThrow();
+    expect(savedReconciliation(candidate.id)).toEqual(retired);
+    lock.locked.set(false);
+    await Promise.all([
+      service.reconcileEvidence(candidate, second.id, 'TRANSACTION'),
+      service.reconcileEvidence(candidate, second.id, 'TRANSACTION'),
+    ]);
+    expect(count('card_transactions')).toBe(1);
+    expect(count('sms_reconciliation')).toBe(1);
+    const confirmed = savedReconciliation(candidate.id);
+    expect(confirmed).toMatchObject({
+      id: audit['id'],
+      target_id: second.id,
+      decision: 'CONFIRMED_TRANSACTION',
+    });
+
+    // A stale pending state cannot authorize moving a live reconciliation.
+    const third = manual({ id: 'different-valid-payment', type: 'PAYMENT', amountMinor: 45000 });
+    run("UPDATE sms_candidates SET state='PENDING',transaction_id=NULL WHERE id=?", [candidate.id]);
+    await expect(service.reconcileEvidence(candidate, third.id, 'TRANSACTION')).rejects.toThrow(
+      'existing SMS reconciliation changed',
+    );
+    expect(savedReconciliation(candidate.id)).toEqual(confirmed);
+  });
+
   it('rolls back the Bank debit and SMS reconciliation if the wallet load write fails', async () => {
     const bank: PaymentSource = {
       id: 'sms-bank',
@@ -1627,6 +1842,56 @@ describe('SMS approved import integrity', () => {
     );
     expect(await service.reevaluatePending()).toBe(0);
   });
+  it('requires explicit review of a restore-invalidated purchase after reopening it', async () => {
+    const original = verifiedManual();
+    const candidate = stage(confident());
+    expect(await service.reevaluatePending()).toBe(1);
+    const audit = savedReconciliation(candidate.id);
+    replaceFixtureLedger(() => run('DELETE FROM card_transactions WHERE id=?', [original.id]));
+    const replacement = manual({ ...original, id: 'replacement-match' });
+    await service.decide(candidate, 'DEFERRED');
+    await service.decide(candidate, 'PENDING');
+
+    expect(await service.reevaluatePending()).toBe(0);
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: null,
+      decision: 'RESTORE_REVIEW_REQUIRED',
+    });
+    await service.approve(
+      candidate,
+      card.id,
+      candidate.item!.amountMinor,
+      'Synthetic purchase',
+      replacement.id,
+    );
+    expect(savedReconciliation(candidate.id)).toMatchObject({
+      id: audit['id'],
+      target_id: replacement.id,
+      decision: 'EXPLICIT_MATCH',
+    });
+    expect(count('card_transactions')).toBe(1);
+  });
+
+  it('keeps a legacy candidate in explicit review after dismissing and reopening it', async () => {
+    const candidate = stage(confident());
+    // A legacy imported candidate can have a transaction binding without an audit row.
+    const target = verifiedManual();
+    run("UPDATE sms_candidates SET state='IMPORTED',transaction_id=? WHERE id=?", [
+      target.id,
+      candidate.id,
+    ]);
+    replaceFixtureLedger(() => run('DELETE FROM card_transactions WHERE id=?', [target.id]));
+    manual({ ...target, id: 'legacy-replacement' });
+    await service.dismiss(candidate.id);
+    await service.decide(candidate, 'PENDING');
+    expect(await service.reevaluatePending()).toBe(0);
+    expect(count('sms_reconciliation')).toBe(0);
+    expect(rows('SELECT state,decision FROM sms_candidates')).toEqual([
+      { state: 'PENDING', decision: 'RESTORE_REVIEW_REQUIRED' },
+    ]);
+  });
+
   it('applies a separately confirmed matched-wallet correction once, with no second purchase', async () => {
     const wallet: PaymentSource = {
       id: 'meal',

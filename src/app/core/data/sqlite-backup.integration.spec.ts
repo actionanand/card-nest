@@ -6503,6 +6503,155 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(rows('PRAGMA foreign_key_check')).toEqual([]);
     },
   );
+  it.each(['remove', 'replace', 'keep'] as const)(
+    're-reviews a real SMS purchase after restore can %s its original target',
+    async (change) => {
+      await database.initialise();
+      const store = TestBed.inject(CardNestStore);
+      await store.initialisePreferences();
+      const card = await installWalletLoadTestCard(store);
+      const review = TestBed.inject(SmsReviewService);
+      vi.spyOn(review, 'refresh').mockResolvedValue();
+      const item: SmsEvidence = {
+        id: 'sms2-' + 'a'.repeat(64),
+        providerId: '17',
+        parserVersion: 3,
+        kind: 'PURCHASE',
+        amountMinor: 45000,
+        currency: 'INR',
+        cardDigits: card.lastDigits,
+        merchant: 'Synthetic market',
+        eventDate: '2026-10-18',
+        eventAt: '2026-10-18T12:00:00Z',
+        receivedAt: 1792324800000,
+        dateFallback: false,
+        evidence: 'Synthetic card purchase',
+      };
+      const candidate: SmsCandidate = {
+        id: item.id,
+        kind: item.kind,
+        eventAt: item.eventAt,
+        state: 'PENDING',
+        item,
+      };
+      const stagePurchase = () =>
+        database.run(
+          "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES(?,?,?,?,'PENDING',?,'fixture')",
+          [item.id, item.providerId, item.eventAt, item.kind, JSON.stringify(item)],
+        );
+      await stagePurchase();
+      const beforeImport = await readBackupSnapshot(database, new AbortController().signal);
+      const approve = (existingId = '') =>
+        review.approve(candidate, card.id, item.amountMinor, item.merchant!, existingId);
+      await approve();
+      const original = rows('SELECT * FROM card_transactions')[0];
+      const audit = rows('SELECT * FROM sms_reconciliation')[0];
+      expect(audit['target_id']).toBe(original['id']);
+      const payload =
+        change === 'remove'
+          ? beforeImport.json
+          : (await readBackupSnapshot(database, new AbortController().signal)).json;
+      const portable = JSON.parse(payload) as {
+        tables: { name: string; rows: Record<string, unknown>[] }[];
+      };
+      const alternateId = 'synthetic-replacement-purchase';
+      if (change === 'replace') {
+        const transactions = portable.tables.find(({ name }) => name === 'card_transactions')!;
+        transactions.rows[0] = {
+          ...original,
+          amount_minor: 99999,
+          payload: JSON.stringify({
+            ...JSON.parse(String(original['payload'])),
+            amountMinor: 99999,
+          }),
+        };
+        transactions.rows.push({
+          ...original,
+          id: alternateId,
+          payload: JSON.stringify({
+            ...JSON.parse(String(original['payload'])),
+            id: alternateId,
+            origin: 'MANUAL',
+          }),
+        });
+      }
+      const incomingSms = portable.tables.find(({ name }) => name === 'sms_candidates')!;
+      const incomingId = 'sms2-' + 'b'.repeat(64);
+      incomingSms.rows.push({
+        ...rows('SELECT * FROM sms_candidates WHERE id=?', [item.id])[0],
+        id: incomingId,
+        payload: null,
+        transaction_id: null,
+      });
+      if (change === 'remove') {
+        const cancel = new AbortController();
+        const current = await readBackupSnapshot(database, cancel.signal);
+        await expect(
+          database.replaceBackup(
+            JSON.stringify(portable),
+            current.revision,
+            () => undefined,
+            cancel.signal,
+            async () => {
+              cancel.abort();
+              cancel.signal.throwIfAborted();
+            },
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        expect(rows('SELECT * FROM card_transactions')).toEqual([original]);
+        expect(rows('SELECT * FROM sms_reconciliation')).toEqual([audit]);
+      }
+      await replaceBackupFixture(database, JSON.stringify(portable));
+      const savedCandidate = () =>
+        rows('SELECT state,transaction_id,decision,payload FROM sms_candidates WHERE id=?', [
+          item.id,
+        ])[0];
+      expect(rows('SELECT id FROM sms_candidates ORDER BY id')).toEqual([{ id: item.id }]);
+      expect(savedCandidate()['payload']).toBe(JSON.stringify(item));
+      if (change === 'keep') {
+        await approve();
+        expect(rows('SELECT * FROM sms_reconciliation')).toEqual([audit]);
+        expect(rows('SELECT * FROM card_transactions')).toEqual([original]);
+        return;
+      }
+      expect(savedCandidate()).toMatchObject({
+        state: 'PENDING',
+        transaction_id: null,
+        decision: 'RESTORE_REVIEW_REQUIRED',
+      });
+      const pendingAudit = rows('SELECT * FROM sms_reconciliation');
+      expect(pendingAudit).toEqual([
+        { ...audit, target_id: null, decision: 'RESTORE_REVIEW_REQUIRED' },
+      ]);
+      const beforeReview = rows('SELECT * FROM card_transactions ORDER BY id');
+      sql.exec(
+        "CREATE TRIGGER fail_sms_retry_insert BEFORE INSERT ON sms_reconciliation BEGIN SELECT RAISE(ABORT,'synthetic reconciliation failure'); END",
+      );
+      sql.exec(
+        "CREATE TRIGGER fail_sms_retry_update BEFORE UPDATE ON sms_reconciliation BEGIN SELECT RAISE(ABORT,'synthetic reconciliation failure'); END",
+      );
+      const matchId = change === 'replace' ? alternateId : '';
+      await expect(approve(matchId)).rejects.toThrow('synthetic reconciliation failure');
+      expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(beforeReview);
+      expect(rows('SELECT * FROM sms_reconciliation')).toEqual(pendingAudit);
+      expect(savedCandidate()['decision']).toBe('RESTORE_REVIEW_REQUIRED');
+      sql.exec('DROP TRIGGER fail_sms_retry_insert; DROP TRIGGER fail_sms_retry_update;');
+      await Promise.all([approve(matchId), approve(matchId)]);
+      const savedAudit = rows('SELECT * FROM sms_reconciliation');
+      expect(savedAudit).toHaveLength(1);
+      expect(savedAudit[0]).toMatchObject({
+        id: audit['id'],
+        target_id: matchId || original['id'],
+        amount_minor: item.amountMinor,
+      });
+      expect(savedCandidate()).toMatchObject({
+        state: matchId ? 'MATCHED_EXISTING' : 'IMPORTED',
+        transaction_id: matchId || original['id'],
+      });
+      expect(count('card_transactions')).toBe(change === 'replace' ? 2 : 1);
+      expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+    },
+  );
   it.each(['same', 'different', 'removed', 'mismatched'] as const)(
     'clears protected details after reviewing a replacement with %s card identity',
     async (kind) => {

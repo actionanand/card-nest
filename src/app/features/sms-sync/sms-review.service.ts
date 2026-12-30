@@ -88,6 +88,19 @@ import {
   eligibleSources,
 } from './sms-model';
 
+interface SmsReconciliation {
+  targetId: string;
+  table:
+    | 'card_transactions'
+    | 'consumer_wallet_events'
+    | 'source_transfers'
+    | 'emi_installments'
+    | 'loan_commitments';
+  decision: string;
+  amountMinor: number;
+  at: string;
+}
+
 export interface BankApproval {
   splitTargetId?: string;
   purpose: BankPurpose;
@@ -374,7 +387,9 @@ export class SmsReviewService {
         options.pending === false
           ? []
           : await tx.query<{ id: string; payload: string }>(
-              "SELECT id,payload FROM sms_candidates WHERE state='PENDING' AND payload IS NOT NULL AND COALESCE(decision,'')<>'RESTORE_REVIEW_REQUIRED' AND id>? ORDER BY id LIMIT 200",
+              "SELECT id,payload FROM sms_candidates WHERE state='PENDING' AND payload IS NOT NULL AND COALESCE(decision,'')<>'RESTORE_REVIEW_REQUIRED' " +
+                "AND NOT EXISTS (SELECT 1 FROM sms_reconciliation r WHERE r.candidate_id=sms_candidates.id AND (r.target_id IS NOT NULL OR r.decision<>'INVALIDATED_AUTOMATIC_LINK')) " +
+                'AND id>? ORDER BY id LIMIT 200',
               [this.reconciliationCursor],
             );
       if (options.pending !== false)
@@ -382,7 +397,7 @@ export class SmsReviewService {
       const evidence = pending.flatMap((row) => {
         try {
           const value: unknown = JSON.parse(row.payload);
-          return validEvidence(value) ? [value] : [];
+          return validEvidence(value) && value.id === row.id ? [value] : [];
         } catch {
           return [];
         }
@@ -448,13 +463,19 @@ export class SmsReviewService {
           continue;
         const now = new Date().toISOString();
         const decision = `AUTO_EXISTING: ${match.reason}`;
-        await tx.run(
-          'INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(candidate_id) DO UPDATE SET target_id=excluded.target_id,decision=excluded.decision,amount_minor=excluded.amount_minor,created_at=excluded.created_at',
-          [`auto-${item.id}`, item.id, match.transactionIds[0], decision, item.amountMinor, now],
-        );
-        await tx.run(
-          "UPDATE sms_candidates SET state='MATCHED_EXISTING',transaction_id=?,decision=?,updated_at=? WHERE id=? AND state='PENDING'",
-          [match.transactionIds[0], decision, now, item.id],
+        await this.resolveSmsCandidate(
+          tx,
+          item.id,
+          'MATCHED_EXISTING',
+          {
+            targetId: match.transactionIds[0],
+            table: 'card_transactions',
+            decision,
+            amountMinor: item.amountMinor,
+            at: now,
+          },
+          'automatic',
+          false,
         );
         linked++;
         claimed.add(match.transactionIds[0]);
@@ -732,9 +753,11 @@ export class SmsReviewService {
       );
       if (!previous) return null;
       const at = this.nextDecisionAt();
-      const token = ['IMPORTED', 'MATCHED_EXISTING'].includes(previous.state)
-        ? previous.decision
-        : `DISMISS:${crypto.randomUUID()}`;
+      const token =
+        previous.decision === 'RESTORE_REVIEW_REQUIRED' ||
+        ['IMPORTED', 'MATCHED_EXISTING'].includes(previous.state)
+          ? previous.decision
+          : `DISMISS:${crypto.randomUUID()}`;
       await tx.run(
         "UPDATE sms_candidates SET state=CASE WHEN state IN ('PENDING','DEFERRED','ERROR') THEN 'IGNORED' ELSE state END,read_at=?,decision=?,updated_at=? WHERE id=?",
         [at, token, at, id],
@@ -790,7 +813,8 @@ export class SmsReviewService {
       if (!row?.payload || !row.transaction_id)
         throw new Error('Choose a recorded wallet transaction first.');
       const item = JSON.parse(row.payload) as SmsEvidence;
-      if (!validEvidence(item)) throw new Error('Valid retained SMS evidence is required.');
+      if (!validEvidence(item) || item.id !== candidate.id)
+        throw new Error('Valid retained SMS evidence is required.');
       const [reconciliation] = await tx.query<{ decision: string }>(
         'SELECT decision FROM sms_reconciliation WHERE candidate_id=?',
         [candidate.id],
@@ -825,25 +849,86 @@ export class SmsReviewService {
       await tx.run("UPDATE app_preferences SET encrypted_value=? WHERE key='payment_sources'", [
         JSON.stringify(sources),
       ]);
-      await tx.run(
-        `INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at)
-         VALUES(?,?,?,?,?,?)
-         ON CONFLICT(candidate_id) DO UPDATE SET
-           target_id=excluded.target_id,decision=excluded.decision,
-           amount_minor=excluded.amount_minor,created_at=excluded.created_at`,
-        [
-          `reconciliation-${item.id}`,
-          item.id,
-          existing.id,
-          `${reconciliation?.decision ?? 'EXPLICIT_MATCH'}; BALANCE_RECONCILIATION: saved ${comparison.current}; expected ${comparison.expected}; reported ${comparison.reported}; baseline correction ${delta}`,
-          item.amountMinor,
-          new Date().toISOString(),
-        ],
+      await this.saveSmsReconciliation(
+        tx,
+        candidate.id,
+        {
+          targetId: existing.id,
+          table: 'card_transactions',
+          decision: `${reconciliation?.decision ?? 'EXPLICIT_MATCH'}; BALANCE_RECONCILIATION: saved ${comparison.current}; expected ${comparison.expected}; reported ${comparison.reported}; baseline correction ${delta}`,
+          amountMinor: item.amountMinor,
+          at: new Date().toISOString(),
+        },
+        'balance-adjustment',
       );
       return sources;
     });
     this.store.acceptCommittedImport(null, sources);
     await this.refresh();
+  }
+
+  private async resolveSmsCandidate(
+    tx: DatabaseSession,
+    candidateId: string,
+    state: 'IMPORTED' | 'MATCHED_EXISTING',
+    reconciliation: SmsReconciliation,
+    mode: 'explicit' | 'automatic' = 'explicit',
+    markRead = true,
+  ): Promise<void> {
+    this.assertUnlocked();
+    const { targetId, table, decision, at } = reconciliation;
+    const updated = await tx.run(
+      'UPDATE sms_candidates SET state=?,transaction_id=?,decision=?,updated_at=?,read_at=COALESCE(read_at,?) ' +
+        "WHERE id=? AND state IN ('PENDING','DEFERRED') AND transaction_id IS NULL",
+      [
+        state,
+        table === 'card_transactions' ? targetId : null,
+        decision,
+        at,
+        markRead ? at : null,
+        candidateId,
+      ],
+    );
+    if (updated !== 1) throw new Error('Reopen this suggestion for review.');
+    await this.saveSmsReconciliation(tx, candidateId, reconciliation, mode);
+  }
+
+  private async saveSmsReconciliation(
+    tx: DatabaseSession,
+    candidateId: string,
+    { targetId, table, decision, amountMinor, at }: SmsReconciliation,
+    mode: 'explicit' | 'automatic' | 'balance-adjustment',
+  ): Promise<void> {
+    this.assertUnlocked();
+    // Domain checks run in the caller's transaction. This final write also requires
+    // the selected target to exist and keeps the audit row's original identity.
+    const changed = await tx.run(
+      `INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at)
+       SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${table} WHERE id=?)
+       ON CONFLICT(candidate_id) DO UPDATE SET
+         target_id=excluded.target_id,decision=excluded.decision,
+         amount_minor=excluded.amount_minor,created_at=excluded.created_at
+       WHERE (sms_reconciliation.target_id IS NULL AND (
+           sms_reconciliation.decision='INVALIDATED_AUTOMATIC_LINK' AND ? IN ('automatic','explicit')
+           OR sms_reconciliation.decision='RESTORE_REVIEW_REQUIRED' AND ?='explicit'
+         )) OR (sms_reconciliation.target_id=excluded.target_id AND ?='balance-adjustment')`,
+      [
+        crypto.randomUUID(),
+        candidateId,
+        targetId,
+        decision,
+        amountMinor,
+        at,
+        targetId,
+        mode,
+        mode,
+        mode,
+      ],
+    );
+    if (changed !== 1)
+      throw new Error(
+        'The financial target or existing SMS reconciliation changed. Review it again.',
+      );
   }
 
   private async readStoredSources(tx: DatabaseSession): Promise<PaymentSource[]> {
@@ -1162,7 +1247,7 @@ export class SmsReviewService {
   ): Promise<void> {
     this.assertUnlocked();
     await this.database.run(
-      `UPDATE sms_candidates SET state = ?, decision = ?, updated_at = ? WHERE id = ? AND state NOT IN ('IMPORTED','MATCHED_EXISTING')`,
+      `UPDATE sms_candidates SET state=?, decision=CASE WHEN decision='RESTORE_REVIEW_REQUIRED' THEN decision ELSE ? END, updated_at=? WHERE id=? AND state NOT IN ('IMPORTED','MATCHED_EXISTING')`,
       [state, `Manual review: ${state}`, this.nextDecisionAt(), candidate.id],
     );
     await this.refresh();
@@ -1365,7 +1450,7 @@ export class SmsReviewService {
       if (!row.payload || !['PENDING', 'DEFERRED'].includes(row.state))
         throw new Error('Reopen this FASTag item for review first.');
       const parsed: unknown = JSON.parse(row.payload);
-      if (!validEvidence(parsed) || parsed.kind !== 'FASTAG_TOPUP')
+      if (!validEvidence(parsed) || parsed.id !== candidate.id || parsed.kind !== 'FASTAG_TOPUP')
         throw new Error('This item is not a FASTag top-up alert.');
       if (parsed.dateFallback)
         throw new Error(
@@ -1465,14 +1550,13 @@ export class SmsReviewService {
       });
       const now = new Date().toISOString();
       const decision = `FASTAG_TOPUP_FUNDED:${fastag.id}:${fundingSourceId}`;
-      await tx.run(
-        "UPDATE sms_candidates SET state='IMPORTED',transaction_id=?,decision=?,updated_at=?,read_at=COALESCE(read_at,?) WHERE id=?",
-        [saved.transaction.id, decision, now, now, parsed.id],
-      );
-      await tx.run(
-        'INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES(?,?,?,?,?,?)',
-        [crypto.randomUUID(), parsed.id, saved.transaction.id, decision, parsed.amountMinor, now],
-      );
+      await this.resolveSmsCandidate(tx, candidate.id, 'IMPORTED', {
+        targetId: saved.transaction.id,
+        table: 'card_transactions',
+        decision,
+        amountMinor: parsed.amountMinor,
+        at: now,
+      });
       return { transaction: saved.transaction, sources: saved.sources };
     });
     if (!result) {
@@ -1512,7 +1596,8 @@ export class SmsReviewService {
       if (!row.payload || !['PENDING', 'DEFERRED'].includes(row.state))
         throw new Error('Reopen this item for review first.');
       const item: unknown = JSON.parse(row.payload);
-      if (!validEvidence(item)) throw new Error('Evidence unavailable.');
+      if (!validEvidence(item) || item.id !== candidate.id)
+        throw new Error('Evidence unavailable.');
       if (suspectEvidence(item))
         throw new Error(
           'Possible statement or scheduled-charge misclassification. Recheck the original SMS before adding.',
@@ -1676,14 +1761,13 @@ export class SmsReviewService {
         const now = new Date().toISOString();
         if (duplicate) {
           const decision = `FASTAG_TOLL_MATCHED:${duplicate.id}`;
-          await tx.run(
-            "UPDATE sms_candidates SET state='MATCHED_EXISTING',transaction_id=NULL,decision=?,updated_at=?,read_at=COALESCE(read_at,?) WHERE id=?",
-            [decision, now, now, item.id],
-          );
-          await tx.run(
-            'INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES(?,?,?,?,?,?)',
-            [crypto.randomUUID(), item.id, duplicate.id, decision, amountMinor, now],
-          );
+          await this.resolveSmsCandidate(tx, candidate.id, 'MATCHED_EXISTING', {
+            targetId: duplicate.id,
+            table: 'consumer_wallet_events',
+            decision,
+            amountMinor,
+            at: now,
+          });
           return { fastagEvent: 'MATCHED' as const };
         }
         const event: ConsumerWalletEvent = {
@@ -1720,14 +1804,13 @@ export class SmsReviewService {
         await allocateConsumerWalletDebit(tx, event, amountMinor);
         await assertChronologicalConsumerWalletLedger(tx, walletRow.id);
         const decision = `FASTAG_TOLL_RECORDED:${event.id}`;
-        await tx.run(
-          "UPDATE sms_candidates SET state='IMPORTED',transaction_id=NULL,decision=?,updated_at=?,read_at=COALESCE(read_at,?) WHERE id=?",
-          [decision, now, now, item.id],
-        );
-        await tx.run(
-          'INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES(?,?,?,?,?,?)',
-          [crypto.randomUUID(), item.id, event.id, decision, amountMinor, now],
-        );
+        await this.resolveSmsCandidate(tx, candidate.id, 'IMPORTED', {
+          targetId: event.id,
+          table: 'consumer_wallet_events',
+          decision,
+          amountMinor,
+          at: now,
+        });
         await tx.run('DELETE FROM app_preferences WHERE key=?', [`sms_purchase_review:${item.id}`]);
         return { fastagEvent: 'RECORDED' as const };
       }
@@ -2286,20 +2369,17 @@ export class SmsReviewService {
         recordedDecision = `SPLIT_PAYMENT:${groupId}`;
         if (transaction) transaction = { ...transaction, splitGroupId: groupId };
       }
-      await tx.run(
-        `UPDATE sms_candidates SET state = ?, transaction_id = ?, decision = ?, updated_at = ?, read_at=COALESCE(read_at,?) WHERE id = ?`,
-        [
-          existingId ? 'MATCHED_EXISTING' : 'IMPORTED',
-          transactionId,
-          recordedDecision,
-          now,
-          now,
-          item.id,
-        ],
-      );
-      await tx.run(
-        `INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES (?,?,?,?,?,?)`,
-        [crypto.randomUUID(), item.id, transactionId, recordedDecision, amountMinor, now],
+      await this.resolveSmsCandidate(
+        tx,
+        candidate.id,
+        existingId ? 'MATCHED_EXISTING' : 'IMPORTED',
+        {
+          targetId: transactionId,
+          table: 'card_transactions',
+          decision: recordedDecision,
+          amountMinor,
+          at: now,
+        },
       );
       await tx.run('DELETE FROM app_preferences WHERE key=?', [`sms_purchase_review:${item.id}`]);
       if (reconciliation === 'FULLY_PAID') {
@@ -2403,15 +2483,28 @@ export class SmsReviewService {
   ): Promise<void> {
     this.assertUnlocked();
     const installment = await this.database.atomic(async (tx) => {
-      const [row] = await tx.query<{ state: string; payload: string | null }>(
-        'SELECT state,payload FROM sms_candidates WHERE id = ?',
+      const decision = `CONFIRMED_${targetKind}`;
+      const [row] = await tx.query<{
+        state: string;
+        payload: string | null;
+        decision: string | null;
+        target_id: string | null;
+      }>(
+        'SELECT c.state,c.payload,r.decision,r.target_id FROM sms_candidates c LEFT JOIN sms_reconciliation r ON r.candidate_id=c.id WHERE c.id=?',
         [candidate.id],
       );
-      if (!row || !row.payload || !['PENDING', 'DEFERRED'].includes(row.state))
+      if (
+        row?.state === 'MATCHED_EXISTING' &&
+        row.target_id === targetId &&
+        row.decision === decision
+      )
+        return null;
+      if (!row?.payload || !['PENDING', 'DEFERRED'].includes(row.state))
         throw new Error('Item is no longer pending.');
       const item: unknown = JSON.parse(row.payload);
       if (
         !validEvidence(item) ||
+        item.id !== candidate.id ||
         !['BANK_DEBIT', 'BANK_CREDIT', 'BANK_TRANSFER', 'PAYMENT_INITIATED', 'LOAN_DEBIT'].includes(
           item.kind,
         )
@@ -2456,26 +2549,24 @@ export class SmsReviewService {
           throw new Error('Loan installment amount differs. Keep this unmatched until verified.');
         // Loan commitments have no paid-installment ledger; retain an explicit dated reconciliation.
       }
-      const now = new Date().toISOString();
-      await tx.run(
-        `INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES (?,?,?,?,?,?)`,
-        [
-          crypto.randomUUID(),
-          candidate.id,
+      await this.resolveSmsCandidate(
+        tx,
+        candidate.id,
+        'MATCHED_EXISTING',
+        {
           targetId,
-          `CONFIRMED_${targetKind}`,
-          item.amountMinor,
-          now,
-        ],
-      );
-      await tx.run(
-        `UPDATE sms_candidates SET state='MATCHED_EXISTING',transaction_id=?,decision=?,updated_at=? WHERE id=?`,
-        [
-          targetKind === 'TRANSACTION' ? targetId : null,
-          `CONFIRMED_${targetKind}`,
-          now,
-          candidate.id,
-        ],
+          table:
+            targetKind === 'TRANSACTION'
+              ? 'card_transactions'
+              : targetKind === 'INSTALLMENT'
+                ? 'emi_installments'
+                : 'loan_commitments',
+          decision,
+          amountMinor: item.amountMinor,
+          at: new Date().toISOString(),
+        },
+        'explicit',
+        false,
       );
       return updated;
     });
@@ -2504,7 +2595,7 @@ export class SmsReviewService {
       if (!row.payload || !['PENDING', 'DEFERRED'].includes(row.state))
         throw new Error('Reopen this item for review first.');
       const item: unknown = JSON.parse(row.payload);
-      if (!validEvidence(item) || !isBankEvidence(item))
+      if (!validEvidence(item) || item.id !== candidate.id || !isBankEvidence(item))
         throw new Error('This message cannot record a bank event.');
       const [pref] = await tx.query<{ encrypted_value: string }>(
         'SELECT encrypted_value FROM app_preferences WHERE key=?',
@@ -3022,15 +3113,13 @@ export class SmsReviewService {
         if (transaction) transaction = { ...transaction, splitGroupId: groupId };
       }
       await tx.run('DELETE FROM app_preferences WHERE key=?', [`sms_purchase_review:${item.id}`]);
-      await tx.run(
-        `UPDATE sms_candidates SET state=?,transaction_id=?,decision=?,updated_at=?,read_at=COALESCE(read_at,?) WHERE id=?`,
-        [state, linkedTransactionId, decision, now, now, item.id],
-      );
-      await tx.run(
-        `INSERT INTO sms_reconciliation(id,candidate_id,target_id,decision,amount_minor,created_at) VALUES (?,?,?,?,?,?)
-         ON CONFLICT(candidate_id) DO UPDATE SET target_id=excluded.target_id,decision=excluded.decision,amount_minor=excluded.amount_minor,created_at=excluded.created_at`,
-        [crypto.randomUUID(), item.id, targetId, decision, amountMinor, now],
-      );
+      await this.resolveSmsCandidate(tx, candidate.id, state, {
+        targetId,
+        table: targetId === linkedTransactionId ? 'card_transactions' : 'source_transfers',
+        decision,
+        amountMinor,
+        at: now,
+      });
       await tx.run(
         `INSERT INTO app_preferences(key,encrypted_value) VALUES ('payment_sources',?) ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value`,
         [JSON.stringify(sources)],
