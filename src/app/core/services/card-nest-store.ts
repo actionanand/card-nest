@@ -1675,11 +1675,9 @@ export class CardNestStore {
   }
 
   private async readTransactionRows(tx: DatabaseSession): Promise<CardTransaction[]> {
-    return (
-      await tx.query<{ payload: string }>(
-        'SELECT payload FROM card_transactions ORDER BY transaction_date DESC, created_at DESC',
-      )
-    ).map((row) => JSON.parse(row.payload) as CardTransaction);
+    return (await this.database.readTransactionPayloads(tx)).map(
+      (row) => JSON.parse(row.payload) as CardTransaction,
+    );
   }
 
   private async refreshCommittedLedger(transactionId: string): Promise<void> {
@@ -3288,11 +3286,21 @@ export class CardNestStore {
       const rules = (
         await tx.query<{ payload: string }>('SELECT payload FROM recurring_rules ORDER BY rowid')
       ).map((row) => JSON.parse(row.payload) as RecurringRule);
+      const selected = ruleId ? rules.filter((rule) => rule.id === ruleId) : rules;
+      if (
+        !selected.some(
+          (rule) =>
+            rule.status === 'ACTIVE' &&
+            !!rule.nextOccurrenceDate &&
+            rule.nextOccurrenceDate <= cutoff,
+        )
+      )
+        return null;
       const cards = (await tx.query<{ payload: string }>('SELECT payload FROM credit_cards')).map(
         (row) => JSON.parse(row.payload) as CreditCard,
       );
       const batch = this.recurringBatch(
-        ruleId ? rules.filter((rule) => rule.id === ruleId) : rules,
+        selected,
         await this.readTransactionRows(tx),
         cutoff,
         cards,

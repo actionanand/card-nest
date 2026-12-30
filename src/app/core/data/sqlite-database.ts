@@ -283,20 +283,21 @@ export class SqliteDatabase {
     }
   }
 
-  /** Keep receipt-heavy startup reads under the SQLite bridge and CursorWindow limits. */
-  async readTransactionPayloads(): Promise<readonly { payload: string }[]> {
-    const select =
-      'SELECT payload FROM card_transactions ORDER BY transaction_date DESC, created_at DESC';
-    if (!this.isAndroid) return this.query<{ payload: string }>(select);
-
-    return this.exclusive(async () => {
-      const [size] = await this.query<{ total: number; widest: number }>(
+  /** Keep receipt-heavy ledger reads under the SQLite bridge and CursorWindow limits. */
+  async readTransactionPayloads(
+    session?: DatabaseSession,
+  ): Promise<readonly { payload: string }[]> {
+    const read = async (reader: Pick<DatabaseSession, 'query'>) => {
+      const select =
+        'SELECT payload FROM card_transactions ORDER BY transaction_date DESC, created_at DESC';
+      if (!this.isAndroid) return reader.query<{ payload: string }>(select);
+      const [size] = await reader.query<{ total: number; widest: number }>(
         'SELECT SUM(length(payload)) AS total, MAX(length(payload)) AS widest FROM card_transactions',
       );
       if ((size?.total ?? 0) <= 8 * 1024 * 1024 && (size?.widest ?? 0) <= 256 * 1024)
-        return this.query<{ payload: string }>(select);
+        return reader.query<{ payload: string }>(select);
 
-      await CapacitorSQLite.beginTransaction({ database: this.databaseName });
+      if (!session) await CapacitorSQLite.beginTransaction({ database: this.databaseName });
       const rows: { date: string; created: string; payload: string }[] = [];
       try {
         const signal = new AbortController().signal;
@@ -307,9 +308,9 @@ export class SqliteDatabase {
             payload: String(row['payload']),
           });
         }
-        await CapacitorSQLite.commitTransaction({ database: this.databaseName });
+        if (!session) await CapacitorSQLite.commitTransaction({ database: this.databaseName });
       } catch (error: unknown) {
-        await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+        if (!session) await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
         throw error;
       }
       const descending = (left: string, right: string) =>
@@ -318,7 +319,8 @@ export class SqliteDatabase {
         (left, right) =>
           descending(left.date, right.date) || descending(left.created, right.created),
       );
-    });
+    };
+    return session ? read(session) : this.exclusive(() => read(this));
   }
 
   /** Consistent snapshot, serialized with ledger writes on both platforms. */

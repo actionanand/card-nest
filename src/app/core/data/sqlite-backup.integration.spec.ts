@@ -2475,6 +2475,9 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.mocked(CapacitorSQLite.query).mockClear();
     const payloads = await database.readTransactionPayloads();
     expect(payloads.map(({ payload }) => payload)).toEqual(['{}', wide]);
+    await expect(database.atomic((tx) => database.readTransactionPayloads(tx))).resolves.toEqual(
+      payloads,
+    );
     const statements = vi.mocked(CapacitorSQLite.query).mock.calls.map(([call]) => call.statement);
     expect(
       statements.some((statement) => statement?.startsWith('SELECT substr(payload,?,?)')),
@@ -2484,6 +2487,14 @@ describe('Durable first-run data, additive read migration and private portable b
         statement?.startsWith('SELECT payload FROM card_transactions'),
       ),
     ).toBe(false);
+    vi.mocked(CapacitorSQLite.query).mockClear();
+    await TestBed.inject(CardNestStore).materializeRecurringTransactions();
+    expect(
+      vi
+        .mocked(CapacitorSQLite.query)
+        .mock.calls.map(([call]) => call.statement)
+        .join(' '),
+    ).not.toContain('FROM card_transactions');
   });
 
   it('rejects a missing receipt before creating a portable snapshot', async () => {
