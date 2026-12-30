@@ -1254,6 +1254,77 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(rows('PRAGMA foreign_key_check')).toEqual([]);
     },
   );
+  it('refuses a new FASTag wallet load when the selected debit has conflicting SMS bindings', async () => {
+    await database.initialise();
+    const store = TestBed.inject(CardNestStore);
+    await store.initialisePreferences();
+    const wallets = TestBed.inject(ConsumerWalletService);
+    await wallets.initialise();
+    const card = await installWalletLoadTestCard(store);
+    const fastagSource = {
+      id: 'fastag-conflicting-debit',
+      nickname: 'Synthetic FASTag',
+      kind: 'FASTAG' as const,
+      institution: 'HDFC Bank',
+      vehicleNumber: 'TN00ZZ0002',
+      fastagId: '99900000000002',
+      noLimit: false,
+      balanceMinor: 0,
+      autoLoad: false,
+      archived: false,
+    };
+    await wallets.saveFastagWallet(fastagSource);
+    const review = TestBed.inject(SmsReviewService);
+    vi.spyOn(review, 'refresh').mockResolvedValue();
+    const eventDate = indiaTodayIso();
+    const stage = async (id: string, kind: SmsEvidence['kind']): Promise<SmsCandidate> => {
+      const isCredit = kind === 'FASTAG_TOPUP';
+      const eventAt = eventDate + (isCredit ? 'T06:30:04Z' : 'T06:30:00Z');
+      const item: SmsEvidence = {
+        id: id.repeat(64),
+        providerId: 'synthetic-' + id,
+        parserVersion: 6,
+        kind,
+        amountMinor: isCredit ? 30000 : 29391,
+        currency: 'INR',
+        issuer: isCredit ? fastagSource.institution : card.issuerName,
+        cardDigits: isCredit ? undefined : card.lastDigits,
+        fastagId: isCredit ? fastagSource.fastagId : undefined,
+        merchant: isCredit ? undefined : 'Synthetic recharge',
+        eventDate,
+        eventAt,
+        receivedAt: Date.parse(eventAt),
+        eventTime: isCredit ? '12:00:04' : '12:00:00',
+        eventTimeExplicit: true,
+        dateFallback: false,
+        evidence: 'Synthetic SMS funding',
+      };
+      await database.run(
+        "INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at) VALUES(?,?,?,?,'PENDING',?,'now')",
+        [item.id, item.providerId, item.eventAt, item.kind, JSON.stringify(item)],
+      );
+      return { id: item.id, kind, eventAt, state: 'PENDING', item };
+    };
+    const first = await stage('a', 'PURCHASE');
+    const second = await stage('b', 'PURCHASE');
+    const credit = await stage('c', 'FASTAG_TOPUP');
+    await review.approve(first, card.id, 29391, 'Synthetic recharge');
+    const [purchase] = await database.query<{ id: string }>('SELECT id FROM card_transactions');
+    await review.approve(second, card.id, 29391, 'Synthetic recharge', purchase.id);
+    const priorTransactions = rows('SELECT * FROM card_transactions');
+    const priorDecisions = rows('SELECT * FROM sms_candidates ORDER BY id');
+    const priorAudit = rows('SELECT * FROM sms_reconciliation ORDER BY candidate_id');
+    expect(priorAudit).toHaveLength(2);
+    await expect(
+      review.approveFastagTopup(credit, fastagSource.id, card.id, 29391, true, purchase.id),
+    ).rejects.toThrow('This debit has multiple existing SMS links.');
+    expect(rows('SELECT * FROM card_transactions')).toEqual(priorTransactions);
+    expect(rows('SELECT * FROM sms_candidates ORDER BY id')).toEqual(priorDecisions);
+    expect(rows('SELECT * FROM sms_reconciliation ORDER BY candidate_id')).toEqual(priorAudit);
+    expect(count('consumer_wallet_events')).toBe(0);
+    expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+  });
+
   it('persists Add-On attribution on the primary account through archive, backup, and retention', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);

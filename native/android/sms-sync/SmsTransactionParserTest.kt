@@ -385,6 +385,31 @@ class SmsTransactionParserTest {
       assertNull(SmsTransactionParser.parse(message, received))
   }
 
+  @Test fun completedRechargeWordingKeepsPrimaryFundingEvidence() {
+    for (word in listOf("with", "for", "by")) {
+      val sms = parse("HDFC Bank NETC FASTag wallet successfully recharged $word Rs.300 on 2026-11-10 12:30:00.")
+      assertEquals(SmsTransactionParser.Kind.FASTAG_TOPUP, sms.kind)
+      assertEquals(30000L, sms.amountMinor)
+    }
+    val bank = parse("Your HDFC Bank A/c XX1234 debited. INR 300 credited to HDFC Bank NETC FASTag account 99900000000001 on 2026-11-10 12:30:00.")
+    assertEquals(SmsTransactionParser.Kind.BANK_DEBIT, bank.kind)
+    assertEquals(30000L, bank.amountMinor)
+    assertEquals("234", bank.accountDigits)
+    assertNull(bank.fastagId)
+    val card = parse("AU Bank Credit Card x1234 debited. INR 300 credited to NETC FASTag account 99900000000001 on 2026-11-10 12:30:00.")
+    assertEquals(SmsTransactionParser.Kind.PURCHASE, card.kind)
+    assertEquals(30000L, card.amountMinor)
+    assertEquals("1234", card.cardDigits)
+    assertNull(card.fastagId)
+    for (message in listOf(
+      "Recharge now to have INR 300 added to your HDFC Bank FASTag wallet before your next trip.",
+      "Recharge now to get your HDFC Bank FASTag wallet credited with Rs.300.",
+      "You will have INR 300 credited to your HDFC Bank FASTag wallet."
+    )) {
+      assertNull(SmsTransactionParser.parse(message, received))
+    }
+  }
+
   @Test fun fastagTollIsNotWalletBalance() {
     val a = parse("Toll Paid! Rs.76.0 for KA01AB1234 At Sample Plaza On 2026-08-07 13:57:10 Wallet Bal: Rs.830.00 HDFC Bank")
     assertEquals(SmsTransactionParser.Kind.FASTAG_TOLL, a.kind)

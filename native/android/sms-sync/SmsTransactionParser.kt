@@ -111,10 +111,15 @@ object SmsTransactionParser {
     val providerWords = "(?:(?!(?:for|via|using|from|towards)\\b)[a-z][a-z0-9.&-]*\\s+){0,4}"
     val walletParty = "$providerWords$wallet"
     val completed = "(?:(?:is|was|has been)\\s+)?(?:successfully\\s+)?"
-    val walletCredit = (
-      has("$walletSubject\\s+$completed(?:credited|recharged|loaded|topped up)\\s+(?:with\\s+)?$MONEY$NUMBER") ||
-      has("$MONEY$NUMBER\\s+$completed(?:added|credited|loaded|deposited)\\s+(?:to|in|into|onto)\\s+$walletParty")
-    ) && !has("\\b(?:get|earn|receive|save)\\s+$MONEY$NUMBER")
+    // Check the words immediately preceding the claimed credit, not unrelated promotional
+    // text after a completed event. An instruction or promise is not a wallet credit.
+    val prospectiveCredit = rx("\\b(?:(?:to|will|can|could|would|may|should)\\s+(?:have|get|earn|receive|save)|get|earn|receive|save)\\s+(?:[a-z][a-z0-9.&-]*\\s+){0,6}$")
+    fun hasCompletedWalletCredit(pattern: String) = rx(pattern).findAll(flat).any { match ->
+      !prospectiveCredit.containsMatchIn(flat.substring(0, match.range.first))
+    }
+    val walletCredit =
+      hasCompletedWalletCredit("$walletSubject\\s+$completed(?:credited|recharged|loaded|topped up)\\s+(?:(?:with|for|by)\\s+)?$MONEY$NUMBER") ||
+      hasCompletedWalletCredit("$MONEY$NUMBER\\s+$completed(?:added|credited|loaded|deposited)\\s+(?:to|in|into|onto)\\s+$walletParty")
     val walletToll = has("\\b(?:toll|plaza)\\b") && (
       has("\\b(?:debited|deducted|charged)\\s+from\\s+$walletParty") ||
       has("$walletSubject\\s+$completed(?:debited|deducted|charged)\\s+(?:(?:with|by|for)\\s+)?$MONEY$NUMBER")
@@ -189,6 +194,7 @@ object SmsTransactionParser {
     if (has("failed|declined|unsuccessful|\\b(?:transaction|payment|recharge|toll)(?: (?:attempt|order))?(?: (?:was|is|has been))? cancelle?d\\b|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
     val externalTollFunding = boundDirection == "DEBIT" ||
       has("\\b(?:from|using|on|with|by)\\s+$providerWords(?:credit|debit)\\s+card\\b")
+    val primaryCardPurchase = card && purchase && (!bank || has("(?:spent|charged).{0,40}(?:your|using|on).{0,20}card|(?:credit card|card)[x*0-9\\s]{0,20}debited"))
     val kind = when {
       has("refunded|refund successful|refund of|reversal|reversed") && (credit || has("refunded|reversed")) -> Kind.REFUND
       scheduled -> Kind.SCHEDULED_CHARGE
@@ -197,7 +203,9 @@ object SmsTransactionParser {
       mealFee -> Kind.PLUXEE_FEE
       meal && mealTopup && !mealDebit -> Kind.PLUXEE_TOPUP
       meal && mealDebit -> Kind.PLUXEE_PURCHASE
-      walletCredit -> Kind.FASTAG_TOPUP
+      // A combined notice may mention the wallet credit, but keep an explicit source debit
+      // (including its account/card evidence) for the ordinary Wallet Loading review.
+      walletCredit && boundDirection != "DEBIT" && !primaryCardPurchase -> Kind.FASTAG_TOPUP
       walletToll || (tollReceipt && !externalTollFunding) -> Kind.FASTAG_TOLL
       confirmed -> Kind.CARD_PAYMENT_RECEIVED
       aggregator && has("payment.{0,80}(received|processed)|sent|debited|paid") && !due && !loan -> Kind.PAYMENT_INITIATED
@@ -209,7 +217,7 @@ object SmsTransactionParser {
       // Conflicting verbs on the customer's own account: keep for manual review with no direction.
       bank && boundDirection == "AMBIGUOUS" -> Kind.BANK_TRANSFER
       loan && debit && bank -> Kind.LOAN_DEBIT
-      card && purchase && (!bank || has("(?:spent|charged).{0,40}(?:your|using|on).{0,20}card|(?:credit card|card)[x*0-9\\s]{0,20}debited")) -> Kind.PURCHASE
+      primaryCardPurchase -> Kind.PURCHASE
       bank && debit && has("\\bcred\\b|cheq|ccbp") -> Kind.PAYMENT_INITIATED
       bank && has("sent from|credited.+debited from|debited.+credited to (?:your )?(?:a/c|acct|acc|account)\\b") -> Kind.BANK_TRANSFER
       bank && direction == "DEBIT" -> Kind.BANK_DEBIT

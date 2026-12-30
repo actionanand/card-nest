@@ -898,20 +898,25 @@ export class SmsReviewService {
     if (table === 'card_transactions') {
       // A load has one debit notice and, when available, one independently confirmed FASTag credit.
       const isFastagCredit = decision.startsWith(FASTAG_FUNDING_DECISION);
-      const [claimed] = await tx.query<{ id: string }>(
-        'SELECT c.id FROM consumer_wallet_events load JOIN sms_candidates c ON c.transaction_id=load.source_transaction_id ' +
-          "WHERE load.event_type='FUNDED_LOAD' AND load.source_transaction_id=? AND c.id<>? " +
-          "AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND (" +
+      const claims = await tx.query<{ is_credit: number; claim_count: number }>(
+        'SELECT CASE WHEN (' +
           FASTAG_CREDIT_BINDING +
-          ')=? LIMIT 1',
-        [targetId, candidateId, isFastagCredit ? 1 : 0],
+          ') THEN 1 ELSE 0 END AS is_credit, COUNT(*) AS claim_count ' +
+          'FROM consumer_wallet_events load JOIN sms_candidates c ON c.transaction_id=load.source_transaction_id ' +
+          "WHERE load.event_type='FUNDED_LOAD' AND load.source_transaction_id=? AND c.id<>? " +
+          "AND c.state IN ('IMPORTED','MATCHED_EXISTING') GROUP BY is_credit",
+        [targetId, candidateId],
       );
-      if (claimed)
+      if (claims.some(({ is_credit }) => is_credit === (isFastagCredit ? 1 : 0)))
         throw new Error(
           isFastagCredit
             ? 'This funding debit is already linked to another FASTag credit.'
             : 'This wallet load is already linked to another funding debit message.',
         );
+      // An ordinary purchase can be converted to Wallet Loading during this operation.
+      // If it already had conflicting links, refuse the new conversion without touching them.
+      if (claims.some(({ claim_count }) => claim_count > 1))
+        throw new Error('This debit has multiple existing SMS links. Choose a different debit.');
     }
     const updated = await tx.run(
       'UPDATE sms_candidates SET state=?,transaction_id=?,decision=?,updated_at=?,read_at=COALESCE(read_at,?) ' +
