@@ -10,11 +10,11 @@ import { SqliteDatabase } from '../../core/data/sqlite-database';
 import { AppLockService } from '../../core/services/app-lock.service';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
 import { CardNestBackup } from './card-nest-backup';
+import { PROTECTED_CARD_RESTORE_NOTICE } from '../../core/data/backup-schema';
 
 // Angular can preload Capacitor in the clean CI runner. Give the browser
 // integration and its imported adapters the same platform module before setup.
 vi.hoisted(() => vi.resetModules());
-
 describe('CardNest backup suite integration', () => {
   const currentPassword = 'CardNest synthetic cloud passphrase';
   const originalPassword = 'CardNest synthetic file passphrase';
@@ -22,6 +22,8 @@ describe('CardNest backup suite integration', () => {
   const data = '{"synthetic":"CardNest receipt JPEG bytes"}';
   const lock = signal(false);
   const credential = signal(0);
+  const hasPin = signal(false);
+  const verifyPin = vi.fn<(pin: string) => Promise<boolean>>();
   const lockRevision = signal(0);
   const dataset = signal(0);
   const controller = new AbortController();
@@ -49,6 +51,8 @@ describe('CardNest backup suite integration', () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
     lock.set(false);
     credential.set(0);
+    hasPin.set(false);
+    verifyPin.mockReset();
     lockRevision.set(0);
     dataset.set(0);
     replace.mockReset();
@@ -111,7 +115,7 @@ describe('CardNest backup suite integration', () => {
         { provide: AppLockService, useValue: { locked: lock, lockRevision } },
         {
           provide: ApplicationPinService,
-          useValue: { hasPin: signal(false), credentialRevision: credential },
+          useValue: { hasPin, verifyPin, credentialRevision: credential },
         },
       ],
     });
@@ -144,6 +148,31 @@ describe('CardNest backup suite integration', () => {
     await backup.authorize('');
     dataset.update((value) => value + 1);
     await expect(backup.snapshot(controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+  });
+
+  it('retires a delayed PIN response on route exit without cancelling a newer grant', async () => {
+    hasPin.set(true);
+    let finishVerification!: (verified: boolean) => void;
+    const firstVerification = new Promise<boolean>((resolve) => {
+      finishVerification = resolve;
+    });
+    verifyPin.mockReturnValueOnce(firstVerification).mockResolvedValueOnce(true);
+    const pending = backup.authorize('synthetic-old-pin');
+
+    backup.revoke(true);
+    await backup.authorize('synthetic-current-pin');
+    finishVerification(true);
+
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    expect(backup.authorized()).toBe(true);
+  });
+
+  it('adds the protected card warning to the existing restore review', async () => {
+    await backup.authorize('');
+    const result = await backup.preview(new Blob([data]), controller.signal);
+    expect(result.details).toContain(PROTECTED_CARD_RESTORE_NOTICE);
+    expect(result.canReplace).toBe(true);
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('creates encrypted .bkcn and retries an older password without changing the saved credential', async () => {

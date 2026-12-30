@@ -734,6 +734,18 @@ public class MainActivity extends BridgeActivity {
     if (launchOverlay == null) applySystemBarStyle(darkMode);
   }
 
+  @Override
+  public void onStop() {
+    ((CardNestBackupApplication) getApplication()).cancelAuthorization(this, null);
+    super.onStop();
+  }
+
+  @Override
+  public void onDestroy() {
+    ((CardNestBackupApplication) getApplication()).detachActivity(this);
+    super.onDestroy();
+  }
+
   private void handleCardNestBack() {
     if (getBridge() != null && getBridge().getWebView() != null) {
       getBridge().getWebView().evaluateJavascript(
@@ -924,6 +936,36 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public String beginBackupAuthorization(String namespace) {
+      return ((CardNestBackupApplication) getApplication()).beginAuthorization(MainActivity.this, namespace);
+    }
+
+    @JavascriptInterface
+    public void cancelBackupAuthorization(String request) {
+      ((CardNestBackupApplication) getApplication()).cancelAuthorization(MainActivity.this, request);
+    }
+
+    @JavascriptInterface
+    public void cancelPendingBackupAuthorization() {
+      ((CardNestBackupApplication) getApplication()).cancelAuthorization(MainActivity.this, null);
+    }
+
+    @JavascriptInterface
+    public String beginBackupCredentialChange() {
+      return ((CardNestBackupApplication) getApplication()).beginCredentialChange(MainActivity.this);
+    }
+
+    @JavascriptInterface
+    public void endBackupCredentialChange(String change) {
+      ((CardNestBackupApplication) getApplication()).endCredentialChange(MainActivity.this, change);
+    }
+
+    @JavascriptInterface
+    public boolean hasBackupAuthorization(String generation) {
+      return ((CardNestBackupApplication) getApplication()).hasAccess(MainActivity.this, generation);
+    }
+
+    @JavascriptInterface
     public void revokeBackupAccess() {
       ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, false, null);
     }
@@ -940,7 +982,7 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public boolean hasBackupAccess() {
-      return ((CardNestBackupApplication) getApplication()).hasAccess(MainActivity.this);
+      return ((CardNestBackupApplication) getApplication()).hasAccess(MainActivity.this, null);
     }
   }
 

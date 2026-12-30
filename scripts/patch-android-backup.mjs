@@ -108,9 +108,12 @@ const {
   CLASSIFY_BACKUP_WALLET,
   LOCAL_BACKUP_PREFERENCE_PREFIX,
   LOCAL_BACKUP_PREFERENCE_SQL,
-  READ_SMS_BACKUP_STATES,
+  LOCAL_BACKUP_TABLES,
+  PROTECTED_CARD_RESTORE_NOTICE,
   RECONCILE_SPLIT_GROUPS,
 } = await import('../src/app/core/data/backup-schema.ts');
+const { STAGE_LOCAL_SMS_BINDINGS, RECONCILE_LOCAL_SMS_BINDINGS } =
+  await import('../src/app/core/data/backup-local-sms.ts');
 const migrationImports = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './bank-activity-latest' && context.parentURL?.endsWith('/migrations.ts')) {
@@ -152,7 +155,10 @@ writeFileSync(
       ([name, sql]) => '        const val ' + name + ' = ' + kotlinString(sql),
     ),
     '    }',
-    '    val readSmsStates = setOf(' + kotlinList(READ_SMS_BACKUP_STATES) + ')',
+    '    val localBackupTables = setOf(' + kotlinList(LOCAL_BACKUP_TABLES) + ')',
+    '    const val protectedCardReview = ' + kotlinString(PROTECTED_CARD_RESTORE_NOTICE),
+    '    val stageSmsBindings = listOf(' + kotlinList(STAGE_LOCAL_SMS_BINDINGS) + ')',
+    '    val reconcileSmsBindings = listOf(' + kotlinList(RECONCILE_LOCAL_SMS_BINDINGS) + ')',
     '    val tables = listOf(' + kotlinList(BACKUP_TABLES) + ')',
     '    val devicePreferences = setOf(' + kotlinList(DEVICE_BACKUP_PREFERENCES) + ')',
     '    const val markRestored = ' +
@@ -167,7 +173,6 @@ writeFileSync(
         ...RECONCILE_BANK_ACTIVITY_LATEST,
         CLASSIFY_LEGACY_ADJUSTMENTS,
         ...RECONCILE_SPLIT_GROUPS,
-        "DELETE FROM app_preferences WHERE key='bank_activity_discovery_cursor'",
       ]) +
       ')',
     '}',

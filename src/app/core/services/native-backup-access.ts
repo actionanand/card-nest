@@ -3,12 +3,21 @@ import { registerPlugin } from '@capacitor/core';
 interface NativeBackupSecurity {
   revokeBackupAccess(): void;
   releaseBackupAccess(): void;
-  hasBackupAccess(): boolean;
+  beginBackupAuthorization(namespace: string): string | null;
+  hasBackupAuthorization(generation: string): boolean;
+  cancelBackupAuthorization(request: string): void;
+  cancelPendingBackupAuthorization(): void;
+  beginBackupCredentialChange(): string | null;
+  endBackupCredentialChange(change: string): void;
   cancelBackupRestore(generation: string): void;
 }
 
 interface NativeBackupSecurityPlugin {
-  authorize(options: { namespace: string; pin: string }): Promise<{ generation: string }>;
+  authorize(options: {
+    namespace: string;
+    pin: string;
+    request: string;
+  }): Promise<{ generation: string }>;
   commitRestore(options: { generation: string }): Promise<void>;
 }
 
@@ -19,8 +28,33 @@ function securityBridge(): NativeBackupSecurity | undefined {
     .CardNestNative;
 }
 
-export async function authorizeNativeBackup(namespace: string, pin: string): Promise<string> {
-  return (await plugin.authorize({ namespace, pin })).generation;
+export function requestNativeBackupAccess(namespace: string, pin: string) {
+  const bridge = securityBridge();
+  const request = bridge?.beginBackupAuthorization(namespace);
+  if (!bridge || !request) throw new Error('Backup access is unavailable.');
+  return {
+    result: plugin.authorize({ namespace, pin, request }).then(({ generation }) => {
+      if (generation !== request || !bridge.hasBackupAuthorization(generation))
+        throw new Error('Backup access expired.');
+      return generation;
+    }),
+    cancel: () => bridge.cancelBackupAuthorization(request),
+  };
+}
+
+export function cancelPendingNativeBackupAccess(): void {
+  securityBridge()?.cancelPendingBackupAuthorization?.();
+}
+
+export async function changeNativeBackupCredentials<T>(write: () => Promise<T>): Promise<T> {
+  const bridge = securityBridge();
+  const change = bridge?.beginBackupCredentialChange?.();
+  if (bridge && !change) throw new Error('The application security settings are unavailable.');
+  try {
+    return await write();
+  } finally {
+    if (change) bridge?.endBackupCredentialChange(change);
+  }
 }
 
 export async function commitNativeBackupRestore(
@@ -37,8 +71,8 @@ export async function commitNativeBackupRestore(
   }
 }
 
-export function hasNativeBackupAccess(): boolean {
-  return securityBridge()?.hasBackupAccess?.() === true;
+export function hasNativeBackupAccess(generation: string): boolean {
+  return securityBridge()?.hasBackupAuthorization?.(generation) === true;
 }
 
 export function revokeNativeBackupAccess(): void {

@@ -48,7 +48,10 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
     private lateinit var dropboxData: CardNestDropboxData
     @Volatile private var unattendedBackup = false
     @Volatile private var access: Access? = null
-    private var epoch = 0L
+    private data class AuthorizationRequest(val owner: Activity, val id: String, var dispatched: Boolean = false)
+
+    private var pending: AuthorizationRequest? = null
+    private val credentialChanges = mutableMapOf<String, Activity>()
     @Volatile private var currentActivity: WeakReference<BridgeActivity>? = null
 
     override fun onCreate() {
@@ -103,23 +106,53 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
         dropboxRegistry.register(sync, allowRestore = enabled, allowPasswordReset = enabled)
     }
 
+    @Synchronized
     fun revoke(owner: Activity, release: Boolean = false, generation: String? = null) {
-        val revoked = synchronized(this) {
-            if (access?.owner != null && access?.owner !== owner) return
-            if (generation != null && access?.generation != generation) return
-            val hadAccess = access != null
-            epoch++
-            coordinator.revoke()
-            access = null
-            if (!release) unattendedBackup = false
-            manualBiometrics.updateEnabled(false)
-            dropboxBiometrics.updateEnabled(false)
-            hadAccess
-        }
-        if (revoked) {
+        if (generation != null && (access?.owner !== owner || access?.generation != generation)) return
+        if (pending?.owner === owner && generation == null) pending = null
+        if (access?.owner != null && access?.owner !== owner) return
+        if (currentActivity?.get()?.let { it !== owner } == true) return
+        val hadAccess = access != null
+        coordinator.revoke()
+        access = null
+        if (!release) unattendedBackup = false
+        manualBiometrics.updateEnabled(false)
+        dropboxBiometrics.updateEnabled(false)
+        if (hadAccess) {
             dropboxRegistry.revokeDropboxAccess(namespace)
             dropboxData.retireReviews()
         }
+    }
+
+    @Synchronized
+    fun beginAuthorization(owner: Activity, namespace: String): String? {
+        if (namespace != this.namespace || credentialChanges.isNotEmpty() ||
+            currentActivity?.get() !== owner ||
+            owner.isFinishing || owner.isDestroyed) return null
+        revoke(owner)
+        val id = UUID.randomUUID().toString()
+        pending = AuthorizationRequest(owner, id)
+        return id
+    }
+
+    @Synchronized
+    fun cancelAuthorization(owner: Activity, request: String? = null) {
+        if (pending?.owner === owner && (request == null || pending?.id == request)) pending = null
+        if (request != null && access?.owner === owner && access?.generation == request) {
+            revoke(owner, generation = request)
+        }
+    }
+
+    @Synchronized
+    fun beginCredentialChange(owner: Activity): String? {
+        if (currentActivity?.get() !== owner || owner.isFinishing || owner.isDestroyed) return null
+        revoke(owner)
+        return UUID.randomUUID().toString().also { credentialChanges[it] = owner }
+    }
+
+    @Synchronized
+    fun endCredentialChange(owner: Activity, id: String) {
+        if (credentialChanges[id] === owner) credentialChanges.remove(id)
     }
 
     @Synchronized
@@ -128,8 +161,26 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
         return commit()
     }
 
+    @Synchronized
     fun attachActivity(owner: BridgeActivity) {
+        val previous = currentActivity?.get()
+        if (previous !== owner && previous != null) revoke(previous)
         currentActivity = WeakReference(owner)
+    }
+
+    @Synchronized
+    fun detachActivity(owner: BridgeActivity) {
+        revoke(owner)
+        if (currentActivity?.get() === owner) currentActivity = null
+        if (credentialChanges.containsValue(owner)) owner.bridge.execute {
+            // Capacitor drains queued SQLite writes before its plugin thread exits.
+            // Retire an orphaned credential fence only after those writes finish.
+            val pluginThread = Thread.currentThread()
+            Thread({
+                pluginThread.join()
+                synchronized(this) { credentialChanges.values.removeAll { it === owner } }
+            }, "cardnest-backup-credential-fence").start()
+        }
     }
 
     fun refreshRestoredDataset() {
@@ -144,7 +195,8 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
     }
 
     @Synchronized
-    fun hasAccess(owner: Activity): Boolean = access?.owner === owner
+    fun hasAccess(owner: Activity, generation: String? = null): Boolean =
+        access?.let { it.owner === owner && (generation == null || it.generation == generation) } == true
 
     @Synchronized
     internal fun <T> commitManualRestore(owner: Activity, generation: String, commit: () -> T): T {
@@ -154,21 +206,32 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
         return commitRestore(grant.token, commit)
     }
 
-    fun authorize(owner: Activity, namespace: String, pin: String): String? {
-        revoke(owner)
-        val expectedEpoch = synchronized(this) { epoch }
-        val preferences = readSecurityPreferences()
-        val storedHash = preferences["security_pin_hash"]
-        if (storedHash != null && !matchesPin(pin, storedHash)) return null
-        return synchronized(this) {
-            if (expectedEpoch != epoch || owner.isFinishing || owner.isDestroyed) return@synchronized null
-            val generation = UUID.randomUUID().toString()
-            access = Access(owner, namespace, generation, coordinator.authorize())
-            unattendedBackup = storedHash == null
-            val biometrics = storedHash != null && preferences["security_biometric_unlock"] == "1"
-            manualBiometrics.updateEnabled(biometrics)
-            dropboxBiometrics.updateEnabled(biometrics)
-            generation
+    internal fun authorize(
+        owner: Activity, namespace: String, requestId: String, pin: String,
+        verify: (String, String) -> Boolean = ::matchesPin,
+    ): String? {
+        val request = synchronized(this) {
+            pending?.takeIf { it.id == requestId && it.owner === owner &&
+                !it.dispatched && namespace == this.namespace }?.also { it.dispatched = true }
+        } ?: return null
+        try {
+            val preferences = readSecurityPreferences()
+            val storedHash = preferences["security_pin_hash"]
+            if (storedHash != null && !verify(pin, storedHash)) return null
+            if (preferences != readSecurityPreferences()) return null
+            return synchronized(this) {
+                if (pending !== request || credentialChanges.isNotEmpty() ||
+                    owner.isFinishing || owner.isDestroyed ||
+                    currentActivity?.get() !== owner) return@synchronized null
+                access = Access(owner, namespace, request.id, coordinator.authorize())
+                unattendedBackup = storedHash == null
+                val biometrics = storedHash != null && preferences["security_biometric_unlock"] == "1"
+                manualBiometrics.updateEnabled(biometrics)
+                dropboxBiometrics.updateEnabled(biometrics)
+                request.id
+            }
+        } finally {
+            synchronized(this) { if (pending === request) pending = null }
         }
     }
 
@@ -238,7 +301,8 @@ class CardNestBackupHostPlugin : Plugin() {
             return
         }
         try {
-            val generation = host.authorize(owner, namespace, call.getString("pin") ?: "")
+            val request = call.getString("request") ?: return call.reject("Backup access expired.", "cancelled")
+            val generation = host.authorize(owner, namespace, request, call.getString("pin") ?: "")
             if (generation != null) call.resolve(JSObject().put("generation", generation))
             else call.reject("Backup access was denied. Check the application PIN and try again.")
         } catch (_: Exception) {

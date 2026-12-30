@@ -139,7 +139,7 @@ internal class CardNestDropboxData(
         val (cards, transactions, receipts) = incoming.counts
         return RestorePreview(
             summary = "Replace the CardNest data currently stored on this device.",
-            details = listOf("$cards cards, $transactions transactions and $receipts receipt references."),
+            details = listOf("$cards cards, $transactions transactions and $receipts receipt references.", schema.protectedCardReview),
             canMerge = false,
         )
     }
@@ -161,18 +161,19 @@ internal class CardNestDropboxData(
                         val fingerprint = write(database, discard, coroutine).first
                         guard.check(fingerprint)
                         database.execSQL("PRAGMA defer_foreign_keys = ON")
+                        schema.stageSmsBindings.forEach { database.execSQL(it) }
                         for (table in schema.tables.asReversed()) {
                             coroutine.ensureActive()
                             access.requireCurrent()
                             when (table) {
                                 "app_preferences" -> database.execSQL("DELETE FROM app_preferences WHERE NOT (" + schema.localPreferenceSql + ")")
-                                "sms_sync_state" -> Unit
+                                in schema.localBackupTables -> Unit
                                 else -> database.execSQL("DELETE FROM $table")
                             }
                         }
                         read(file, database, coroutine) { table, row ->
                             access.requireCurrent()
-                            if (table == "card_secrets" || table == "sms_sync_state" ||
+                            if (table == "card_secrets" || table in schema.localBackupTables ||
                                 table == "app_preferences" && localPreference(row["key"])) return@read
                             sanitize(table, row)
                             val columns = row.keys.joinToString()
@@ -180,6 +181,7 @@ internal class CardNestDropboxData(
                         }
                         database.execSQL(schema.parkingRetention, arrayOf(parkingHistoryLimit))
                         schema.reconcileAfterRestore.forEach { database.execSQL(it) }
+                        schema.reconcileSmsBindings.forEach { database.execSQL(it) }
                         reconcileBackupCategories(database)
                         database.execSQL(schema.markRestored)
                         database.execSQL(
@@ -225,15 +227,14 @@ internal class CardNestDropboxData(
             for (table in schema.tables) {
                 coroutine.ensureActive()
                 writer.beginObject().name("name").value(table).name("rows").beginArray()
-                if (table != "card_secrets" && table != "sms_sync_state") {
+                if (table != "card_secrets" && table !in schema.localBackupTables) {
                     val schemaColumns = columns(database, table)
                     val wideColumn = if (table == "attachments") "private_path" else "payload"
-                    val canBeWide = wideColumn in schemaColumns && table != "sms_candidates"
+                    val canBeWide = wideColumn in schemaColumns
                     val largeValue = "length(CAST($wideColumn AS BLOB)) > 65536"
                     val projection = schemaColumns.keys.joinToString { column ->
                         when {
                             column != wideColumn -> column
-                            table == "sms_candidates" -> "NULL AS payload"
                             else -> "CASE WHEN $largeValue THEN NULL ELSE $column END AS $column"
                         }
                     }
@@ -367,12 +368,6 @@ internal class CardNestDropboxData(
             card.remove("encryptedCvv")
             row["payload"] = card.toString()
             row["encrypted_full_number"] = null
-        }
-        if (table == "sms_candidates") {
-            row["payload"] = null
-            if (!row.containsKey("read_at")) {
-                row["read_at"] = if (row["state"] in schema.readSmsStates) row["updated_at"] else null
-            }
         }
         if (table == "consumer_wallets") {
             val wallet = JSONObject(row["payload"] as String)

@@ -171,7 +171,7 @@ describe('SQLite shared write queue', () => {
     expect(CapacitorSQLite.commitTransaction).not.toHaveBeenCalled();
     await expect(database.run('next-write')).resolves.toBe(1);
   });
-  it('backs up processing tombstones without extracted message payloads', async () => {
+  it('keeps the SMS schema slot empty without selecting local evidence', async () => {
     vi.mocked(CapacitorSQLite.query).mockImplementation(async ({ statement }) => {
       if (statement?.includes('user_version'))
         return { values: [{ user_version: currentSchemaVersion }] };
@@ -182,8 +182,8 @@ describe('SQLite shared write queue', () => {
     });
     const value = JSON.parse(
       (await readBackupSnapshot(database, new AbortController().signal)).json,
-    ) as { tables: { name: string }[] };
-    expect(value.tables.some((t) => t.name === 'sms_candidates')).toBe(true);
+    ) as { tables: { name: string; rows: unknown[] }[] };
+    expect(value.tables.find((t) => t.name === 'sms_candidates')?.rows).toEqual([]);
     expect(value.tables.map((table) => table.name)).toEqual(
       expect.arrayContaining([
         'consumer_wallets',
@@ -200,8 +200,8 @@ describe('SQLite shared write queue', () => {
     expect(
       vi
         .mocked(CapacitorSQLite.query)
-        .mock.calls.some(([options]) => options.statement?.includes('NULL AS payload')),
-    ).toBe(true);
+        .mock.calls.some(([options]) => options.statement?.includes('sms_candidates')),
+    ).toBe(false);
   });
   it('deletes all new review and reconciliation tables and rejects invalid retention dates', async () => {
     vi.mocked(CapacitorSQLite.query).mockResolvedValueOnce({

@@ -25,6 +25,7 @@ import com.actionanand.ar.dropboxsync.RestoreGuard
 import com.actionanand.ar.dropboxsync.RestoreMode
 import com.actionanand.ar.dropboxsync.SyncError
 import com.actionanand.ar.dropboxsync.SyncException
+import com.getcapacitor.BridgeActivity
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -357,9 +358,10 @@ class CardNestBackupDeviceTest {
             }
         }
         val host = context.applicationContext as CardNestBackupApplication
-        val owner = withContext(Dispatchers.Main) { Activity() }
+        val owner = withContext(Dispatchers.Main) { BridgeActivity() }
+        host.attachActivity(owner)
         try {
-            val original = checkNotNull(host.authorize(owner, "cardnest-test", ""))
+            val original = checkNotNull(host.authorize(owner, "cardnest-test", checkNotNull(host.beginAuthorization(owner, "cardnest-test")), ""))
             val dispatched = CountDownLatch(1)
             val resume = CountDownLatch(1)
             val outcome = AtomicReference<Result<Unit>>()
@@ -374,7 +376,7 @@ class CardNestBackupDeviceTest {
             try {
                 assertTrue(dispatched.await(5, TimeUnit.SECONDS))
                 host.revoke(owner)
-                val current = checkNotNull(host.authorize(owner, "cardnest-test", ""))
+                val current = checkNotNull(host.authorize(owner, "cardnest-test", checkNotNull(host.beginAuthorization(owner, "cardnest-test")), ""))
                 host.revoke(owner, generation = original)
                 assertTrue(host.hasAccess(owner))
                 resume.countDown()
@@ -389,8 +391,134 @@ class CardNestBackupDeviceTest {
                 operation.join(5000)
             }
         } finally {
-            host.revoke(owner, release = true)
+            host.detachActivity(owner)
             if (created) SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test fun staleAuthorizationNeverGrantsOrRevokesNewAccess() = runBlocking {
+        check(context.packageName == "com.actionanand.cardnest.app.backupvalidation")
+        val file = context.getDatabasePath("cardnestSQLite.db")
+        check(!file.exists())
+        check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+        SQLiteDatabase.openOrCreateDatabase(file, "", null, null).use { sql ->
+            sql.execSQL("CREATE TABLE app_preferences(key TEXT PRIMARY KEY,encrypted_value TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO app_preferences VALUES ('security_pin_hash','synthetic-old-hash')")
+        }
+        val host = context.applicationContext as CardNestBackupApplication
+        val owner = withContext(Dispatchers.Main) { BridgeActivity() }
+        val successor = withContext(Dispatchers.Main) { BridgeActivity() }
+        val namespace = "cardnest-test"
+        host.attachActivity(owner)
+        fun ticket(activity: BridgeActivity) = checkNotNull(host.beginAuthorization(activity, namespace))
+        try {
+            val queued = ticket(owner)
+            host.revoke(owner)
+            assertEquals(null, host.authorize(owner, namespace, queued, "1397") { _, _ ->
+                error("A cancelled queued request reached PIN verification")
+            })
+
+            val dispatched = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val verifying = ticket(owner)
+            val result = AtomicReference<Result<String?>>()
+            val operation = thread(name = "cardnest-delayed-pin") {
+                result.set(runCatching {
+                    host.authorize(owner, namespace, verifying, "1397") { _, oldHash ->
+                        assertEquals("synthetic-old-hash", oldHash)
+                        dispatched.countDown()
+                        check(resume.await(5, TimeUnit.SECONDS))
+                        true
+                    }
+                })
+            }
+            try {
+                assertTrue(dispatched.await(5, TimeUnit.SECONDS))
+                host.cancelAuthorization(owner, verifying)
+                val changing = checkNotNull(host.beginCredentialChange(owner))
+                assertEquals(null, host.beginAuthorization(owner, namespace))
+                withDatabase(file) {
+                    it.execSQL("UPDATE app_preferences SET encrypted_value='synthetic-new-hash'")
+                }
+                host.endCredentialChange(owner, changing)
+
+                val obsolete = ticket(owner)
+                host.attachActivity(successor)
+                assertEquals(null, host.authorize(owner, namespace, obsolete, "1397") { _, _ -> true })
+                val current = ticket(successor)
+                assertEquals(current, host.authorize(successor, namespace, current, "4821") { pin, hash ->
+                    pin == "4821" && hash == "synthetic-new-hash"
+                })
+                resume.countDown()
+                operation.join(5000)
+                assertFalse(operation.isAlive)
+                assertEquals(null, result.get().getOrThrow())
+                host.cancelAuthorization(owner, verifying)
+                host.detachActivity(owner)
+                assertTrue(host.hasAccess(successor, current))
+                assertEquals(null, host.authorize(successor, namespace, current, "4821") { _, _ ->
+                    error("A dispatched ticket was reused")
+                })
+            } finally {
+                resume.countDown()
+                operation.join(5000)
+            }
+        } finally {
+            host.detachActivity(successor)
+            host.detachActivity(owner)
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test fun restoreKeepsLocalSmsAndWarnsBeforeReplacingProtectedCards() = runBlocking {
+        withLedger { folder, database, data, _ ->
+            withDatabase(database) { sql ->
+                sql.execSQL("INSERT INTO credit_cards(id,nickname,issuer_name,last_digits,network,payload,created_at,updated_at) VALUES ('card','Synthetic bank card','Synthetic','4100','VISA','{}','fixture','fixture')")
+                sql.execSQL("INSERT INTO card_secrets VALUES ('card','fixture protected number','fixture protected CVV','fixture')")
+                sql.execSQL("INSERT INTO card_transactions(id,card_id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES ('entry','card','other','PURCHASE',123,'INR','2026-01-01','{}','fixture','fixture')")
+                sql.execSQL("INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,transaction_id,updated_at) VALUES ('local-pending','1','2026-01-01','PURCHASE','PENDING','{\\\"local\\\":true}',NULL,'fixture'),('local-imported','2','2026-01-01','PURCHASE','IMPORTED','{}','entry','fixture')")
+                sql.execSQL("INSERT INTO sms_reconciliation VALUES ('local-binding','local-imported','entry','IMPORT',123,'fixture')")
+                sql.execSQL("INSERT INTO sms_sync_state VALUES ('local-cursor','fixture-position')")
+            }
+            val original = data.snapshot()
+            val raw = File(folder, "local-policy.json")
+            data.encodeTo(original, raw)
+            val portable = raw.readText()
+            assertFalse(portable.contains("local-pending"))
+            assertFalse(portable.contains("fixture-position"))
+            assertFalse(portable.contains("fixture protected"))
+            suspend fun restore(source: File) {
+                val current = data.snapshot()
+                val review = data.decodeFrom(source)
+                assertTrue(data.previewRestore(current, review).details.any { "Re-enter" in it })
+                data.applyRestore(review, RestoreMode.REPLACE, RestoreGuard {
+                    assertEquals(data.fingerprint(current), it)
+                })
+            }
+            withDatabase(database) { sql ->
+                sql.execSQL("CREATE TRIGGER fail_test_restore BEFORE INSERT ON card_transactions BEGIN SELECT RAISE(ABORT,'Synthetic restore failure'); END")
+            }
+            failure { restore(raw) }
+            withDatabase(database) { sql ->
+                assertEquals(1L, sql.compileStatement("SELECT COUNT(*) FROM card_secrets").use { it.simpleQueryForLong() })
+                assertEquals(1L, sql.compileStatement("SELECT COUNT(*) FROM card_transactions").use { it.simpleQueryForLong() })
+                sql.execSQL("DROP TRIGGER fail_test_restore")
+            }
+            restore(raw)
+            withDatabase(database) { sql ->
+                assertEquals("entry", sql.compileStatement("SELECT transaction_id FROM sms_candidates WHERE id='local-imported'").use { it.simpleQueryForString() })
+            }
+            val replaced = File(folder, "replaced-card.json").apply {
+                writeText(portable.replace("4100", "6100").replace("\"amount_minor\":123", "\"amount_minor\":777"))
+            }
+            restore(replaced)
+            withDatabase(database) { sql ->
+                assertEquals(0L, sql.compileStatement("SELECT COUNT(*) FROM card_secrets").use { it.simpleQueryForLong() })
+                assertEquals("fixture-position", sql.compileStatement("SELECT value FROM sms_sync_state WHERE key='local-cursor'").use { it.simpleQueryForString() })
+                assertEquals("{\\\"local\\\":true}", sql.compileStatement("SELECT payload FROM sms_candidates WHERE id='local-pending'").use { it.simpleQueryForString() })
+                assertEquals("PENDING", sql.compileStatement("SELECT state FROM sms_candidates WHERE id='local-imported' AND transaction_id IS NULL").use { it.simpleQueryForString() })
+                assertEquals("RESTORE_REVIEW_REQUIRED", sql.compileStatement("SELECT decision FROM sms_reconciliation WHERE target_id IS NULL").use { it.simpleQueryForString() })
+            }
         }
     }
 

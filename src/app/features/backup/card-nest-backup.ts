@@ -3,9 +3,10 @@ import { Capacitor } from '@capacitor/core';
 import { Service, computed, inject, signal } from '@angular/core';
 import { type BackupDataAdapter, DropboxSyncError } from '@ng-ar/backup-ui';
 import { BackupRevisionConflict, SqliteDatabase } from '../../core/data/sqlite-database';
+import { PROTECTED_CARD_RESTORE_NOTICE } from '../../core/data/backup-schema';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import {
-  authorizeNativeBackup,
+  requestNativeBackupAccess,
   commitNativeBackupRestore,
   hasNativeBackupAccess,
   revokeNativeBackupAccess,
@@ -50,23 +51,27 @@ export class CardNestBackup implements BackupDataAdapter {
     const lock = this.lock.lockRevision();
     if (!this.available()) throw new DropboxSyncError('permission');
     const native = Capacitor.getPlatform() === 'android';
-    let nativeGeneration = null;
-    if (native) {
-      nativeGeneration = await authorizeNativeBackup(this.namespace, pin);
-    } else if (this.pin.hasPin() && !(await this.pin.verifyPin(pin))) {
-      throw new Error('The application PIN is incorrect.');
+    const request = native ? requestNativeBackupAccess(this.namespace, pin) : null;
+    try {
+      const nativeGeneration = request ? await request.result : null;
+      if (!request && this.pin.hasPin() && !(await this.pin.verifyPin(pin))) {
+        throw new Error('The application PIN is incorrect.');
+      }
+      if (
+        generation !== this.generation ||
+        dataset !== this.database.datasetGeneration() ||
+        credential !== this.pin.credentialRevision() ||
+        lock !== this.lock.lockRevision() ||
+        !this.available() ||
+        (nativeGeneration !== null && !hasNativeBackupAccess(nativeGeneration))
+      ) {
+        throw new DropboxSyncError('cancelled');
+      }
+      this.grant.set({ dataset, credential, lock, nativeGeneration });
+    } catch (error: unknown) {
+      request?.cancel();
+      throw error;
     }
-    if (
-      generation !== this.generation ||
-      dataset !== this.database.datasetGeneration() ||
-      credential !== this.pin.credentialRevision() ||
-      lock !== this.lock.lockRevision() ||
-      !this.available() ||
-      (native && (!nativeGeneration || !hasNativeBackupAccess()))
-    ) {
-      throw new DropboxSyncError('cancelled');
-    }
-    this.grant.set({ dataset, credential, lock, nativeGeneration });
   }
 
   revoke(release = false): void {
@@ -78,10 +83,11 @@ export class CardNestBackup implements BackupDataAdapter {
 
   private requireAccess(signal: AbortSignal, generation: number): void {
     signal.throwIfAborted();
+    const nativeGeneration = this.grant()?.nativeGeneration;
     if (
       !this.authorized() ||
       generation !== this.generation ||
-      (this.grant()?.nativeGeneration && !hasNativeBackupAccess())
+      (nativeGeneration && !hasNativeBackupAccess(nativeGeneration))
     ) {
       throw new DropboxSyncError('cancelled');
     }
@@ -128,6 +134,7 @@ export class CardNestBackup implements BackupDataAdapter {
             ' receipt references across ' +
             counts.tables +
             ' tables.',
+          PROTECTED_CARD_RESTORE_NOTICE,
         ],
         canReplace: true,
         canMerge: false,

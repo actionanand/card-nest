@@ -148,9 +148,12 @@ class SmsTransactionParserTest {
     assertEquals("2846", fee.cardDigits)
     assertEquals("ONLINE CONVENIENCE FEE", fee.merchant)
     assertEquals("Pluxee", fee.issuer)
-    val physicalId = SmsTransactionParser.smsIdentity("701")
-    assertEquals(physicalId, SmsTransactionParser.smsIdentity("701"))
-    assertNotEquals(physicalId, SmsTransactionParser.smsIdentity("702"))
+    val physicalId = SmsTransactionParser.smsIdentity("installation-a", "701", 123, "body")
+    assertEquals(physicalId, SmsTransactionParser.smsIdentity("installation-a", "701", 123, "body"))
+    assertNotEquals(physicalId, SmsTransactionParser.smsIdentity("installation-a", "702", 123, "body"))
+    assertNotEquals(physicalId, SmsTransactionParser.smsIdentity("installation-b", "701", 123, "body"))
+    assertNotEquals(physicalId, SmsTransactionParser.smsIdentity("installation-a", "701", 123, "other"))
+    assertNotEquals(physicalId, SmsTransactionParser.smsIdentity("installation-a", "701", 124, "body"))
   }
 
   @Test fun idfcFirstAvblLimitIsNotMistakenForTheTransactionAmount() {

@@ -8,13 +8,14 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Separate private queue; never opens the Capacitor ledger database. No raw bodies. */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "sms-discovery.db", null, 1) {
+class SmsQueue(private val context: Context) : SQLiteOpenHelper(context, "sms-discovery.db", null, 1) {
   override fun onCreate(db: SQLiteDatabase) {
     db.execSQL("CREATE TABLE queue (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
   }
@@ -41,12 +42,28 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "sms-discovery.db",
   fun stage(result: SmsTransactionParser.Result, providerId: String): Boolean {
     val db = writableDatabase
     db.rawQuery("SELECT COUNT(*) FROM queue", null).use { it.moveToFirst(); if (it.getInt(0) >= 5000) return false }
-    val identity = SmsTransactionParser.smsIdentity(providerId)
-    db.execSQL("INSERT OR REPLACE INTO queue(id,payload) VALUES (?,?)", arrayOf(identity, encrypt(json(result, providerId, identity, providerId).toString())))
+    val identity = nativeIdentity(context, providerId, result)
+    db.execSQL("INSERT OR REPLACE INTO queue(id,payload) VALUES (?,?)", arrayOf(identity, encrypt(json(result, providerId, identity, identity).toString())))
     return true
   }
-  fun pending(limit: Int): List<JSONObject> = readableDatabase.rawQuery("SELECT payload FROM queue ORDER BY rowid LIMIT ?", arrayOf(limit.toString())).use { cursor ->
-    buildList { while (cursor.moveToNext()) add(JSONObject(decrypt(cursor.getString(0)))) }
+  fun pending(limit: Int): List<JSONObject> = readableDatabase.rawQuery(
+    "SELECT id,payload FROM queue ORDER BY rowid LIMIT ?", arrayOf(limit.toString())
+  ).use { cursor ->
+    buildList {
+      while (cursor.moveToNext()) {
+        val item = JSONObject(decrypt(cursor.getString(1)))
+        val queueId = cursor.getString(0)
+        if (!queueId.startsWith("sms2-")) {
+          val scope = installationScope(context)
+          val legacy = SmsTransactionParser.smsIdentity(scope, item.getString("providerId"),
+            item.getLong("receivedAt"), "legacy-queue").removePrefix("sms2-")
+          item.put("id", legacy)
+          item.put("sourceMessageId", legacy)
+          item.put("nativeQueueId", queueId)
+        }
+        add(item)
+      }
+    }
   }
   fun ack(ids: List<String>) {
     val db = writableDatabase
@@ -66,6 +83,18 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "sms-discovery.db",
     KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry("cardnest-sms-v1") }
   }
   companion object {
+    @Synchronized
+    private fun installationScope(context: Context): String {
+      val preferences = context.getSharedPreferences("sms-identity", Context.MODE_PRIVATE)
+      preferences.getString("installation", null)?.let { return it }
+      val scope = UUID.randomUUID().toString()
+      check(preferences.edit().putString("installation", scope).commit())
+      return scope
+    }
+
+    fun nativeIdentity(context: Context, providerId: String, result: SmsTransactionParser.Result): String =
+      SmsTransactionParser.smsIdentity(installationScope(context), providerId, result.receivedAt, result.nativeMessageDigest)
+
     fun json(
       r: SmsTransactionParser.Result,
       providerId: String,

@@ -374,7 +374,7 @@ export class SmsReviewService {
         options.pending === false
           ? []
           : await tx.query<{ id: string; payload: string }>(
-              "SELECT id,payload FROM sms_candidates WHERE state='PENDING' AND payload IS NOT NULL AND id>? ORDER BY id LIMIT 200",
+              "SELECT id,payload FROM sms_candidates WHERE state='PENDING' AND payload IS NOT NULL AND COALESCE(decision,'')<>'RESTORE_REVIEW_REQUIRED' AND id>? ORDER BY id LIMIT 200",
               [this.reconciliationCursor],
             );
       if (options.pending !== false)
@@ -460,7 +460,7 @@ export class SmsReviewService {
         claimed.add(match.transactionIds[0]);
       }
       // Automatically created links are checked against current ledger/source metadata on revisit.
-      // Explicit user decisions are never undone. Restored tombstones keep their dedup identity.
+      // Explicit decisions keep their local identity and are reviewed when a restore retires their target.
       const automatic =
         options.automatic === false
           ? []
@@ -1058,32 +1058,43 @@ export class SmsReviewService {
           counterpartyAccountDigits: counterparty?.suffix,
           counterpartyAccountMask: counterparty?.mask,
         };
-        // Parser fixes may change a receipt-fallback fingerprint. Retain the old identity/decision.
-        const [existingMessage] = sanitized.sourceMessageId
+        delete sanitized.nativeQueueId;
+        // A provider row ID is only a lookup hint. Adopt a legacy local identity
+        // only if the saved evidence agrees on receipt and financial identity.
+        const [exact] = sanitized.sourceMessageId?.startsWith('sms2-')
           ? await tx.query<{ id: string }>(
-              "SELECT id FROM sms_candidates WHERE json_valid(payload) AND json_extract(payload,'$.sourceMessageId')=? ORDER BY rowid LIMIT 1",
-              [sanitized.sourceMessageId],
+              "SELECT id FROM sms_candidates WHERE id=? OR (provider_id=? AND json_valid(payload) AND json_extract(payload,'$.sourceMessageId')=?) ORDER BY id=? DESC LIMIT 1",
+              [sanitized.id, sanitized.providerId, sanitized.sourceMessageId, sanitized.id],
             )
           : [];
-        const [legacyAndroidMessage] =
-          sanitized.sourceMessageId && !existingMessage
-            ? await tx.query<{ id: string }>(
-                "SELECT id FROM sms_candidates WHERE provider_id=? AND (payload IS NULL OR (json_valid(payload) AND json_extract(payload,'$.sourceMessageId') IS NULL)) ORDER BY rowid LIMIT 1",
-                [sanitized.providerId],
+        const legacy =
+          sanitized.sourceMessageId && !exact
+            ? await tx.query<{ id: string; payload: string }>(
+                "SELECT id,payload FROM sms_candidates WHERE provider_id=? AND payload IS NOT NULL AND json_valid(payload) AND COALESCE(json_extract(payload,'$.sourceMessageId'),'') NOT LIKE 'sms2-%' AND json_extract(payload,'$.receivedAt')=?",
+                [sanitized.providerId, sanitized.receivedAt],
               )
             : [];
+        const compatible = legacy.filter(({ payload }) => {
+          const saved: unknown = JSON.parse(payload);
+          return (
+            validEvidence(saved) &&
+            saved.kind === sanitized.kind &&
+            saved.currency === sanitized.currency &&
+            saved.amountMinor === sanitized.amountMinor &&
+            saved.reference === sanitized.reference &&
+            saved.issuer === sanitized.issuer &&
+            saved.accountDigits === sanitized.accountDigits &&
+            saved.cardDigits === sanitized.cardDigits
+          );
+        });
         const [old] =
           !sanitized.sourceMessageId && sanitized.legacyId && sanitized.legacyId !== sanitized.id
             ? await tx.query<{ id: string }>('SELECT id FROM sms_candidates WHERE id=?', [
                 sanitized.legacyId,
               ])
             : [];
-        const matchedMessage = existingMessage ?? legacyAndroidMessage;
-        const item = matchedMessage
-          ? { ...sanitized, id: matchedMessage.id }
-          : old
-            ? { ...sanitized, id: old.id }
-            : sanitized;
+        const matched = exact ?? (compatible.length === 1 ? compatible[0] : undefined) ?? old;
+        const item = matched ? { ...sanitized, id: matched.id } : sanitized;
         if (!retention || item.eventDate >= retention.value)
           activityCandidates.push({
             fingerprint: item.id,
@@ -1142,7 +1153,7 @@ export class SmsReviewService {
         throw new Error('Invalid native evidence; queue preserved for recovery.');
       await this.stage(items);
       // Crash here replays INSERT OR IGNORE without losing review decisions.
-      await native.acknowledge({ ids: items.map((item) => item.id) });
+      await native.acknowledge({ ids: items.map((item) => item.nativeQueueId ?? item.id) });
     }
   }
   async decide(
@@ -1942,6 +1953,19 @@ export class SmsReviewService {
           throw new Error(
             'Possible existing transaction. Match it or explicitly confirm a separate event.',
           );
+        if (
+          item.reference &&
+          ledger.some(
+            (entry) =>
+              entry.cardId === sourceId &&
+              entry.reference === item.reference &&
+              entry.currencyCode === item.currency &&
+              (entry.amountMinor === item.amountMinor || entry.amountMinor === amountMinor) &&
+              matchesTransactionType(entry, type),
+          )
+        ) {
+          throw new Error('This referenced transaction is already recorded. Match it instead.');
+        }
         // Cross-message issuer confirmations with a shared reference cannot post twice.
         if (item.reference && (type === 'PAYMENT' || item.kind.startsWith('PLUXEE'))) {
           const bindings = await tx.query<{ payload: string; transaction_id: string }>(

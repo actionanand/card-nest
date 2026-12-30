@@ -2,17 +2,56 @@ name: Isolated Android Backup Validation
 
 on:
   push:
-    branches: [feature/backup-ui-22-3-3]
-  pull_request:
+    branches: [main, main-github, main-android, feature/backup-ui-22-3-3]
     paths:
-      - 'native/android/backup/**'
-      - 'src/app/features/backup/**'
-      - 'src/app/core/data/**'
-      - 'scripts/patch-android*.mjs'
-      - 'scripts/verify-backup-maven.gradle'
       - '.github/workflows/android-backup-validation.yml'
+      - '.nvmrc'
+      - 'android-version.json'
+      - 'angular.json'
+      - 'capacitor.config.ts'
+      - 'eslint.config.js'
+      - 'tsconfig*.json'
+      - 'documentation/BACKUP_VALIDATION.md'
+      - 'package.json'
       - 'package-lock.json'
+      - 'native/android/**'
+      - 'scripts/**'
+      - 'src/app/app*'
+      - 'src/app/platform-*.ts'
+      - 'src/app/core/data/**'
+      - 'src/app/core/services/**'
+      - 'src/app/features/backup/**'
+      - 'src/app/features/bank-activity/**'
+      - 'src/app/features/sms-sync/**'
+      - 'src/environments/**'
+  pull_request:
+    branches: [main, main-github, main-android]
+    paths:
+      - '.github/workflows/android-backup-validation.yml'
+      - '.nvmrc'
+      - 'android-version.json'
+      - 'angular.json'
+      - 'capacitor.config.ts'
+      - 'eslint.config.js'
+      - 'tsconfig*.json'
+      - 'documentation/BACKUP_VALIDATION.md'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'native/android/**'
+      - 'scripts/**'
+      - 'src/app/app*'
+      - 'src/app/platform-*.ts'
+      - 'src/app/core/data/**'
+      - 'src/app/core/services/**'
+      - 'src/app/features/backup/**'
+      - 'src/app/features/bank-activity/**'
+      - 'src/app/features/sms-sync/**'
+      - 'src/environments/**'
   workflow_dispatch:
+
+concurrency:
+  group: backup-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -48,6 +87,14 @@ jobs:
           npx cap add android
           CARDNEST_BACKUP_VALIDATION=1 npx cap sync android
           node scripts/verify-backup-validation.mjs
+      - name: Run CardNest's Angular regressions and lint
+        env:
+          NG_BUILD_MAX_WORKERS: '2'
+        run: |
+          runner="$RUNNER_TEMP/cardnest-vitest.mjs"
+          printf '%s\\n' 'export default { test: { maxWorkers: 2, testTimeout: 15000 } };' > "$runner"
+          npm test -- --watch=false --runner-config "$runner"
+          npm run lint
       - name: Compile and test both Android variants
         working-directory: android
         run: |
@@ -119,4 +166,4 @@ jobs:
             adb install -r "$(find . -name app-debug.apk -print -quit)"
             adb install -r "$(find . -name app-debug-androidTest.apk -print -quit)"
             adb shell am instrument -w -e class com.actionanand.cardnest.app.CardNestBackupDeviceTest com.actionanand.cardnest.app.backupvalidation.test/androidx.test.runner.AndroidJUnitRunner | tee backup-device-test.txt
-            grep -F 'OK (5 tests)' backup-device-test.txt
+            grep -F 'OK (7 tests)' backup-device-test.txt

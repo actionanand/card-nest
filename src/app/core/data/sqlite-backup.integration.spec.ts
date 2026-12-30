@@ -2442,12 +2442,18 @@ describe('Durable first-run data, additive read migration and private portable b
       .find(({ name }) => name === 'sms_sync_state')!
       .rows.push({ key: 'retention_cutoff', value: 'portable-untrusted' });
     const candidates = backup.tables.find(({ name }) => name === 'sms_candidates')!;
-    expect(candidates.rows.length).toBeGreaterThan(0);
-    for (const row of candidates.rows) row['payload'] = '{"body":"synthetic private SMS"}';
-    await replaceBackupFixture(database, JSON.stringify(backup));
-    expect(rows('SELECT payload FROM sms_candidates').every((row) => row['payload'] === null)).toBe(
-      true,
+    expect(candidates.rows).toEqual([]);
+    const before = rows('SELECT * FROM sms_candidates ORDER BY id');
+    // Older archives can carry a different device's tombstone for the same provider ID.
+    candidates.rows.push(
+      { ...before[0], id: 'foreign-candidate', payload: null },
+      { ...before[1], payload: '{"body":"synthetic private SMS"}' },
     );
+    await replaceBackupFixture(database, JSON.stringify(backup));
+    expect(rows('SELECT * FROM sms_candidates ORDER BY id')).toEqual(before);
+    expect(
+      rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_purchase_review:example'"),
+    ).toEqual([{ encrypted_value: 'local-draft' }]);
     expect(rows("SELECT value FROM sms_sync_state WHERE key='retention_cutoff'")).toEqual([
       { value: 'local-cutoff' },
     ]);
@@ -4745,11 +4751,6 @@ describe('Durable first-run data, additive read migration and private portable b
       const financialState = () =>
         financialTables.map((table) => rows(`SELECT * FROM ${table} ORDER BY rowid`));
       const unchanged = financialState();
-      const restoredFinancialState = unchanged.map((records, index) =>
-        financialTables[index] === 'sms_candidates'
-          ? records.map((record) => ({ ...record, payload: null }))
-          : records,
-      );
       const sources = rows("SELECT * FROM app_preferences WHERE key='payment_sources'");
       await utilities.setMobileArchived(profile.id, true);
       await utilities.setMobileArchived(profile.id, false);
@@ -4818,7 +4819,7 @@ describe('Durable first-run data, additive read migration and private portable b
         expect(restarted.mobileProfiles().find((row) => row.id === profile.id)?.archived).toBe(
           archived,
         );
-        expect(financialState()).toEqual(restoredFinancialState);
+        expect(financialState()).toEqual(unchanged);
         await restoreBackupFixture(
           database,
           after.contents,
@@ -4828,7 +4829,7 @@ describe('Durable first-run data, additive read migration and private portable b
         expect(restarted.mobileProfiles().map((row) => row.id)).toEqual([other.id]);
         expect(restarted.rechargesFor(other.id)).toHaveLength(1);
         expect(restarted.lpgEvents()).toHaveLength(1);
-        expect(financialState()).toEqual(restoredFinancialState);
+        expect(financialState()).toEqual(unchanged);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -5807,7 +5808,7 @@ describe('Durable first-run data, additive read migration and private portable b
       otherSources,
     );
     const expectedSource = repaired();
-    const audit = rows('SELECT * FROM sms_reconciliation ORDER BY id');
+    expect(count('sms_reconciliation')).toBe(3);
     const expectedLedger = rows('SELECT * FROM card_transactions ORDER BY id');
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
@@ -5824,10 +5825,12 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(restarted.categories().some((category) => category.id === 'synthetic-kids')).toBe(
         true,
       );
-      expect(rows('SELECT * FROM sms_reconciliation ORDER BY id')).toEqual(audit);
+      expect(count('sms_reconciliation')).toBe(0);
       expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(expectedLedger);
-      await stage(topup);
-      await review.approve(candidate, wallet.id, 880000, 'Meal wallet top-up');
+      const replay = await stage({ ...topup, id: 'sms2-' + 'a'.repeat(64) });
+      await expect(review.approve(replay, wallet.id, 880000, 'Meal wallet top-up')).rejects.toThrow(
+        /already|existing/i,
+      );
       expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(expectedLedger);
       expect(
         restarted.paymentSources().find((source) => source.id === wallet.id)?.balanceMinor,
@@ -6223,7 +6226,7 @@ describe('Durable first-run data, additive read migration and private portable b
     ]);
     expect(sql.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
-  it('round trips read flags and bindings through real backup/restore while excluding evidence payloads and blocking reseeding', async () => {
+  it('preserves local read flags, evidence and valid bindings while excluding them from backup and blocking reseeding', async () => {
     schema(7);
     installFinancialData();
     await database.initialise();
@@ -6231,12 +6234,13 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(backup).not.toContain('Synthetic private evidence');
     expect(backup).not.toContain('Synthetic pending evidence');
     await database.run("UPDATE sms_candidates SET read_at='changed'");
+    const localBefore = rows('SELECT id,read_at,payload FROM sms_candidates ORDER BY id');
     await replaceBackupFixture(database, backup);
     expect(marker()).toBe('RESTORED');
-    expect(rows('SELECT id,read_at,payload FROM sms_candidates ORDER BY id')).toEqual([
-      { id: 'synthetic-pending', read_at: null, payload: null },
-      { id: 'synthetic-read', read_at: 'before', payload: null },
-    ]);
+    expect(rows('SELECT id,read_at,payload FROM sms_candidates ORDER BY id')).toEqual(localBefore);
+    expect(
+      rows('SELECT transaction_id FROM sms_candidates WHERE id=?', ['synthetic-read']),
+    ).toEqual([{ transaction_id: 'synthetic-transaction' }]);
     const before = rows('SELECT * FROM card_transactions');
     config.seedDemoData = true;
     // Initialization must return without touching restored financial rows.
@@ -6330,7 +6334,7 @@ describe('Durable first-run data, additive read migration and private portable b
       if (existsSync(directory)) rmSync(directory, { recursive: true, force: true });
     }
   });
-  it('restores old backups without read fields using the migration policy and never seeds an empty restored backup', async () => {
+  it('ignores legacy SMS tombstones without read fields and never seeds an empty restored backup', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);
     await store.initialisePreferences();
@@ -6354,7 +6358,7 @@ describe('Durable first-run data, additive read migration and private portable b
       },
     ];
     await replaceBackupFixture(database, JSON.stringify(backup));
-    expect(rows('SELECT read_at FROM sms_candidates')).toEqual([{ read_at: 'before' }]);
+    expect(rows('SELECT read_at FROM sms_candidates')).toEqual([]);
     candidates.rows = [];
     await replaceBackupFixture(database, JSON.stringify(backup));
     config.seedDemoData = true;
@@ -6439,14 +6443,142 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(count('monthly_income')).toBe(0);
     expect(store.monthlyBudgetMinor()).toBe(0);
   });
+  it.each(['remove', 'replace'] as const)(
+    'clears invalid SMS ledger bindings after restore can %s the original transaction',
+    async (change) => {
+      schema(7);
+      installFinancialData();
+      await database.initialise();
+      const local = rows('SELECT * FROM sms_candidates WHERE id=?', ['synthetic-pending'])[0];
+      for (const [id, state] of [
+        ['matched', 'MATCHED_EXISTING'],
+        ['rejected', 'REJECTED'],
+        ['ignored', 'IGNORED'],
+      ]) {
+        await database.run(
+          'INSERT INTO sms_candidates(id,provider_id,event_at,kind,state,payload,updated_at,transaction_id) VALUES(?,?,?,?,?,?,?,?)',
+          [
+            id,
+            '7',
+            local['event_at'],
+            local['kind'],
+            state,
+            local['payload'],
+            'before',
+            state === 'MATCHED_EXISTING' ? 'synthetic-transaction' : null,
+          ],
+        );
+      }
+      const signal = new AbortController().signal;
+      const { json } = await readBackupSnapshot(database, signal);
+      const backup = JSON.parse(json) as {
+        tables: { name: string; rows: Record<string, unknown>[] }[];
+      };
+      const transactions = backup.tables.find(({ name }) => name === 'card_transactions')!;
+      if (change === 'remove') transactions.rows = [];
+      else transactions.rows[0]['amount_minor'] = 777;
+      await replaceBackupFixture(database, JSON.stringify(backup));
+      expect(
+        rows('SELECT id,state,transaction_id,decision FROM sms_candidates ORDER BY id'),
+      ).toEqual([
+        { id: 'ignored', state: 'IGNORED', transaction_id: null, decision: null },
+        {
+          id: 'matched',
+          state: 'PENDING',
+          transaction_id: null,
+          decision: 'RESTORE_REVIEW_REQUIRED',
+        },
+        { id: 'rejected', state: 'REJECTED', transaction_id: null, decision: null },
+        { id: 'synthetic-pending', state: 'PENDING', transaction_id: null, decision: null },
+        {
+          id: 'synthetic-read',
+          state: 'PENDING',
+          transaction_id: null,
+          decision: 'RESTORE_REVIEW_REQUIRED',
+        },
+      ]);
+      expect(rows('SELECT target_id,decision FROM sms_reconciliation')).toEqual([
+        { target_id: null, decision: 'RESTORE_REVIEW_REQUIRED' },
+      ]);
+      expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+    },
+  );
+  it.each(['same', 'different', 'removed', 'mismatched'] as const)(
+    'clears protected details after reviewing a replacement with %s card identity',
+    async (kind) => {
+      schema(7);
+      installFinancialData();
+      await database.initialise();
+      await database.run(
+        "INSERT INTO card_secrets VALUES ('synthetic-card','synthetic-number','synthetic-cvv','before')",
+      );
+      await database.run(
+        "INSERT INTO app_preferences VALUES ('card_secret_master_key_v1','fixture-device-key'),('security_pin_hash','fixture-pin-verifier')",
+      );
+      const { json } = await readBackupSnapshot(database, new AbortController().signal);
+      for (const value of [
+        'synthetic-number',
+        'synthetic-cvv',
+        'fixture-device-key',
+        'fixture-pin-verifier',
+      ])
+        expect(json).not.toContain(value);
+      const backup = JSON.parse(json) as {
+        tables: { name: string; rows: Record<string, unknown>[] }[];
+      };
+      const cards = backup.tables.find(({ name }) => name === 'credit_cards')!;
+      const transactions = backup.tables.find(({ name }) => name === 'card_transactions')!;
+      const secrets = backup.tables.find(({ name }) => name === 'card_secrets')!;
+      const preferences = backup.tables.find(({ name }) => name === 'app_preferences')!;
+      const restoredId = kind === 'different' ? 'different-card' : 'synthetic-card';
+      if (kind === 'removed') {
+        cards.rows = [];
+        transactions.rows = [];
+      } else {
+        Object.assign(cards.rows[0], {
+          id: restoredId,
+          encrypted_full_number: 'foreign-encrypted-number',
+          payload: '{"encryptedFullNumber":"foreign-number","encryptedCvv":"foreign-cvv"}',
+        });
+        transactions.rows[0]['card_id'] = restoredId;
+        if (kind === 'mismatched') cards.rows[0]['last_digits'] = '8765';
+      }
+      expect(secrets.rows).toEqual([]);
+      secrets.rows.push({
+        card_id: restoredId,
+        encrypted_number: 'foreign-secret',
+        encrypted_cvv: null,
+        updated_at: 'before',
+      });
+      preferences.rows.push({
+        key: 'card_secret_master_key_v1',
+        encrypted_value: 'foreign-device-key',
+      });
+      await replaceBackupFixture(database, JSON.stringify(backup));
+      expect(count('card_secrets')).toBe(0);
+      expect(rows('SELECT id,encrypted_full_number,payload FROM credit_cards')).toEqual(
+        kind === 'removed' ? [] : [{ id: restoredId, encrypted_full_number: null, payload: '{}' }],
+      );
+      expect(
+        rows("SELECT encrypted_value FROM app_preferences WHERE key='card_secret_master_key_v1'"),
+      ).toEqual([{ encrypted_value: 'fixture-device-key' }]);
+      expect(
+        rows("SELECT encrypted_value FROM app_preferences WHERE key='security_pin_hash'"),
+      ).toEqual([{ encrypted_value: 'fixture-pin-verifier' }]);
+      expect(rows('PRAGMA foreign_key_check')).toEqual([]);
+    },
+  );
   it('failed restore rolls back read flags and financial data as one transaction', async () => {
     schema(7);
     installFinancialData();
     await database.initialise();
+    await database.run(
+      "INSERT INTO card_secrets VALUES ('synthetic-card','local-number','local-cvv','before')",
+    );
     const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     const before = rows('SELECT * FROM sms_candidates');
     sql.exec(
-      "CREATE TRIGGER fail_restore BEFORE INSERT ON sms_candidates BEGIN SELECT RAISE(ABORT,'synthetic restore failure'); END",
+      "CREATE TRIGGER fail_restore BEFORE INSERT ON card_transactions BEGIN SELECT RAISE(ABORT,'synthetic restore failure'); END",
     );
     await expect(replaceBackupFixture(database, backup)).rejects.toThrow(
       'synthetic restore failure',
@@ -6454,5 +6586,6 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(rows('SELECT * FROM sms_candidates')).toEqual(before);
     expect(count('card_transactions')).toBe(1);
     expect(count('sms_reconciliation')).toBe(1);
+    expect(count('card_secrets')).toBe(1);
   });
 });

@@ -1,6 +1,6 @@
 import { Service, inject, signal } from '@angular/core';
 import { SqliteDatabase } from '../data/sqlite-database';
-import { revokeNativeBackupAccess } from './native-backup-access';
+import { changeNativeBackupCredentials } from './native-backup-access';
 
 interface StoredPinHash {
   readonly version: 1;
@@ -55,11 +55,12 @@ export class ApplicationPinService {
       hash: this.toBase64(hashBytes),
       iterations: PIN_ITERATIONS,
     };
-    revokeNativeBackupAccess();
-    await this.database.run(
-      `INSERT INTO app_preferences (key, encrypted_value) VALUES (?, ?)
+    await changeNativeBackupCredentials(async () =>
+      this.database.run(
+        `INSERT INTO app_preferences (key, encrypted_value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET encrypted_value = excluded.encrypted_value`,
-      [PIN_PREFERENCE_KEY, JSON.stringify(stored)],
+        [PIN_PREFERENCE_KEY, JSON.stringify(stored)],
+      ),
     );
     this.setCredential(stored);
     return true;
@@ -73,8 +74,9 @@ export class ApplicationPinService {
   async disablePin(currentPin: string): Promise<boolean> {
     if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
     if (!this.storedHash || !(await this.verify(currentPin))) return false;
-    revokeNativeBackupAccess();
-    await this.database.run('DELETE FROM app_preferences WHERE key = ?', [PIN_PREFERENCE_KEY]);
+    await changeNativeBackupCredentials(() =>
+      this.database.run('DELETE FROM app_preferences WHERE key = ?', [PIN_PREFERENCE_KEY]),
+    );
     this.setCredential(null);
     return true;
   }

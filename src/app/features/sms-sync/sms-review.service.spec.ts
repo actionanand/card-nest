@@ -2078,6 +2078,42 @@ describe('SMS approved import integrity', () => {
       matchExisting(item, [card], [], [entry, { ...entry, id: 'another' }]).transactionIds,
     ).toHaveLength(2);
   });
+  it('replays one scoped SMS without swallowing unrelated messages with the same provider ID', async () => {
+    const ingest = service as unknown as { stage(items: readonly SmsEvidence[]): Promise<void> };
+    const providerId = '47';
+    const oldId = 'c'.repeat(64);
+    const scopedId = 'sms2-' + 'd'.repeat(64);
+    const otherId = 'sms2-' + 'e'.repeat(64);
+    const local = evidence({
+      id: scopedId,
+      providerId,
+      sourceMessageId: scopedId,
+      receivedAt: 12345,
+    });
+    const other = evidence({
+      id: otherId,
+      providerId,
+      sourceMessageId: otherId,
+      receivedAt: 12345,
+      amountMinor: local.amountMinor + 1,
+      reference: 'OTHER-SYNTHETIC-PAYMENT',
+    });
+    stage(evidence({ id: oldId, providerId, receivedAt: 12345 }));
+    run("UPDATE sms_candidates SET payload=NULL,state='REJECTED' WHERE id=?", [oldId]);
+    await ingest.stage([local, other]);
+    const firstPass = rows('SELECT id,state,provider_id,payload FROM sms_candidates ORDER BY id');
+    expect(firstPass).toHaveLength(3);
+    expect(firstPass.map(({ id, state, payload }) => [id, state, payload === null])).toEqual([
+      [oldId, 'REJECTED', true],
+      [scopedId, 'PENDING', false],
+      [otherId, 'PENDING', false],
+    ]);
+    await ingest.stage([other, local, other]);
+    expect(rows('SELECT id,state,provider_id,payload FROM sms_candidates ORDER BY id')).toEqual(
+      firstPass,
+    );
+    expect(count('card_transactions')).toBe(0);
+  });
   it('blocks legacy due-date purchases until original evidence is recovered and retains identity/read state', async () => {
     const old = evidence({ parserVersion: 1, dueDate: '2026-10-18', merchant: undefined });
     const candidate = stage(old);

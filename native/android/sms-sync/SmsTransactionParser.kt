@@ -38,7 +38,8 @@ object SmsTransactionParser {
     val accountMask: String? = null,
     val counterpartyAccountMask: String? = null,
     val fastagId: String? = null, val paymentChannel: String? = null,
-    val eventTimeFromReceipt: Boolean = false
+    val eventTimeFromReceipt: Boolean = false,
+    val nativeMessageDigest: String = ""
   )
   private data class AccountIdentifier(val suffix: String, val mask: String)
 
@@ -78,12 +79,13 @@ object SmsTransactionParser {
   } catch (_: ArithmeticException) { null } catch (_: NumberFormatException) { null }
   private fun value(text: String, label: String): Long? =
     minor(rx("(?:$label)[\\s:]*$MONEY$NUMBER").find(text)?.groupValues?.get(1))
-  fun fingerprint(text: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(text.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim().toByteArray(Charsets.UTF_8))
+  fun fingerprint(text: String): String = digest(text.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim())
+
+  private fun digest(text: String): String = MessageDigest.getInstance("SHA-256")
+    .digest(text.toByteArray(Charsets.UTF_8))
     .joinToString("") { "%02x".format(it) }
-  fun smsIdentity(providerId: String): String = MessageDigest.getInstance("SHA-256")
-    .digest("cardnest-android-sms:$providerId".toByteArray(Charsets.UTF_8))
-    .joinToString("") { "%02x".format(it) }
+  fun smsIdentity(scope: String, providerId: String, receivedAt: Long, messageDigest: String): String =
+    "sms2-" + fingerprint("$scope|$providerId|$receivedAt|$messageDigest")
 
   fun parse(body: String, receivedAtMillis: Long, zone: ZoneId = ZoneId.of("Asia/Kolkata")): Result? {
     if (body.isBlank() || body.length > 16_384) return null
@@ -303,7 +305,8 @@ object SmsTransactionParser {
       counterpartyAccountMask = counterpartyIdentifier?.mask,
       fastagId = fastagId,
       paymentChannel = if (hdfcUpiCard) "UPI" else null,
-      legacyId = if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) fingerprint(text) else null)
+      legacyId = if (kind == Kind.STATEMENT || kind == Kind.PAYMENT_REMINDER) fingerprint(text) else null,
+      nativeMessageDigest = digest(body))
   }
 
   private fun event(text: String, receipt: Long, zone: ZoneId): Triple<ZonedDateTime, Boolean, Boolean>? {

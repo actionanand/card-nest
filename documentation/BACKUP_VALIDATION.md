@@ -1,10 +1,10 @@
 # CardNest Backup UI Suite 22.3.3 validation
 
-CardNest 1.3.0 uses npm Backup UI Suite 22.3.3 and Maven Central 1.6.1. The branch starts at review commit `c5dbc7495bcf1690041424511f551bcdc6e0cc05`. The production minimum remains API 26, with compile and target SDK 36. The isolated application is `com.actionanand.cardnest.app.backupvalidation`, versionCode 55. It has a private database, separate backup namespace and Dropbox disabled. The production Dropbox flag remains disabled.
+CardNest 1.3.0 uses npm Backup UI Suite 22.3.3 and Maven Central 1.6.1. The independent review baseline for this hardening pass is `59da8a07eb7be735a4d5aa7e7449096412448e85`. The production minimum remains API 26, with compile and target SDK 36. The isolated application is `com.actionanand.cardnest.app.backupvalidation`, versionCode 55. It has a private database, separate backup namespace and Dropbox disabled. The production Dropbox flag remains disabled.
 
 ## Published artifact identity
 
-The npm install uses one direct dependency, `@ng-ar/backup-ui@22.3.3`, and one exact 22.3.3 installation of each engine and core. All four registry tarballs matched the reviewed manifest. npm verified 823 registry signatures and 233 attestations. The production audit reported five moderate and two high findings before and after the update, with the same affected package names.
+The npm install uses one direct dependency, `@ng-ar/backup-ui@22.3.3`, and one exact 22.3.3 installation of each engine and core. All four registry tarballs matched the reviewed manifest. npm verified 823 registry signatures and 233 attestations. The hardening changes keep the dependency declarations and lockfile from the reviewed commit.
 
 | Registry archive                 | SHA-256                                                            |
 | -------------------------------- | ------------------------------------------------------------------ |
@@ -26,11 +26,39 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 - Both adapters classify wallets using shared SQLite logic. Fifteen regular active wallets plus FASTag or archived wallets are accepted. A sixteenth regular active wallet or a malformed classification is rejected.
 - Both adapters validate receipt ownership and inline bytes before delivering or applying portable backups. Android reads wide receipt columns in smaller pieces for Manual Backup and separately from the cursor for headless Dropbox. The WebView builds the snapshot Blob in batches and hashes fixed-size slices. Android also pages the initial and transactional ledger reads when receipts exceed the SQLite bridge budget. Recurring initialization skips the ledger read when no card rule is due. The legacy cache limits transient JSON serialization.
 - Both adapters share the portable format, table allowlist, device-local preferences, category catalog data and reconciliation SQL, split defaults, bank activity reconciliation and parking retention. Category-alias reconciliation retains the primary budget and records the original settings.
-- Device-local SMS settings, drafts, scan state and raw candidates stay local. Imported transaction bindings, deduplication tombstones and financial entries remain portable. The browser hides Android SMS navigation and controls.
+- The previous restore imported SMS rows without usable evidence and replaced local records while leaving their scan position in place. Both adapters now keep local SMS and bank discovery state and ignore incoming legacy discovery rows. They maintain verified local financial links across restore and flag missing or replaced targets for review in the same SQLite transaction. Scoped Android message identities prevent provider ID collisions. The browser omits SMS navigation and controls.
+- The previous native authorization call could capture the current grant after it was queued. CardNest creates a single-use request on the originating activity before dispatch, retires it on revocation or activity replacement, fences credential writes and checks the captured generation at SQLite commit. A stale JavaScript result can cancel only its own ticket.
+- The receiving device's full card numbers and CVVs cannot be safely matched from a backup's IDs and masked values alone. Both adapters use the published restore review to warn that these details require re-entry after replacement. Aborted or failed transactions preserve them.
+- Push validation covers the default development branch, `main-github`, `main-android` and this feature branch. Relevant pull requests and manual dispatch are enabled. The workflow builds one shared APK pair for the two API test jobs and cancels superseded runs within each branch or pull request.
 - Android Manual Backup uses the current native authorization generation to commit the existing SQLite transaction. Native Dropbox commits a local dataset generation with the new ledger. Stale WebView writes are rejected inside the SQLite transaction. The root app receives the native restore notification regardless of the backup route or access grant.
 - Removed the post-restore SMS discovery reset, the route-owned native refresh listener, the whole-string snapshot export and redundant wallet-limit helper. The existing API 24 backup fallbacks and historical .cnbak decoding remain retired. Backup UI handles credentials, biometric proofs, file I/O, encryption, remote consent, transfer and scheduling.
 
-## Validation
+## npm advisories
+
+The clean install recorded 62 affected package entries including development tooling. The production dependency graph has seven affected entries (five moderate and two high). The lockfile is byte-identical to the reviewed commit, so the integration adds no dependency exposure. Angular SSR, router and HTTP transfer cache advisories do not exercise CardNest's static client and WebView configuration. The Angular core and compiler host-binding advisory applies to versions present in the runtime dependency graph and remains open. Zod resolves through Angular Forms and development tools. CardNest calls no Zod collection validators and the production build emitted no Zod error marker. The hosted audit count still includes the package. [Angular host bindings](https://github.com/advisories/GHSA-hh8m-fm6v-7cvg), [Angular HTTP transfer cache](https://github.com/advisories/GHSA-p297-fm68-3q8c), [Angular SSR matrix parameters](https://github.com/advisories/GHSA-ff3f-86qr-9cv3), [Angular SSR route matching](https://github.com/advisories/GHSA-62vg-58rm-qff7), [Angular SSR query parameters](https://github.com/advisories/GHSA-57xq-rjx2-v5xh), [Zod collections](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
+
+## Hardening validation
+
+- The complete Angular run passed 1,252 tests across 76 suites. The production web build passed the SMS exclusion check.
+- Clean Linux Node 24.16.0 and npm 11.13.0 installation verified the four package archives and 823 registry signatures. Android Gradle verified Maven 1.6.1 across the two published Capacitor bridges and runtime graphs.
+- The local Android debug, instrumentation and minified unsigned release builds completed. Android lint and 182 JVM tests passed. All seven isolated instrumentation tests passed on emulator API 26 and API 35, including queued authorization, activity ownership, delayed SQLite commit, local SMS reconciliation, the protected-card warning and rollback.
+- Chromium desktop and mobile each passed the scoped Backup & Restore AXE run and used the published panel to create and restore an authenticated compressed .bkcn. Both layouts displayed the protected-card warning and excluded Android SMS navigation.
+- The production SMS variant compiled separately and passed all ten Android regeneration and isolation checks. The Dropbox configuration tests passed all 15 cases and the fixture tool verified the 70 supplied synthetic SMS messages.
+- The API 26 emulator uses Chrome WebView 69. Its results cover the native engine and SQLite. A supported API 26 WebView remains a separate UI release gate.
+
+The hardening build completed fresh API 35 native file round trips with 10,000 synthetic transactions per sample. The test compared the full original and decoded SHA-256, checked every JPEG receipt, compared restored rows and confirmed the review staging file was deleted.
+
+| Fixture | Portable bytes | Encrypted bytes | Backup / restore | Peak app PSS |   Peak test staging | Exact receipts |
+| ------- | -------------: | --------------: | ---------------- | -----------: | ------------------: | -------------: |
+| 64 MiB  |     67,551,132 |      48,458,719 | 20.0 / 13.1 s    |  164,008 KiB |   414,682,135 bytes |            670 |
+| 129 MiB |    137,446,066 |     100,787,289 | 35.8 / 37.0 s    |  231,774 KiB |   850,675,847 bytes |          1,394 |
+| 192 MiB |    205,301,449 |     151,588,296 | 48.9 / 37.5 s    |  297,149 KiB | 1,273,850,649 bytes |          2,097 |
+
+Peak staging includes simultaneous copies retained by the test harness. These measurements are for the native adapter. The Manual Backup WebView still needs room for the full decoded JSON during preview and apply.
+
+## Independent review baseline validation
+
+The following results record the prior reviewed build. Results for the hardening commit are listed separately.
 
 - All 1,243 Angular tests passed across 76 suites. The affected integration tests include cross-restore through the browser test transport, cancellation at the native commit boundary, stale SQLite writers, active FASTag parity, receipt completeness and SMS sanitization.
 - The pinned upstream Angular release `c087933ecd4f6090e16b617670ca3cd667956007` passed all six native document-lifecycle checks, file staging, process-death, concurrent ownership and orphan recovery.
@@ -42,7 +70,7 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 - API 35 WebView 124 returned from a cancelled system document picker, saved and restored an encrypted Android archive, and restored a browser-generated archive through the system picker. CardNest reloaded after both confirmed replacements.
 - On API 35 the genuine Android fingerprint prompt authenticated Manual Backup reset. Cancelling kept the password dialog closed. An expired proof did not change the credential, and fresh authentication completed the reset.
 
-## Interoperability and capacity
+## Independent review baseline capacity
 
 The API 35 headless round trips restored 10,000 synthetic transactions in each case. The test verifies the full decoded SHA-256, individual receipt hashes and deletion of the host's staged review. Peak staging includes the fixture's simultaneous test copies. Java heap and WebView renderer memory were outside these native measurements.
 
@@ -68,11 +96,12 @@ Before production release, validate a signed in-place upgrade with retained data
 
 ```sh
 git fetch origin feature/backup-ui-22-3-3
-git switch --track origin/feature/backup-ui-22-3-3
+git switch feature/backup-ui-22-3-3
+git pull --ff-only origin feature/backup-ui-22-3-3
 git rev-parse HEAD
 git ls-remote origin refs/heads/feature/backup-ui-22-3-3
 git status --short
-git diff --check
+git diff --check 59da8a07eb7be735a4d5aa7e7449096412448e85..HEAD
 nvm use
 test "$(node -p process.platform)" = linux
 npm ci

@@ -16,9 +16,10 @@ import {
   DEVICE_BACKUP_PREFERENCES,
   LOCAL_BACKUP_PREFERENCE_PREFIX,
   LOCAL_BACKUP_PREFERENCE_SQL,
-  READ_SMS_BACKUP_STATES,
+  LOCAL_BACKUP_TABLES,
   RECONCILE_SPLIT_GROUPS,
 } from './backup-schema';
+import { STAGE_LOCAL_SMS_BINDINGS, RECONCILE_LOCAL_SMS_BINDINGS } from './backup-local-sms';
 import { BackupReceipts } from './backup-receipts';
 import { clearPlatformDiscovery, prunePlatformDiscovery } from './platform-data';
 import { INITIAL_DATA_KEY } from './app-initialization';
@@ -459,7 +460,7 @@ export class SqliteDatabase {
       ) {
         throw new Error('Invalid CardNest backup row schema.');
       }
-      tables.set(name, rows);
+      tables.set(name, LOCAL_BACKUP_TABLES.has(name) || name === 'card_secrets' ? [] : rows);
     }
     if (
       !tables.has('credit_cards') ||
@@ -739,7 +740,7 @@ export class SqliteDatabase {
     for (const [index, table] of BACKUP_TABLES.entries()) {
       signal.throwIfAborted();
       append((index === 0 ? '' : ',') + '{"name":' + JSON.stringify(table) + ',"rows":[');
-      if (table !== 'card_secrets' && table !== 'sms_sync_state') {
+      if (table !== 'card_secrets' && !LOCAL_BACKUP_TABLES.has(table)) {
         const wallets: Record<string, unknown>[] = [];
         let first = true;
         for await (const original of this.portableRows(table, signal)) {
@@ -785,9 +786,8 @@ export class SqliteDatabase {
     const wideColumn = table === 'attachments' ? 'private_path' : 'payload';
     const wideLength = 'length(CAST(' + wideColumn + ' AS BLOB))';
     const columns = (info.values ?? []).map(({ name }) => String(name));
-    const canBeWide = columns.includes(wideColumn) && table !== 'sms_candidates';
+    const canBeWide = columns.includes(wideColumn);
     const projection = columns.map((name) => {
-      if (name === 'payload' && table === 'sms_candidates') return 'NULL AS payload';
       if (canBeWide && name === wideColumn)
         return (
           'CASE WHEN ' +
@@ -881,22 +881,25 @@ export class SqliteDatabase {
       return row;
     }
     const storedAttachmentIds = transaction['attachmentIds'] as unknown[];
-    const attachmentIds = await Promise.all(
-      storedAttachmentIds.map(async (attachment: unknown, index: number) => {
-        if (typeof attachment !== 'string' || attachment.startsWith('data:')) return attachment;
-        if (!attachment.startsWith('blob:') && !/^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/i.test(attachment))
-          return attachment;
-        try {
-          return await this.embedReceiptReference(attachment, signal);
-        } catch (error: unknown) {
-          throw new Error(
-            `Receipt ${index + 1} for transaction ${String(transaction['id'] ?? row['id'])} could not be embedded. Restore the receipt on this device before creating a portable backup.`,
-            { cause: error },
-          );
-        }
-      }),
-    );
-    return { ...row, payload: JSON.stringify({ ...transaction, attachmentIds }) };
+    let attachmentIds: unknown[] | undefined;
+    for (const [index, attachment] of storedAttachmentIds.entries()) {
+      if (typeof attachment !== 'string' || attachment.startsWith('data:')) continue;
+      if (!attachment.startsWith('blob:') && !/^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/i.test(attachment))
+        continue;
+      signal?.throwIfAborted();
+      try {
+        attachmentIds ??= [...storedAttachmentIds];
+        attachmentIds[index] = await this.embedReceiptReference(attachment, signal);
+      } catch (error: unknown) {
+        throw new Error(
+          `Receipt ${index + 1} for transaction ${String(transaction['id'] ?? row['id'])} could not be embedded. Restore the receipt on this device before creating a portable backup.`,
+          { cause: error },
+        );
+      }
+    }
+    return attachmentIds
+      ? { ...row, payload: JSON.stringify({ ...transaction, attachmentIds }) }
+      : row;
   }
 
   private async embedReceiptReference(attachment: string, signal?: AbortSignal): Promise<string> {
@@ -928,12 +931,17 @@ export class SqliteDatabase {
       await this.requireCurrentNativeDataset();
       if ((await this.backupRevisionToken()) !== revision) throw new BackupRevisionConflict();
       verify();
+      await CapacitorSQLite.execute({
+        database: this.databaseName,
+        transaction: false,
+        statements: STAGE_LOCAL_SMS_BINDINGS.join(';\n'),
+      });
       await this.deleteWalletDataInTransaction();
       // Keep local discovery state, and retain only device-owned preferences.
       await CapacitorSQLite.execute({
         database: this.databaseName,
         transaction: false,
-        statements: DELETE_TABLES.filter((table) => table !== 'sms_sync_state')
+        statements: DELETE_TABLES.filter((table) => !LOCAL_BACKUP_TABLES.has(table))
           .map((table) =>
             table === 'app_preferences'
               ? 'DELETE FROM app_preferences WHERE NOT (' + LOCAL_BACKUP_PREFERENCE_SQL + ')'
@@ -972,24 +980,12 @@ export class SqliteDatabase {
         for (const original of orderedRows) {
           if (
             table === 'card_secrets' ||
-            table === 'sms_sync_state' ||
+            LOCAL_BACKUP_TABLES.has(table) ||
             (table === 'app_preferences' && this.isLocalBackupPreference(original['key']))
           ) {
             continue;
           }
           let row = original;
-          if (table === 'sms_candidates') {
-            row = {
-              ...row,
-              payload: null,
-              read_at:
-                'read_at' in row
-                  ? row['read_at']
-                  : READ_SMS_BACKUP_STATES.includes(String(row['state']))
-                    ? row['updated_at']
-                    : null,
-            };
-          }
           if (table === 'credit_cards') {
             row = this.withoutCardCredentials(row);
           }
@@ -1041,12 +1037,10 @@ export class SqliteDatabase {
           transaction: false,
         });
       }
-      // Portable imports rebuild rowids. Pending evidence stays durable, but its local replay cursor must restart.
-      await CapacitorSQLite.run({
+      await CapacitorSQLite.execute({
         database: this.databaseName,
-        statement: "DELETE FROM app_preferences WHERE key='bank_activity_discovery_cursor'",
-        values: [],
         transaction: false,
+        statements: RECONCILE_LOCAL_SMS_BINDINGS.join(';\n'),
       });
       await reconcileCategoryCatalog({
         query: async <T extends Record<string, unknown>>(

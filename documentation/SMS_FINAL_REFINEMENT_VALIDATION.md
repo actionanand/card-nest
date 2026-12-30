@@ -1,5 +1,7 @@
 # Final UI, first-run data and SMS attention-state validation
 
+This report describes the historical migration. Current restore keeps SMS review state on the receiving device. See [the current SMS backup policy](SMS_SYNC.md#backup-restore-retention-and-deletion).
+
 Validated locally on 20 October 2026 on `feature/8-android-sms-transaction-sync`, continuing from `b3db47550376846d02c6192d47efd8953f9395b2`. Existing history is preserved. No push, merge, release, signing change or package/version change was performed.
 
 Changes are grouped into focused local commits for data initialization/read persistence, UI/pickers/feedback, and this documentation. The final commit identity and working-tree status are reported with the delivery message; this audit is included in the documentation commit itself.

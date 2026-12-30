@@ -370,6 +370,8 @@ For more information on using the Angular CLI, including detailed command refere
 Open **Settings → Backup & data → Backup & Restore** on web and Android 8.0
 or later. The published [Backup UI Suite 22.3.3](https://www.npmjs.com/package/@ng-ar/backup-ui/v/22.3.3)
 creates encrypted, compressed `.bkcn` files for manual and Dropbox backups.
-Historical `.cnbak` files are unsupported. See the
+Historical `.cnbak` files are unsupported. On Android, the published bridges
+use Maven Central 1.6.1. Backup replacement retains local SMS evidence and
+discovery progress and warns before clearing saved full card details. See the
 [Backup & Restore configuration](documentation/DROPBOX_CONFIGURATION.md) and
 [validation report](documentation/BACKUP_VALIDATION.md).

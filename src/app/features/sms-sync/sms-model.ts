@@ -61,6 +61,7 @@ export interface SmsEvidence {
   id: string;
   providerId: string;
   sourceMessageId?: string;
+  nativeQueueId?: string;
   kind: SmsKind;
   amountMinor: number;
   currency: string;
@@ -192,7 +193,7 @@ export function validEvidence(value: unknown): value is SmsEvidence {
   const item = value as Record<string, unknown>;
   return (
     typeof item['id'] === 'string' &&
-    /^[a-f0-9]{64}$/.test(item['id']) &&
+    /^(?:sms2-)?[a-f0-9]{64}$/.test(item['id']) &&
     typeof item['amountMinor'] === 'number' &&
     Number.isSafeInteger(item['amountMinor']) &&
     item['amountMinor'] > 0 &&
@@ -241,7 +242,8 @@ export function validEvidence(value: unknown): value is SmsEvidence {
     (item['fastagId'] === undefined || /^\d{1,32}$/.test(String(item['fastagId']))) &&
     typeof item['receivedAt'] === 'number' &&
     typeof item['providerId'] === 'string' &&
-    (item['sourceMessageId'] === undefined || typeof item['sourceMessageId'] === 'string')
+    (item['sourceMessageId'] === undefined || typeof item['sourceMessageId'] === 'string') &&
+    (item['nativeQueueId'] === undefined || typeof item['nativeQueueId'] === 'string')
   );
 }
 export function eligibleSources(

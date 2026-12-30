@@ -185,7 +185,9 @@ class CardNestSmsPlugin : Plugin() {
       }
       val results = JSONArray()
       recovered.forEach { (request, parsed) ->
-        results.put(SmsQueue.json(parsed, request.providerId, request.id, request.providerId))
+        val identity = SmsQueue.nativeIdentity(context, request.providerId, parsed)
+        if (!request.id.startsWith("sms2-") || request.id == identity)
+          results.put(SmsQueue.json(parsed, request.providerId, request.id, identity))
       }
       call.resolve(JSObject().put("items", results))
     } catch (_: Exception) { call.reject("Saved SMS could not be rechecked. Permission or original message is unavailable; no financial records changed.") }

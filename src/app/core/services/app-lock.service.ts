@@ -2,7 +2,11 @@ import { DOCUMENT } from '@angular/common';
 import { Service, inject, signal } from '@angular/core';
 import { SqliteDatabase } from '../data/sqlite-database';
 import { ApplicationPinService } from './application-pin.service';
-import { revokeNativeBackupAccess } from './native-backup-access';
+import {
+  cancelPendingNativeBackupAccess,
+  changeNativeBackupCredentials,
+  revokeNativeBackupAccess,
+} from './native-backup-access';
 
 const LOCK_ON_BACKGROUND_KEY = 'security_lock_on_background';
 const BIOMETRIC_KEY = 'security_biometric_unlock';
@@ -55,9 +59,17 @@ export class AppLockService {
   }
 
   async unlock(pin: string): Promise<boolean> {
-    const verified = await this.pin.verifyPin(pin);
-    if (verified) this.locked.set(false);
-    return verified;
+    const revision = this.lockRevision();
+    const credential = this.pin.credentialRevision();
+    if (
+      !(await this.pin.verifyPin(pin)) ||
+      revision !== this.lockRevision() ||
+      credential !== this.pin.credentialRevision() ||
+      !this.foreground()
+    )
+      return false;
+    this.locked.set(false);
+    return true;
   }
 
   async setLockOnBackground(enabled: boolean): Promise<void> {
@@ -76,7 +88,7 @@ export class AppLockService {
     revokeNativeBackupAccess();
     this.lockStateRevision.update((revision) => revision + 1);
     this.biometricEnabled.set(enabled);
-    await this.writePreference(BIOMETRIC_KEY, enabled);
+    await changeNativeBackupCredentials(() => this.writePreference(BIOMETRIC_KEY, enabled));
     return enabled;
   }
 
@@ -156,6 +168,7 @@ export class AppLockService {
       const foreground = this.document.visibilityState !== 'hidden';
       this.foreground.set(foreground);
       if (!foreground) {
+        cancelPendingNativeBackupAccess();
         this.biometricAutoAttemptAvailable.set(true);
         this.cancelActiveBiometricAttempt();
         if (this.canLock()) this.lock();

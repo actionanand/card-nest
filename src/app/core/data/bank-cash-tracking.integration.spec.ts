@@ -459,13 +459,12 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       await activity.reload();
       expect(
         rows("SELECT * FROM app_preferences WHERE key='bank_activity_discovery_cursor'"),
-      ).toEqual([]);
-      expect(activity.candidates()).toHaveLength(1);
+      ).toEqual([{ key: 'bank_activity_discovery_cursor', encrypted_value: '9999' }]);
+      expect(activity.candidates()).toHaveLength(0);
       expect(activity.events()).toHaveLength(1);
       expect(activity.profiles()).toHaveLength(2);
-      expect(JSON.stringify(rows('SELECT payload FROM bank_activity_candidates'))).not.toContain(
-        '45123',
-      );
+      const archived = await readBackupSnapshot(database, new AbortController().signal);
+      expect(archived.json).not.toContain('45123');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -557,9 +556,9 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     vi.stubGlobal('Blob', NodeBlob);
     try {
       const backup = await createBackupFixture(database, 'synthetic-identity-passphrase');
-      await database.run('DELETE FROM bank_activity_candidates');
-      await activity.reload();
-      expect(activity.candidates()).toHaveLength(0);
+      expect((await readBackupSnapshot(database, new AbortController().signal)).json).not.toContain(
+        fingerprint,
+      );
       await restoreBackupFixture(database, backup.contents, 'synthetic-identity-passphrase');
       await activity.reload();
       expect(activity.candidates()).toMatchObject([
@@ -5901,7 +5900,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     expect(balance(bank.id)).toBe(after);
     expect(store.paymentGroups()[0].memberIds).toHaveLength(4);
   });
-  it('round trips SMS annotations, notes, decisions and matches through encrypted backup without financial duplication', async () => {
+  it('round trips approved financial annotations and requires review of a removed SMS match', async () => {
     const { store, review, balance } = await boot();
     store.addCard(card);
     await settle();
@@ -6207,8 +6206,14 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         smsAdditionalComment: 'Synthetic card bill payment',
       });
       expect(
-        rows('SELECT state,transaction_id FROM sms_candidates WHERE id=?', [laterSms.id])[0],
-      ).toMatchObject({ state: 'MATCHED_EXISTING', transaction_id: manual.id });
+        rows('SELECT state,transaction_id,decision FROM sms_candidates WHERE id=?', [
+          laterSms.id,
+        ])[0],
+      ).toMatchObject({
+        state: 'PENDING',
+        transaction_id: null,
+        decision: 'RESTORE_REVIEW_REQUIRED',
+      });
       expect(
         rows('SELECT encrypted_value FROM app_preferences WHERE key=?', [SMS_REVIEW_FILTERS_KEY]),
       ).toHaveLength(1);

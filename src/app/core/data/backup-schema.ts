@@ -61,6 +61,7 @@ export const DEVICE_BACKUP_PREFERENCES = new Set([
   'card_secret_master_key_v1',
   'sms_review_filters',
   'sms_swipe_actions_enabled',
+  'bank_activity_discovery_cursor',
   BACKUP_DATASET_EPOCH,
 ]);
 
@@ -78,7 +79,15 @@ export const LOCAL_BACKUP_PREFERENCE_SQL = [
     "'",
 ].join(' OR ');
 
-export const READ_SMS_BACKUP_STATES = ['IMPORTED', 'MATCHED_EXISTING', 'REJECTED', 'IGNORED'];
+// Retain the table slots for compatibility with older .bkcn archives.
+export const LOCAL_BACKUP_TABLES: ReadonlySet<string> = new Set([
+  'sms_candidates',
+  'sms_reconciliation',
+  'sms_sync_state',
+  'bank_activity_candidates',
+]);
+export const PROTECTED_CARD_RESTORE_NOTICE =
+  'Protected card numbers and security codes saved on this device will be cleared by this restore. Re-enter them afterward.';
 
 // CASE short-circuits before accessing malformed JSON. Classification uses the same
 // non-empty FASTag source ID as ConsumerWalletService and treats JSON null as absent.

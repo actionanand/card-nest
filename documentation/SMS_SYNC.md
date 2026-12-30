@@ -130,9 +130,11 @@ The eight test files are individually linked in the regression inventory above. 
 
 ## Backup, restore, retention and deletion
 
-Portable backups preserve approved ledger data, processing tombstones, review states, reconciliation decisions and retention settings. Candidate extracted payloads and native encrypted queue contents are excluded. After restore, evidence-only tombstones cannot reconstruct a pending message, but continue preventing accidental repeated imports. Restore requires an explicit new permission/scan choice and preserves manual financial data. Older pre-feature backups have no SMS tombstones: reviewers must use existing-entry matching after such a restore.
+Portable backups preserve approved ledger entries. Evidence, review state, reconciliation records, filters, drafts, queue and discovery progress stay on the receiving device. Restore ignores incoming SMS records from older archives. It preserves local decisions with valid financial links, returns available evidence to review when a target went away or changed, and keeps rejected and ignored items on the device. Review uses the existing ledger to prevent a duplicate financial posting.
 
-Exports, writes, deletion, retention and restore share the database write queue. Delete-all clears native discovery settings/queue, disables discovery and clears all new tables. Restore validates structure before clearing native discovery. Retention removes old extracted payloads while retaining minimal dedup tombstones, prunes old native suggestions and remembers a cutoff so rescans cannot repopulate retained-away message details. No raw SMS enters standard backups or reports.
+Android creates an installation-scoped identity using the provider row ID, receipt timestamp and message digest. It keeps the message digest and installation scope on Android. A provider ID reused on a different device cannot identify the same SMS. Legacy records with matching evidence still retain their local decisions. For older incomplete records, use the explicit, bounded saved-message recheck or review the existing financial entry when available.
+
+Exports, writes, deletion, retention and restore use the database write queue. Delete-all clears the native discovery settings and queue and disables discovery. Retention removes old extracted content, leaves minimal local deduplication records and keeps a cutoff for repeat scans. Raw message bodies are excluded from the ledger, portable backups and reports.
 
 ## Automated verification
 
