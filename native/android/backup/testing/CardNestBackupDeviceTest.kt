@@ -346,7 +346,7 @@ class CardNestBackupDeviceTest {
         }
     }
 
-    @Test fun delayedManualCommitRejectsRetiredGeneration() {
+    @Test fun delayedManualCommitRejectsRetiredGeneration() = runBlocking {
         check(context.packageName == "com.actionanand.cardnest.app.backupvalidation")
         val file = context.getDatabasePath("cardnestSQLite.db")
         val created = !file.exists()
@@ -357,7 +357,7 @@ class CardNestBackupDeviceTest {
             }
         }
         val host = context.applicationContext as CardNestBackupApplication
-        val owner = Activity()
+        val owner = withContext(Dispatchers.Main) { Activity() }
         try {
             val original = checkNotNull(host.authorize(owner, "cardnest-test", ""))
             val dispatched = CountDownLatch(1)
