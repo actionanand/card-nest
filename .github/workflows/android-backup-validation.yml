@@ -92,7 +92,7 @@ jobs:
           NG_BUILD_MAX_WORKERS: '2'
         run: |
           runner="$RUNNER_TEMP/cardnest-vitest.mjs"
-          printf '%s\\n' 'export default { test: { maxWorkers: 2, testTimeout: 15000 } };' > "$runner"
+          printf '%s\n' 'export default { test: { maxWorkers: 2, testTimeout: 15000 } };' > "$runner"
           npm test -- --watch=false --runner-config "$runner"
           npm run lint
       - name: Compile and test both Android variants
