@@ -20,6 +20,11 @@ const expected = [
   'POST_NOTIFICATIONS',
   'USE_BIOMETRIC',
   'USE_FINGERPRINT',
+  // Maven Dropbox Sync 1.6.1 declares these for WorkManager network constraints
+  // and foreground data transfers. The compiled APK still uses an exact allowlist.
+  'ACCESS_NETWORK_STATE',
+  'FOREGROUND_SERVICE',
+  'FOREGROUND_SERVICE_DATA_SYNC',
 ].map((name) => `android.permission.${name}`);
 expected.push('com.actionanand.cardnest.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION');
 assert.deepEqual(
@@ -43,6 +48,8 @@ for (const marker of [
 ])
   assert.ok(manifest.includes(marker), `Missing compiled native entry point: ${marker}`);
 console.log(
-  'PASS compiled isolated debug APK: identity, label, version, 9 justified permissions, protected SMS/job entry points.',
+  'PASS compiled isolated debug APK: identity, label, version, ' +
+    expected.length +
+    ' justified permissions, protected SMS/job entry points.',
 );
 console.log(actual.join('\n'));

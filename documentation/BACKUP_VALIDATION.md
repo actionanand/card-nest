@@ -36,13 +36,23 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 - The pinned upstream Angular release `c087933ecd4f6090e16b617670ca3cd667956007` passed all six native document-lifecycle checks, file staging, process-death, concurrent ownership and orphan recovery.
 - The Android JVM run passed 182 tests across ten suites. Debug, Android instrumentation and minified unsigned release builds compiled. Android debug lint had no errors. Gradle verified the exact Maven 1.6.1 artifacts on both native bridges.
 - Desktop and mobile Chromium saved and restored authenticated compressed .bkcn files through the published UI. Both scoped AXE runs passed. The web build and browser smoke test excluded Android SMS navigation, controls and native integrations.
-- The configuration suite and synthetic SMS fixture checks passed.
+- The configuration suite and synthetic SMS fixture checks passed. The SMS test APK's exact manifest allowlist accounts for the Maven 1.6.1 network state and foreground data-transfer permissions.
 
 - All five CardNest instrumentation tests passed on API 35. They include the captured-generation regression, wallet limit and category reconciliation, and encrypted Manual and native Dropbox cross-restore through the local demonstration provider.
 - API 35 WebView 124 returned from a cancelled system document picker, saved and restored an encrypted Android archive, and restored a browser-generated archive through the system picker. CardNest reloaded after both confirmed replacements.
 - On API 35 the genuine Android fingerprint prompt authenticated Manual Backup reset. Cancelling kept the password dialog closed. An expired proof did not change the credential, and fresh authentication completed the reset.
 
 ## Interoperability and capacity
+
+The API 35 headless round trips restored 10,000 synthetic transactions in each case. The test verifies the full decoded SHA-256, individual receipt hashes and deletion of the host's staged review. Peak staging includes the fixture's simultaneous test copies. Java heap and WebView renderer memory were outside these native measurements.
+
+| Fixture | Portable bytes | Encrypted bytes | Backup / restore | Peak app PSS |   Peak test staging | Receipts |
+| ------- | -------------: | --------------: | ---------------- | -----------: | ------------------: | -------: |
+| 64 MiB  |     67,551,132 |      48,458,719 | 24.8 / 16.1 s    |  161,414 KiB |   414,682,135 bytes |      670 |
+| 129 MiB |    137,446,066 |     100,787,289 | 42.4 / 32.2 s    |  228,065 KiB |   850,675,847 bytes |    1,394 |
+| 192 MiB |    205,301,449 |     151,588,296 | 72.2 / 48.3 s    |  295,897 KiB | 1,260,754,000 bytes |    2,097 |
+
+The synthetic browser and Android picker archives decoded to the same 7,341-byte SQLite payload across all 45 tables. Both published codecs authenticated the payload.
 
 A local synthetic Dropbox provider can exercise the native adapter without using a live account. Live Dropbox, supported API 26 WebView, physical device and production-signed upgrade results require separate evidence.
 
