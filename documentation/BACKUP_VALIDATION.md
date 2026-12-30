@@ -1,4 +1,26 @@
-# CardNest Backup UI Suite 22.3.3 validation
+# CardNest Backup UI Suite validation
+
+## 22.3.4 upgrade
+
+The upgrade starts at commit `1ce7d8fec91a8a6c4f599bab90cfd63bf93df6c7` and uses only `@ng-ar/backup-ui@22.3.4` as a direct Backup Suite dependency. npm resolves Backup Core, Manual Backup and Dropbox Sync transitively at 22.3.4. CardNest 1.3.0 keeps Android minimum SDK 26, compile and target SDK 36, and the existing combined zoneless panel.
+
+The four official npm registry archives match the reviewed upstream manifest. The npm website README metadata mismatch is tracked separately from archive integrity. Each downloaded archive contains its package README. Both published Capacitor bridges declare Maven Central 1.6.2. The CardNest verifier checks both bridges' debug and release compile classpaths, the app's debug and release runtime classpaths, and the original Maven artifacts below.
+
+| Release archive                  | SHA-256                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `ng-ar-backup-core-22.3.4.tgz`   | `cfb1b29a1d074239f46cb27fbb356c47843a728c665b3e461953c4c3f1d94961` |
+| `ng-ar-backup-ui-22.3.4.tgz`     | `a56295bc2cb89c75481db674123b0ca87500bdde379bf599f5178fd31b7fead4` |
+| `ng-ar-dropbox-sync-22.3.4.tgz`  | `2a83a08e9b28f3b9ac2785edede11b68e4e28471a643f9272a714e1d656999b4` |
+| `ng-ar-manual-backup-22.3.4.tgz` | `7438adfda770d9cb1d63593dccab60b551aa74181ad29b9b2ad0e6410724180b` |
+| `dropbox-sync-1.6.2.aar`         | `ce19f30113c00dad58893ddd789dd3bc2842264ca17ab0b203aca746bbd30eaf` |
+| `sync-core-1.6.2.jar`            | `a36ec2e91659f847270d6f2e58f6fe31724fd9f8962dfc7cc2874d8860f13fa2` |
+| `sync-crypto-1.6.2.jar`          | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` |
+
+The clean Linux install and registry audit verified 823 signatures and 233 attestations. The initial upgrade run passed all 1,259 Angular tests across 76 suites and Angular lint. The CardNest Android and SMS workflows cover the upgrade branch.
+
+The upstream 22.3.4 fixture passed all six document-lifecycle cases, recovered waiting-notification reconciliation and dismissal, host authorization retirement, interrupted-transfer recovery and WorkManager execution with synthetic data. Maven 1.6.2 owns the waiting-notification observer and its backoff. CardNest keeps its existing host authorization and SQLite responsibilities. [Pinned upstream fixture run](https://github.com/actionanand/angular-lib-demo/actions/runs/52816446748), [Maven release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.2).
+
+## Historical 22.3.3 and Maven 1.6.1 evidence
 
 CardNest 1.3.0 uses npm Backup UI Suite 22.3.3 and Maven Central 1.6.1. The SMS re-approval fix starts from reviewed commit `dbc556dc58a0153cbf89e73d9f06d1d45f6f07b8`. The production minimum remains API 26, with compile and target SDK 36. The isolated application is `com.actionanand.cardnest.app.backupvalidation`, versionCode 55. It has a private database, separate backup namespace and Dropbox disabled. The production Dropbox flag remains disabled.
 

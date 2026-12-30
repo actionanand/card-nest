@@ -20,7 +20,7 @@ const expected = [
   'POST_NOTIFICATIONS',
   'USE_BIOMETRIC',
   'USE_FINGERPRINT',
-  // Maven Dropbox Sync 1.6.1 declares these for WorkManager network constraints
+  // Maven Dropbox Sync declares these for WorkManager network constraints
   // and foreground data transfers. The compiled APK still uses an exact allowlist.
   'ACCESS_NETWORK_STATE',
   'FOREGROUND_SERVICE',

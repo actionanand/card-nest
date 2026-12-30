@@ -4,8 +4,9 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 gradle.projectsEvaluated {
     rootProject.tasks.register('verifyBackupMaven') {
         doLast {
+            def version = '1.6.2'
             def expected = [
-                'dropbox-sync': 'b26ea6ee9bef1bab1365c61ee3ea7ca4890815110318932117e1d2c1f200e653',
+                'dropbox-sync': 'ce19f30113c00dad58893ddd789dd3bc2842264ca17ab0b203aca746bbd30eaf',
                 'sync-core': 'a36ec2e91659f847270d6f2e58f6fe31724fd9f8962dfc7cc2874d8860f13fa2',
                 'sync-crypto': '3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860',
             ]
@@ -24,7 +25,7 @@ gradle.projectsEvaluated {
                     def required = path == ':app' ? expected.keySet().toList() : ['dropbox-sync', 'sync-core']
                     assert modules.collect { it.module }.sort() == required.sort()
                     modules.each { id ->
-                        assert id.version == '1.6.1'
+                        assert id.version == version
                         println("$path $name => $id")
                     }
                 }
@@ -34,7 +35,7 @@ gradle.projectsEvaluated {
             expected.each { module, hash ->
                 def suffix = module == 'dropbox-sync' ? 'aar' : 'jar'
                 def group = 'io.github.actionanand.ar'
-                def dependency = application.dependencies.create("$group:$module:1.6.1@$suffix")
+                def dependency = application.dependencies.create("$group:$module:$version@$suffix")
                 def binary = application.configurations.detachedConfiguration(dependency)
                 binary.transitive = false
                 def artifact = binary.singleFile

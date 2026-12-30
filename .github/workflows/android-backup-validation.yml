@@ -2,7 +2,7 @@ name: Isolated Android Backup Validation
 
 on:
   push:
-    branches: [main, main-github, main-android, feature/backup-ui-22-3-3]
+    branches: [main, main-github, main-android, feature/backup-ui-22-3-3, feature/backup-ui-22-3-4]
     paths:
       - '.github/workflows/android-backup-validation.yml'
       - '.nvmrc'
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: actionanand/angular-lib-demo
-          ref: c087933ecd4f6090e16b617670ca3cd667956007
+          ref: 834036355e00be7a8fc24a20b70c9a0d35823a8c
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:

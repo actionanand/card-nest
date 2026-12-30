@@ -1,12 +1,12 @@
 # CardNest Backup & Restore
 
-Open **Settings → Backup & data → Backup & Restore** in the browser or on Android. CardNest uses one zoneless Angular panel from the published Backup UI Suite. Install it with `npm install --save-exact @ng-ar/backup-ui@22.3.3` when updating the dependency. Use `npm ci` to install the committed dependency tree.
+Open **Settings → Backup & data → Backup & Restore** in the browser or on Android. CardNest uses one zoneless Angular panel from the published Backup UI Suite. Install it with `npm install --save-exact @ng-ar/backup-ui@22.3.4` when updating the dependency. Use `npm ci` to install the committed dependency tree. Use Manual Backup to save or restore an encrypted file. Use Dropbox Sync for backup history and scheduling when Dropbox is configured. The combined panel keeps the two backup credentials separate.
 
 | Layer          | Published dependency                                                                                            |
 | -------------- | --------------------------------------------------------------------------------------------------------------- |
-| Direct npm     | `@ng-ar/backup-ui@22.3.3`                                                                                       |
-| Transitive npm | `@ng-ar/backup-core`, `@ng-ar/manual-backup` and `@ng-ar/dropbox-sync`, all at `22.3.3`                         |
-| Android        | `io.github.actionanand.ar:dropbox-sync:1.6.1` from Maven Central, with `sync-core` and `sync-crypto` at `1.6.1` |
+| Direct npm     | `@ng-ar/backup-ui@22.3.4`                                                                                       |
+| Transitive npm | `@ng-ar/backup-core`, `@ng-ar/manual-backup` and `@ng-ar/dropbox-sync`, all at `22.3.4`                         |
+| Android        | `io.github.actionanand.ar:dropbox-sync:1.6.2` from Maven Central, with `sync-core` and `sync-crypto` at `1.6.2` |
 
 ## Backup files and passwords
 
@@ -40,6 +40,8 @@ Production Dropbox remains disabled pending authorized live testing. Configure a
 | Hosted pilot and isolated validation | `cardnest-test` | `/cardnest-managed-test-backups` |
 
 The browser uses the exact registered redirect URI. Hosted validation uses `https://actionanand.github.io/card-nest/dropbox/callback`. Local validation can use `http://localhost:3028/dropbox/callback`. Android uses the library manifest's `db-<app-key>` scheme generated at Capacitor sync. Use `npm run configure:dropbox` with the registered App Key in the existing CI environment variable. Never commit credentials or use the production registration in automated tests.
+
+Maven 1.6.2 resumes observing recovered Android waiting notifications after temporary WorkManager or storage failures. It backs off within the original schedule window and stops observing when the notice is dismissed. WorkManager owns backup execution and retries. CardNest uses the existing library notification permission and supplies its host authorization policy. [Native release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.2)
 
 The browser must keep an eligible page open for scheduling. Android registers the host dataset in `Application.onCreate` and uses the library's WorkManager scheduling, network checks and foreground notifications. CardNest retires the active backup grant when security changes or the app locks. The host permits unattended backup when it has verified that no application PIN is stored. A PIN-protected installation can run a scheduled backup only while the native backup grant is current. Failure to read the credential state prevents unattended work. Background restore is disabled. Restore and password reset require a reviewed, authorized foreground session. Default scheduling is manual, with a 03:00 local time and connected network policy. The application retains two matching backups in the configured managed directory.
 

@@ -54,7 +54,7 @@
     "@capacitor/filesystem": "^8.1.2",
     "@capacitor/local-notifications": "^8.2.0",
     "@lucide/angular": "^1.91.0",
-    "@ng-ar/backup-ui": "22.3.3",
+    "@ng-ar/backup-ui": "22.3.4",
     "chart.js": "^4.5.1",
     "jeep-sqlite": "^2.8.0",
     "pdfmake": "^0.3.15",
