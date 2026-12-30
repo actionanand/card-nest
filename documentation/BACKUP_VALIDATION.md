@@ -38,6 +38,9 @@ The published Maven archives must match these SHA-256 values. `verifyBackupMaven
 - Desktop and mobile Chromium saved and restored authenticated compressed .bkcn files through the published UI. Both scoped AXE runs passed. The web build and browser smoke test excluded Android SMS navigation, controls and native integrations.
 - The configuration suite and synthetic SMS fixture checks passed.
 
+- All five CardNest instrumentation tests passed on API 35. They include the captured-generation regression, wallet limit and category reconciliation, and encrypted Manual and native Dropbox cross-restore through the local demonstration provider.
+- API 35 WebView 124 returned from a cancelled system document picker, saved and restored an encrypted Android archive, and restored a browser-generated archive through the system picker. CardNest reloaded after both confirmed replacements.
+
 ## Interoperability and capacity
 
 A local synthetic Dropbox provider can exercise the native adapter without using a live account. Live Dropbox, supported API 26 WebView, physical device and production-signed upgrade results require separate evidence.
