@@ -332,6 +332,59 @@ class SmsTransactionParserTest {
       }
   }
 
+  @Test fun fastagWalletCreditsKeepTheirOwnAccountIdentity() {
+    val examples = listOf(
+      "FASTag Alert Rs.300 added to HDFC Bank NETC FASTag account 99900000000001 on 2026-11-10 00:26:02.0." to "00:26:02",
+      "HDFC Bank NETC FASTag ID 99900000000001 credited with INR 300.00 on 2026-11-10 12:30:00." to "12:30"
+    )
+    for ((message, time) in examples) {
+      val sms = parse(message)
+      assertEquals(SmsTransactionParser.Kind.FASTAG_TOPUP, sms.kind)
+      assertEquals(30000L, sms.amountMinor)
+      assertEquals("HDFC Bank", sms.issuer)
+      assertEquals("99900000000001", sms.fastagId)
+      assertEquals("2026-11-10", sms.eventDate)
+      assertEquals(time, sms.eventTime)
+      assertTrue(sms.eventTimeExplicit)
+      assertNull(sms.cardDigits)
+      assertNull(sms.accountDigits)
+      assertNull(sms.counterpartyAccountDigits)
+    }
+  }
+
+  @Test fun tollsCanNameAWalletAccountOrCardWithoutImplyingBankOrCardFunding() {
+    val account = parse("Toll Paid! Rs.76.00 debited from HDFC Bank FASTag A/c 99900000000001 at Synthetic Toll Plaza on 2026-11-10 12:31:00.")
+    val card = parse("HDFC Bank NETC FASTag card 99900000000002 was debited INR 45.00 at Fictional Toll Plaza on 2026-11-10 12:32:00. Wallet Balance: INR 100.00")
+    assertEquals(SmsTransactionParser.Kind.FASTAG_TOLL, account.kind)
+    assertEquals("Synthetic Toll Plaza", account.merchant)
+    assertEquals("99900000000001", account.fastagId)
+    assertEquals(7600L, account.amountMinor)
+    assertNull(account.accountDigits)
+    assertEquals(SmsTransactionParser.Kind.FASTAG_TOLL, card.kind)
+    assertEquals("Fictional Toll Plaza", card.merchant)
+    assertEquals("99900000000002", card.fastagId)
+    assertEquals(4500L, card.amountMinor)
+    assertEquals(10000L, card.reportedBalanceMinor)
+    assertNull(card.cardDigits)
+    val bank = parse("HDFC Bank A/c XX1234 is debited INR 293.91 towards NETC FASTag account 99900000000001 recharge on 10-11-2026.")
+    assertEquals(SmsTransactionParser.Kind.BANK_DEBIT, bank.kind)
+    assertEquals("234", bank.accountDigits)
+    assertNull(bank.fastagId)
+  }
+
+  @Test fun failedCancelledAndPromotionalFastagAlertsAreNotFinancialEvents() {
+    val messages = listOf(
+      "Failed: FASTag Alert Rs.300 added to HDFC Bank NETC FASTag account 99900000000001.",
+      "FASTag recharge order has been cancelled. Rs.300 added to HDFC Bank FASTag account 99900000000001.",
+      "HDFC Bank FASTag wallet can be recharged with INR 300 to get a special reward.",
+      "Get INR 300 credited to your HDFC Bank FASTag wallet.",
+      "Recharge reminder: HDFC Bank FASTag wallet needs INR 300. Recharge before your next trip.",
+      "Annual Pass Trip! Vehicle TN00ZZ0001 crossed Synthetic Toll Plaza on 2026-11-10 11:12:57.0 Remaining Trips: 0 - HDFC Bank FASTag!"
+    )
+    for (message in messages)
+      assertNull(SmsTransactionParser.parse(message, received))
+  }
+
   @Test fun fastagTollIsNotWalletBalance() {
     val a = parse("Toll Paid! Rs.76.0 for KA01AB1234 At Sample Plaza On 2026-08-07 13:57:10 Wallet Bal: Rs.830.00 HDFC Bank")
     assertEquals(SmsTransactionParser.Kind.FASTAG_TOLL, a.kind)

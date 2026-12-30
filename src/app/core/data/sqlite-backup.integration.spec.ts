@@ -988,13 +988,13 @@ describe('Durable first-run data, additive read migration and private portable b
     },
   );
   it.each([
-    { debit: 29391, credit: 30000, first: 'debit', funding: 'card' },
-    { debit: 33000, credit: 30000, first: 'credit', funding: 'bank' },
-    { debit: 30000, credit: 30000, first: 'debit', funding: 'card' },
-    { debit: 30000, credit: 35000, first: 'credit', funding: 'card' },
+    { debit: 29391, credit: 30000, first: 'debit', funding: 'card', restore: true },
+    { debit: 33000, credit: 30000, first: 'credit', funding: 'bank', restore: false },
+    { debit: 30000, credit: 30000, first: 'debit', funding: 'card', restore: false },
+    { debit: 30000, credit: 35000, first: 'credit', funding: 'card', restore: false },
   ] as const)(
     'reconciles FASTag SMS $funding funding of $debit and wallet credit of $credit ($first first)',
-    async ({ debit, credit, first, funding }) => {
+    async ({ debit, credit, first, funding, restore }) => {
       await database.initialise();
       const store = TestBed.inject(CardNestStore);
       await store.initialisePreferences();
@@ -1017,6 +1017,9 @@ describe('Durable first-run data, additive read migration and private portable b
       };
       await wallets.saveFastagWallet(fastagSource);
       const wallet = wallets.fastagWallets()[0];
+      const beforeLoads = restore
+        ? await readBackupSnapshot(database, new AbortController().signal)
+        : null;
       const review = TestBed.inject(SmsReviewService);
       vi.spyOn(review, 'refresh').mockResolvedValue();
 
@@ -1032,7 +1035,7 @@ describe('Durable first-run data, additive read migration and private portable b
         const item: SmsEvidence = {
           id: fingerprint.repeat(64),
           providerId: 'synthetic-' + fingerprint,
-          parserVersion: 5,
+          parserVersion: 6,
           kind,
           amountMinor,
           currency: 'INR',
@@ -1062,9 +1065,9 @@ describe('Durable first-run data, additive read migration and private portable b
       const creditIdentity = { issuer: fastagSource.institution, fastagId: fastagSource.fastagId };
       const creditCandidate = await stageCandidate('b', 'FASTAG_TOPUP', credit, creditIdentity);
       const walletLoading = { walletId: wallet.id, loadedAmountMinor: credit };
-      const approveDebit = (existingId = '') =>
+      const approveDebit = (existingId = '', candidate = debitCandidate) =>
         funding === 'bank'
-          ? review.approveBank(debitCandidate, {
+          ? review.approveBank(candidate, {
               purpose: 'WALLET_LOADING',
               sourceId,
               amountMinor: debit,
@@ -1075,7 +1078,7 @@ describe('Durable first-run data, additive read migration and private portable b
               walletLoadingApproved: true,
             })
           : review.approve(
-              debitCandidate,
+              candidate,
               sourceId,
               debit,
               'CRED_FASTAG',
@@ -1086,8 +1089,17 @@ describe('Durable first-run data, additive read migration and private portable b
               0,
               { walletLoading, walletLoadingApproved: true },
             );
-      const approveCredit = (existingId = '', candidate = creditCandidate) =>
-        review.approveFastagTopup(candidate, fastagSource.id, sourceId, debit, true, existingId);
+      const approveCredit = (existingId = '', candidate = creditCandidate, allowSeparate = false) =>
+        review.approveFastagTopup(
+          candidate,
+          fastagSource.id,
+          sourceId,
+          debit,
+          true,
+          existingId,
+          false,
+          allowSeparate,
+        );
       const approveFirst = first === 'debit' ? approveDebit : approveCredit;
       const approveSecond = first === 'debit' ? approveCredit : approveDebit;
 
@@ -1104,7 +1116,7 @@ describe('Durable first-run data, additive read migration and private portable b
       ]);
       await database.run('DROP TRIGGER fail_sms_fastag_audit');
 
-      await approveFirst();
+      await Promise.all([approveFirst(), approveFirst()]);
       const [transaction] = await database.query<{ id: string; amount_minor: number }>(
         'SELECT id,amount_minor FROM card_transactions',
       );
@@ -1119,9 +1131,40 @@ describe('Durable first-run data, additive read migration and private portable b
       await approveFirst();
       await approveSecond(transactionId);
       const duplicateCredit = await stageCandidate('c', 'FASTAG_TOPUP', credit, creditIdentity);
-      await expect(approveCredit(transactionId, duplicateCredit)).rejects.toThrow(
+      await expect(approveCredit('', duplicateCredit, true)).rejects.toThrow(
         'This FASTag credit is already linked',
       );
+      const laterCredit = await stageCandidate('d', 'FASTAG_TOPUP', credit, {
+        ...creditIdentity,
+        eventAt: eventDate + 'T06:35:04Z',
+        eventTime: '12:05:04',
+      });
+      const laterDebit = await stageCandidate('e', debitCandidate.kind, debit, {
+        issuer: debitCandidate.item?.issuer,
+        accountDigits: debitCandidate.item?.accountDigits,
+        cardDigits: debitCandidate.item?.cardDigits,
+        direction: debitCandidate.item?.direction,
+        merchant: debitCandidate.item?.merchant,
+        eventAt: eventDate + 'T06:35:00Z',
+        eventTime: '12:05:00',
+      });
+      const claims = await Promise.allSettled([
+        approveCredit(transactionId, laterCredit),
+        approveDebit(transactionId, laterDebit),
+      ]);
+      expect(claims).toMatchObject([
+        {
+          status: 'rejected',
+          reason: { message: 'This funding debit is already linked to another FASTag credit.' },
+        },
+        { status: 'rejected', reason: { message: expect.stringMatching(/already linked/) } },
+      ]);
+      expect(
+        rows('SELECT state FROM sms_candidates WHERE id IN (?, ?) ORDER BY id', [
+          laterCredit.id,
+          laterDebit.id,
+        ]),
+      ).toEqual([{ state: 'PENDING' }, { state: 'PENDING' }]);
       expect(rows('SELECT id,amount_minor FROM card_transactions')).toEqual([transaction]);
       expect(rows('SELECT target_id FROM sms_reconciliation ORDER BY candidate_id')).toEqual([
         { target_id: transactionId },
@@ -1146,17 +1189,68 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(wallets.balances().get(wallet.id)).toBe(credit);
       expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit);
 
+      // A later recharge of the same amount can fund a separate load once explicitly confirmed.
+      await expect(approveCredit('', laterCredit)).rejects.toThrow(/possible existing/i);
+      await Promise.all([
+        approveCredit('', laterCredit, true),
+        approveCredit('', laterCredit, true),
+      ]);
+      const [laterLoad] = await database.query<{ target_id: string }>(
+        'SELECT target_id FROM sms_reconciliation WHERE candidate_id=?',
+        [laterCredit.id],
+      );
+      expect(laterLoad.target_id).not.toBe(transactionId);
+      await approveDebit(laterLoad.target_id, laterDebit);
+      expect(
+        rows('SELECT candidate_id,target_id FROM sms_reconciliation ORDER BY candidate_id'),
+      ).toEqual([
+        { candidate_id: debitCandidate.id, target_id: transactionId },
+        { candidate_id: creditCandidate.id, target_id: transactionId },
+        { candidate_id: laterCredit.id, target_id: laterLoad.target_id },
+        { candidate_id: laterDebit.id, target_id: laterLoad.target_id },
+      ]);
+      expect(count('card_transactions')).toBe(2);
+      expect(count('consumer_wallet_events')).toBe(2);
+      expect(wallets.balances().get(wallet.id)).toBe(credit * 2);
+      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit * 2);
+
       await recordApprovedWalletPurchase(wallets, {
         id: 'synthetic-toll-after-sms-load',
         walletId: wallet.id,
         amountMinor: 10000,
         eventDate,
-        eventTime: '12:01:00',
+        eventTime: '12:06:00',
         categoryId: 'other',
         merchant: 'Synthetic toll plaza',
       });
-      expect(wallets.balances().get(wallet.id)).toBe(credit - 10000);
-      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit);
+      expect(wallets.balances().get(wallet.id)).toBe(credit * 2 - 10000);
+      expect(sumConsolidatedSpending(store.consolidatedSpending())).toBe(debit * 2);
+
+      if (beforeLoads) {
+        const originalAuditIds = rows(
+          'SELECT id,candidate_id FROM sms_reconciliation ORDER BY candidate_id',
+        );
+        await replaceBackupFixture(database, beforeLoads.json);
+        expect(count('card_transactions')).toBe(0);
+        expect(count('consumer_wallet_events')).toBe(0);
+        expect(
+          rows("SELECT target_id FROM sms_reconciliation WHERE decision='RESTORE_REVIEW_REQUIRED'"),
+        ).toEqual(Array.from({ length: 4 }, () => ({ target_id: null })));
+        await approveFirst();
+        await approveSecond(transactionId);
+        expect(
+          rows('SELECT id,candidate_id FROM sms_reconciliation ORDER BY candidate_id'),
+        ).toEqual(originalAuditIds);
+        expect(
+          rows(
+            'SELECT target_id FROM sms_reconciliation WHERE target_id IS NOT NULL ORDER BY candidate_id',
+          ),
+        ).toEqual([{ target_id: transactionId }, { target_id: transactionId }]);
+        expect(count('card_transactions')).toBe(1);
+        expect(count('consumer_wallet_events')).toBe(1);
+        await wallets.reloadFinancialHistory();
+        expect(wallets.balances().get(wallet.id)).toBe(credit);
+      }
       expect(rows('PRAGMA foreign_key_check')).toEqual([]);
     },
   );

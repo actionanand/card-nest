@@ -182,6 +182,12 @@ interface NativeSms {
   }): Promise<{ items: unknown[] }>;
 }
 const native = registerPlugin<NativeSms>('CardNestSms');
+const FASTAG_FUNDING_DECISION = 'FASTAG_TOPUP_FUNDED:';
+const FASTAG_CREDIT_BINDING =
+  "c.kind='FASTAG_TOPUP' AND EXISTS (SELECT 1 FROM sms_reconciliation r " +
+  "WHERE r.candidate_id=c.id AND r.target_id=c.transaction_id AND r.decision GLOB '" +
+  FASTAG_FUNDING_DECISION +
+  "*')";
 
 export interface SmsDismissal {
   readonly id: string;
@@ -219,6 +225,7 @@ export class SmsReviewService {
   readonly lock = inject(AppLockService);
   readonly status = signal<ScanStatus | null>(null);
   readonly candidates = signal<readonly SmsCandidate[]>([]);
+  readonly fastagCreditDebitIds = signal<ReadonlySet<string>>(new Set());
   readonly busy = signal(false);
   readonly reconciling = signal(false);
   readonly verificationFailed = signal(false);
@@ -593,6 +600,7 @@ export class SmsReviewService {
       } catch (error) {
         if (revision === this.refreshRevision) {
           this.candidates.set([]);
+          this.fastagCreditDebitIds.set(new Set());
           this.verificationFailed.set(true);
         }
         throw error;
@@ -700,7 +708,17 @@ export class SmsReviewService {
       ...values,
       this.reviewPage() * 200,
     ]);
+    const creditBindings = rows.some((row) => row.kind === 'FASTAG_TOPUP')
+      ? await this.database.query<{ transaction_id: string }>(
+          'SELECT DISTINCT c.transaction_id FROM sms_candidates c ' +
+            "WHERE c.state IN ('IMPORTED','MATCHED_EXISTING') AND " +
+            FASTAG_CREDIT_BINDING,
+        )
+      : [];
     if (revision !== this.refreshRevision || this.lock.locked() || !this.lock.foreground()) return;
+    this.fastagCreditDebitIds.set(
+      new Set(creditBindings.map(({ transaction_id }) => transaction_id)),
+    );
     this.candidates.set(
       rows.map((r) => ({
         id: r.id,
@@ -877,6 +895,24 @@ export class SmsReviewService {
   ): Promise<void> {
     this.assertUnlocked();
     const { targetId, table, decision, at } = reconciliation;
+    if (table === 'card_transactions') {
+      // A load has one debit notice and, when available, one independently confirmed FASTag credit.
+      const isFastagCredit = decision.startsWith(FASTAG_FUNDING_DECISION);
+      const [claimed] = await tx.query<{ id: string }>(
+        'SELECT c.id FROM consumer_wallet_events load JOIN sms_candidates c ON c.transaction_id=load.source_transaction_id ' +
+          "WHERE load.event_type='FUNDED_LOAD' AND load.source_transaction_id=? AND c.id<>? " +
+          "AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND (" +
+          FASTAG_CREDIT_BINDING +
+          ')=? LIMIT 1',
+        [targetId, candidateId, isFastagCredit ? 1 : 0],
+      );
+      if (claimed)
+        throw new Error(
+          isFastagCredit
+            ? 'This funding debit is already linked to another FASTag credit.'
+            : 'This wallet load is already linked to another funding debit message.',
+        );
+    }
     const updated = await tx.run(
       'UPDATE sms_candidates SET state=?,transaction_id=?,decision=?,updated_at=?,read_at=COALESCE(read_at,?) ' +
         "WHERE id=? AND state IN ('PENDING','DEFERRED') AND transaction_id IS NULL",
@@ -1505,7 +1541,7 @@ export class SmsReviewService {
         (!fundingSource || fundingSource.kind !== 'DEBIT' || fundingSource.archived)
       )
         throw new Error('Choose an active Bank/UPI source or credit card.');
-      const decisionPrefix = `FASTAG_TOPUP_FUNDED:${fastag.id}:`;
+      const decisionPrefix = FASTAG_FUNDING_DECISION + fastag.id + ':';
       const decision = decisionPrefix + fundingSourceId;
       if (parsed.eventTimeExplicit) {
         const [sameCredit] = await tx.query<{ id: string }>(
@@ -2708,8 +2744,9 @@ export class SmsReviewService {
       const assertUnclaimed = async (transactionId: string, allowFastagCredit = false) => {
         const [claimed] = await tx.query<{ id: string }>(
           "SELECT c.id FROM sms_candidates c WHERE c.transaction_id=? AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND c.id<>? " +
-            "AND NOT (?=1 AND c.kind='FASTAG_TOPUP' AND EXISTS (SELECT 1 FROM sms_reconciliation r " +
-            "WHERE r.candidate_id=c.id AND r.target_id=c.transaction_id AND r.decision GLOB 'FASTAG_TOPUP_FUNDED:*'))",
+            'AND NOT (?=1 AND ' +
+            FASTAG_CREDIT_BINDING +
+            ')',
           [transactionId, item.id, allowFastagCredit ? 1 : 0],
         );
         if (claimed) throw new Error('That entry is already linked to another message.');

@@ -11,7 +11,7 @@ import java.util.Locale
 
 /** Offline discovery only. A result is evidence, never permission to write money. */
 object SmsTransactionParser {
-  const val PARSER_VERSION = 5
+  const val PARSER_VERSION = 6
   enum class Kind {
     PURCHASE, BANK_DEBIT, BANK_CREDIT, BANK_TRANSFER, CARD_PAYMENT_RECEIVED, PAYMENT_INITIATED,
     CASHBACK, REFUND, PLUXEE_TOPUP, PLUXEE_PURCHASE, PLUXEE_FEE, FASTAG_TOLL, FASTAG_TOPUP,
@@ -72,6 +72,7 @@ object SmsTransactionParser {
   private const val MONEY = "(?:₹|\\bINR|\\bRs\\.?)[\\s:.]*(?:Dr\\.?\\s*)?"
   private const val ACCOUNT_TOKEN = "[0-9xX*•●×](?:[0-9xX*•●× -]{1,60}[0-9xX*•●×])?"
   private const val ACCOUNT_MENTION = "\\b(?:acct|acc|a/c|account)\\s*(?:no\\.?\\s*)?($ACCOUNT_TOKEN)\\b"
+  private const val VEHICLE_NUMBER = "\\b[A-Z]{2}\\s?[0-9]{1,2}\\s?[A-Z]{1,3}\\s?[0-9]{4}\\b"
   private val money = rx(MONEY + NUMBER)
   private fun minor(s: String?): Long? = try {
     s?.replace(",", "")?.let { BigDecimal(it).movePointRight(2).longValueExact() }
@@ -99,21 +100,35 @@ object SmsTransactionParser {
     if (has("\\b(otp|one.time.password|verification code|login code)\\b")) return null
     if (has("not been used|has not been used|reward points|exclusive offer|cashback offer")) return null
     val meal = has("pluxee|sodexo")
-    val bank = has("\\b(acct|acc|account|a/c)\\b")
-    val card = !meal && has("card") && !has("debit card")
     if (has("\\bannual pass\\b") && has("\\b(?:crossed|remaining trips)\\b")) return null
-    // A card purchase or bank debit can name a FASTag merchant. A wallet alert has
-    // its own FASTag identity or an explicit toll-paid heading.
-    val tag = !card && !bank && has(
-      "\\b(?:netc\\s+fastag|fastag\\s+(?:alert|wallet|id|[0-9]{6,32})|toll paid)\\b|^fastag\\b"
+    val wallet = "\\b(?:NETC\\s+)?FASTag\\b(?:\\s+(?:wallet(?:\\s+account)?|a/c|acct|account|card|id)\\b)?"
+    val walletSubject = "$wallet(?:\\s*[:#]?\\s*([0-9]{6,32})\\b)?(?:\\s+for\\s+(?:vehicle\\s+)?$VEHICLE_NUMBER)?"
+    val walletMentions = rx(walletSubject).findAll(flat).toList()
+    val nonWalletText = rx(walletSubject).replace(flat, " ")
+    val bank = rx("\\b(acct|acc|account|a/c)\\b").containsMatchIn(nonWalletText)
+    val card = !meal && rx("card").containsMatchIn(nonWalletText) &&
+      !rx("debit card").containsMatchIn(nonWalletText)
+    val providerWords = "(?:(?!(?:for|via|using|from|towards)\\b)[a-z][a-z0-9.&-]*\\s+){0,4}"
+    val walletParty = "$providerWords$wallet"
+    val completed = "(?:(?:is|was|has been)\\s+)?(?:successfully\\s+)?"
+    val walletCredit = (
+      has("$walletSubject\\s+$completed(?:credited|recharged|loaded|topped up)\\s+(?:with\\s+)?$MONEY$NUMBER") ||
+      has("$MONEY$NUMBER\\s+$completed(?:added|credited|loaded|deposited)\\s+(?:to|in|into|onto)\\s+$walletParty")
+    ) && !has("\\b(?:get|earn|receive|save)\\s+$MONEY$NUMBER")
+    val walletToll = has("\\b(?:toll|plaza)\\b") && (
+      has("\\b(?:debited|deducted|charged)\\s+from\\s+$walletParty") ||
+      has("$walletSubject\\s+$completed(?:debited|deducted|charged)\\s+(?:(?:with|by|for)\\s+)?$MONEY$NUMBER")
     )
+    val tollReceipt = has("^\\s*(?:$walletParty\\s*(?:alert)?\\s*[:!.-]?\\s*)?toll\\s+paid(?:\\s*[!:.]|\\s+$MONEY)") ||
+      (walletMentions.isNotEmpty() && has("^paid\\s*:\\s*$MONEY$NUMBER") && has("\\bat\\s*:"))
     val pixelPurchase = card && has("$MONEY$NUMBER\\s+used\\s+on\\s+hdfc\\s+bank\\s+pixel\\s+card\\s+at\\s+\\S")
     val hdfcUpiCard = has("\\btxn\\s+$MONEY$NUMBER\\s+on\\s+hdfc\\s+bank\\s+card\\s+[0-9]{4}\\s+at\\s+\\S+\\s+by\\s+upi\\s+[0-9]{9,30}\\s+on\\s+[0-9]{1,2}-[0-9]{1,2}(?:-[0-9]{2,4})?\\b")
     val debit = has("\\b(spent|debited|charged|sent|toll paid)\\b|\\bpaid:") || has("transaction of.+was made using|thank you for using.+card")
     val credit = has("\\b(credited|received)\\b")
     // The primary account is the one addressed as "your" (else the first mention). Its movement is
     // the verb grammatically attached to it, never a verb tied to a payee or counterparty account.
-    val accountMentions = rx(ACCOUNT_MENTION).findAll(flat).toList()
+    val accountMentions = rx(ACCOUNT_MENTION).findAll(flat)
+      .filterNot { account -> walletMentions.any { account.range.first in it.range } }.toList()
     // Direction attached to one account mention: "A/c X is credited" / "credited to A/c X" /
     // "debited from A/c X". "Sent/paid/transferred to A/c X" marks X as the counterparty.
     fun binding(mention: MatchResult): Pair<String?, Boolean> {
@@ -171,7 +186,9 @@ object SmsTransactionParser {
     val purchase = has("\\b(spent|debited|charged)\\b|transaction of.+was made using|thank you for using.+card") || completedCardUse || hdfcUpiCard || pixelPurchase
     val scheduled = card && has("will be (?:charged|debited)|is scheduled to be (?:charged|debited)|standing instruction.{0,60}registered")
     // A failed attempt is not a debit; a reversal remains refund evidence below.
-    if (has("failed|declined|unsuccessful|transaction(?: was| is)? cancelle?d|payment(?: was| is)? cancelle?d|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
+    if (has("failed|declined|unsuccessful|\\b(?:transaction|payment|recharge|toll)(?: (?:attempt|order))?(?: (?:was|is|has been))? cancelle?d\\b|has not been charged|will not be charged") && !has("refunded|reversed|reversal")) return null
+    val externalTollFunding = boundDirection == "DEBIT" ||
+      has("\\b(?:from|using|on|with|by)\\s+$providerWords(?:credit|debit)\\s+card\\b")
     val kind = when {
       has("refunded|refund successful|refund of|reversal|reversed") && (credit || has("refunded|reversed")) -> Kind.REFUND
       scheduled -> Kind.SCHEDULED_CHARGE
@@ -180,8 +197,8 @@ object SmsTransactionParser {
       mealFee -> Kind.PLUXEE_FEE
       meal && mealTopup && !mealDebit -> Kind.PLUXEE_TOPUP
       meal && mealDebit -> Kind.PLUXEE_PURCHASE
-      tag && debit -> Kind.FASTAG_TOLL
-      tag && has("recharged|loaded|credited|topped up|added to.{0,50}fastag") -> Kind.FASTAG_TOPUP
+      walletCredit -> Kind.FASTAG_TOPUP
+      walletToll || (tollReceipt && !externalTollFunding) -> Kind.FASTAG_TOLL
       confirmed -> Kind.CARD_PAYMENT_RECEIVED
       aggregator && has("payment.{0,80}(received|processed)|sent|debited|paid") && !due && !loan -> Kind.PAYMENT_INITIATED
       statement && !purchase && !confirmed && !credit -> Kind.STATEMENT
@@ -199,6 +216,7 @@ object SmsTransactionParser {
       bank && direction == "CREDIT" -> Kind.BANK_CREDIT
       else -> return null
     }
+    val tag = kind == Kind.FASTAG_TOPUP || kind == Kind.FASTAG_TOLL
     if (balanceOnly && kind in setOf(Kind.BANK_DEBIT, Kind.BANK_CREDIT)) return null
     val total = value(flat, "total (?:statement amount|amount due|amt|due)(?: of)?|statement total(?: due)?|total(?: of)?")
     val minimum = value(flat, "min(?:imum)? (?:amount |amt )?due(?: of)?|minimum(?: of)?")
@@ -213,13 +231,13 @@ object SmsTransactionParser {
       matches.firstOrNull()
     }
     if (amount == null || amount <= 0) return null
-    val digits = rx("\\b(?:credit card|card|bobcard)(?:\\s+(?:no\\.?|ending(?: with| in)?))?\\s*(?:\\(\\s*([0-9]{4,5})\\s*\\)|[x*]*\\s*([0-9]{4,5})\\b)")
+    val digits = if (tag) null else rx("\\b(?:credit card|card|bobcard)(?:\\s+(?:no\\.?|ending(?: with| in)?))?\\s*(?:\\(\\s*([0-9]{4,5})\\s*\\)|[x*]*\\s*([0-9]{4,5})\\b)")
       .find(flat)?.let { it.groups[1]?.value ?: it.groups[2]?.value }
       ?: if (meal) rx("\\b(?:meal card|wallet|card)(?:\\s+(?:number|no\\.?|ending(?:\\s+(?:with|in))?))?\\s*[:#-]?\\s*(?:[x*]\\s*)*([0-9]{4})\\b").find(flat)?.groupValues?.get(1) else null
     val accounts = accountMentions.map { it.groupValues[1] }
-    val account = primaryMention?.groupValues?.get(1)
+    val account = if (tag) null else primaryMention?.groupValues?.get(1)
     val primaryIdentifier = accountIdentifier(account)
-    val counterpartyRaw = accounts.firstOrNull { it != account }
+    val counterpartyRaw = if (tag) null else accounts.firstOrNull { it != account }
     val counterpartyIdentifier = accountIdentifier(counterpartyRaw)
     val issuer = listOf("Pluxee" to "pluxee|sodexo", "Axis" to "axis", "ICICI" to "icici",
       "HDFC" to "hdfc", "HSBC" to "hsbc", "PNB" to "pnb", "AMEX" to "amex|american express", "Standard Chartered" to "stanchart|standard chartered",
@@ -227,7 +245,7 @@ object SmsTransactionParser {
       "Yes Bank" to "yes bank|yesbank", "IndusInd Bank" to "indusind",
       "IDBI Bank" to "idbi(?: bank)?")
       .firstOrNull { has(it.second) }?.first?.let { if (tag && it == "HDFC") "HDFC Bank" else it }
-    val fastagId = if (tag) rx("\\b(?:NETC\\s+)?FASTag\\s*(?:ID\\s*)?([0-9]{6,32})\\b").find(flat)?.groupValues?.get(1) else null
+    val fastagId = if (tag) walletMentions.firstNotNullOfOrNull { it.groups[1]?.value } else null
     val ref = rx("\\b(?:UPI\\s*(?:ref(?:erence)?\\s*(?:no\\.?)?)?|RRN|UTR|Ref(?:erence)?\\s*(?:No\\.?|ID)?)\\s*[:#.]?\\s*([A-Z0-9]{9,30})\\b")
       .find(flat)?.groupValues?.get(1)
     val privateFastagMerchant = if (tag)
@@ -277,7 +295,7 @@ object SmsTransactionParser {
       digits, primaryIdentifier?.suffix, issuer, ref, value(flat, if (meal)
         "(?:(?:current\\s+)?meal wallet balance|current balance|(?:avl|available|wallet)\\.?\\s*bal(?:ance)?\\.?)(?:\\s+is)?"
         else "current meal wallet balance is|current balance|(?:avl|available|wallet)\\.?\\s*bal(?:ance)?\\.?|\\bbal(?:ance)?\\b"),
-      if (tag) rx("\\b[A-Z]{2}\\s?[0-9]{1,2}\\s?[A-Z]{1,3}\\s?[0-9]{4}\\b").find(flat)?.value?.replace(" ", "")?.uppercase(Locale.ROOT) else null,
+      if (tag) rx(VEHICLE_NUMBER).find(flat)?.value?.replace(" ", "")?.uppercase(Locale.ROOT) else null,
       eventAt = event.first.toInstant().toString(), receivedAt = receivedAtMillis, dateFallback = event.second,
       availableLimitMinor = value(flat, "(?:avbl?\\.?|avl|available) limit\\s*-?"), statementTotalMinor = total,
       minimumDueMinor = minimum, dueDate = parsedDue,
@@ -293,10 +311,10 @@ object SmsTransactionParser {
       eventTimeExplicit = event.third,
       eventTimeFromReceipt = hdfcDate != null && hdfcDate.groupValues[3].isEmpty(),
       standingInstructionReference = rx("\\bSI Hub Id\\s+([A-Z0-9]{6,40})\\b").find(flat)?.groupValues?.get(1),
-      direction = direction,
+      direction = if (tag) null else direction,
       counterpartyAccountDigits = counterpartyIdentifier?.suffix,
       purposeHint = when {
-        !bank -> null
+        tag || !bank -> null
         kind == Kind.LOAN_DEBIT -> "LOAN_REPAYMENT"
         kind == Kind.PAYMENT_INITIATED -> "CARD_REPAYMENT"
         direction == "DEBIT" && has("credit\\s*card\\s*(?:bill|payment|dues?)|towards.{0,40}\\bcard\\b|\\bbbps\\b") -> "CARD_REPAYMENT"

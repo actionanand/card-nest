@@ -1126,6 +1126,7 @@ export class SmsSyncPage {
     const debit = parseMoneyToMinor(this.editor.controls.fastagDebitAmount.value);
     const date = this.selected()?.item?.eventDate;
     if (!sourceId || !debit || !date) return [];
+    const claimedDebits = this.sync.fastagCreditDebitIds();
     return this.store
       .transactions()
       .filter(
@@ -1138,6 +1139,8 @@ export class SmsSyncPage {
       )
       .map((transaction) => ({
         value: transaction.id,
+        disabled: claimedDebits.has(transaction.id),
+        detail: claimedDebits.has(transaction.id) ? 'Already linked to a FASTag credit' : undefined,
         label: `${transaction.transactionDate} · ${transaction.merchant || transaction.type} · ${this.money(transaction.amountMinor)}`,
       }));
   }

@@ -278,6 +278,28 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(page.fastagFundingSummary()).toContain('300');
     expect(page.fastagFundingSummary()).not.toMatch(/fee|promotional/i);
     expect(page.fastagFundingApproved()).toBe(false);
+    const priorDebit: CardTransaction = {
+      id: 'already-linked-debit',
+      cardId: card.id,
+      type: 'PURCHASE',
+      currencyCode: 'INR',
+      transactionDate: candidate.item!.eventDate,
+      amountMinor: 29391,
+      categoryId: 'other',
+      merchant: 'Synthetic top-up',
+      paymentMethod: 'WALLET_LOADING',
+      attachmentIds: [],
+      createdAt: candidate.eventAt,
+      updatedAt: candidate.eventAt,
+    };
+    store.transactions.set([priorDebit, { ...priorDebit, id: 'available-debit' }]);
+    sync.fastagCreditDebitIds.set(new Set([priorDebit.id]));
+    fixture.detectChanges();
+    expect(page.fastagExistingFundingOptions()).toMatchObject([
+      { value: priorDebit.id, disabled: true, detail: 'Already linked to a FASTag credit' },
+      { value: 'available-debit', disabled: false },
+    ]);
+    expect(fixture.nativeElement.textContent).toContain('I verified this is a separate debit');
     fixture.destroy();
   });
 
@@ -699,6 +721,7 @@ describe('SMS review privacy and explicit approval UI', () => {
   const swipePreference = signal(false);
   const setDurableUiPreference = vi.fn().mockResolvedValue(undefined);
   const sync = {
+    fastagCreditDebitIds: signal<ReadonlySet<string>>(new Set()),
     lock: { locked, foreground },
     candidates,
     status,
@@ -815,6 +838,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     sync.busy.set(false);
     sync.reconciling.set(false);
     sync.verificationFailed.set(false);
+    sync.fastagCreditDebitIds.set(new Set());
     sync.walletHistoryRefreshNeeded.set(false);
     sync.total.set(0);
     sync.reviewPage.set(0);

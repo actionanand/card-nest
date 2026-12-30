@@ -157,7 +157,7 @@ class SmsScanLifecycleTest {
     prefs.edit().putLong("since", day).putLong("retentionSince", 2 * day)
       .putLong("cursorDate", 19 * day).putLong("cursorId", 42)
       .putBoolean("incrementalMore", false).putBoolean("more", false)
-      .putInt("historicalParserVersion", version).commit()
+      .putInt("historicalParserVersion", version - 1).commit()
     SmsScanLifecycle.begin(prefs, false, version, now, rescanHistory = true)
     assertTrue(prefs.getBoolean("historyExplicit", false))
     assertEquals(version, prefs.getInt("historyActiveVersion", 0))
@@ -173,7 +173,16 @@ class SmsScanLifecycleTest {
     assertEquals(9 * day, prefs.getLong("historyCursorDate", 0))
     assertEquals(now, prefs.getLong("historyEnd", 0))
     assertEquals(19 * day, prefs.getLong("cursorDate", 0))
-    assertFalse(SmsScanLifecycle.completePage(prefs, true, version, true, complete, now))
+    val recovered = SmsPageEngine.Message(51, 9 * day + 1,
+      "FASTag Alert Rs.300 added to HDFC Bank NETC FASTag account 99900000000001 on 2026-11-10 00:26:02.0.")
+    val staged = mutableListOf<SmsTransactionParser.Result>()
+    val progress = SmsPageEngine.consume(sequenceOf(recovered), 2, { false },
+      { event, _ -> staged.add(event); true },
+      { date, id -> prefs.edit().putLong("historyCursorDate", date).putLong("historyCursorId", id).commit() })
+    assertEquals(SmsTransactionParser.Kind.FASTAG_TOPUP, staged.single().kind)
+    assertFalse(SmsScanLifecycle.completePage(prefs, true, version, true, progress, now))
+    assertEquals(19 * day, prefs.getLong("cursorDate", 0))
+    assertEquals(42L, prefs.getLong("cursorId", 0))
     assertFalse(prefs.contains("historyExplicit"))
     assertEquals(version, prefs.getInt("historicalParserVersion", 0))
   }

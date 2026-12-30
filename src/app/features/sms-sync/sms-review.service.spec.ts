@@ -2478,6 +2478,43 @@ describe('SMS approved import integrity', () => {
       { read_at: null },
     ]);
   });
+  it('replays parser upgrades without reposting approved evidence or reopening rejected evidence', async () => {
+    const approved = evidence({ parserVersion: 5 });
+    const rejected = evidence({ id: 'b'.repeat(64), parserVersion: 5 });
+    await service.approve(stage(approved), card.id, approved.amountMinor, 'Synthetic purchase');
+    await service.decide(stage(rejected), 'REJECTED');
+    const decisions = () =>
+      rows(
+        'SELECT id,kind,state,transaction_id,decision FROM sms_candidates WHERE id IN (?, ?) ORDER BY id',
+        [approved.id, rejected.id],
+      );
+    const priorDecisions = decisions();
+    const priorAudit = rows('SELECT * FROM sms_reconciliation');
+    const recovered = evidence({
+      id: 'c'.repeat(64),
+      parserVersion: 6,
+      kind: 'FASTAG_TOPUP',
+      cardDigits: undefined,
+      fastagId: '99900000000001',
+      amountMinor: 30000,
+    });
+    const messages = [
+      { ...approved, parserVersion: 6 },
+      { ...rejected, parserVersion: 6 },
+      recovered,
+    ];
+    const stageNative = service as unknown as {
+      stage(items: readonly SmsEvidence[]): Promise<void>;
+    };
+    await stageNative.stage(messages);
+    await stageNative.stage(messages);
+    expect(decisions()).toEqual(priorDecisions);
+    expect(rows('SELECT * FROM sms_reconciliation')).toEqual(priorAudit);
+    expect(count('card_transactions')).toBe(1);
+    expect(rows('SELECT kind,state FROM sms_candidates WHERE id=?', [recovered.id])).toEqual([
+      { kind: 'FASTAG_TOPUP', state: 'PENDING' },
+    ]);
+  });
   it('a recreated service reads persisted flags instead of a session timestamp', async () => {
     const candidate = stage(evidence());
     await service.markRead(candidate.id, true);
