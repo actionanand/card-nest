@@ -1,6 +1,8 @@
+import { encodeBackup } from '@ng-ar/backup-core';
 import { syntheticReceipts } from '../../features/backup/testing/synthetic-receipts';
 import {
   createBackupFixture,
+  readBackupSnapshot,
   replaceBackupFixture,
   restoreBackupFixture,
 } from './backup-fixture.testing';
@@ -275,11 +277,22 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         legacy.createdAt,
         legacy.updatedAt,
       );
-    sql.exec('PRAGMA user_version=13');
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
     try {
-      const backup = await createBackupFixture(database, 'synthetic-hardening-passphrase');
+      const signal = new AbortController().signal;
+      const { json } = await readBackupSnapshot(database, signal);
+      const portable = JSON.parse(json) as { databaseVersion: number };
+      portable.databaseVersion = 13;
+      const limit = 64 * 1024 * 1024;
+      const backup = await encodeBackup(
+        new Blob([JSON.stringify(portable)]),
+        limit,
+        limit,
+        'synthetic-hardening-passphrase',
+        false,
+        signal,
+      );
       await store.disableBankCashTracking();
       await activity.reload();
       expect(count('bank_activity_profiles')).toBe(1);
@@ -288,12 +301,12 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         "CREATE TRIGGER fail_monitor_restore BEFORE INSERT ON bank_activity_events BEGIN SELECT RAISE(ABORT,'monitor restore failure'); END",
       );
       await expect(
-        restoreBackupFixture(database, backup.contents, 'synthetic-hardening-passphrase'),
+        restoreBackupFixture(database, backup, 'synthetic-hardening-passphrase'),
       ).rejects.toThrow('monitor restore failure');
       expect(rows('SELECT * FROM bank_activity_events ORDER BY id')).toEqual(beforeFailure);
       expect(financialState()).toEqual(before);
       sql.exec('DROP TRIGGER fail_monitor_restore');
-      await restoreBackupFixture(database, backup.contents, 'synthetic-hardening-passphrase');
+      await restoreBackupFixture(database, backup, 'synthetic-hardening-passphrase');
       await activity.reload();
       expect(
         activity
@@ -742,7 +755,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     });
     await store.saveManualTransaction(item);
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
@@ -1767,7 +1780,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     );
     expect(stored[0].categoryId).toBe('other');
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -1828,7 +1841,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       false,
     );
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -4300,7 +4313,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     expect([stored(bank.id), stored('source-cash')]).toEqual([950_000, 70_000]);
     expect(count('source_transfers')).toBe(2);
     expect(store.transactions()).toEqual([]);
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     await store.deleteTransfer('deposit');
     expect([balance(bank.id), balance('source-cash')]).toEqual([900_000, 120_000]);
     expect(count('source_transfers')).toBe(1);
@@ -5163,10 +5176,10 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         amountMinor: 5_000,
         balanceEffect: { sourceId: 'source-cash', deltaMinor: 5_000 },
       });
-      expect(restarted.smsSwipeActionsEnabled()).toBe(true);
+      expect(restarted.smsSwipeActionsEnabled()).toBe(false);
       expect(
         rows('SELECT encrypted_value FROM app_preferences WHERE key=?', [SMS_REVIEW_FILTERS_KEY]),
-      ).toEqual([{ encrypted_value: filters }]);
+      ).toEqual([]);
       expect(count('source_transfers')).toBe(before.transfers.length);
       expect(count('source_balance_adjustments')).toBe(before.adjustments.length);
     } finally {
@@ -6137,7 +6150,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       ),
       sources: structuredClone(store.paymentSources()),
     };
-    const plaintext = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const plaintext = (await readBackupSnapshot(database, new AbortController().signal)).json;
     expect(plaintext).not.toContain('Synthetic bank alert');
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('Blob', NodeBlob);
@@ -6448,7 +6461,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     }
     expect(balances()).toEqual([990_000, 20_000, 310_000]);
     expect(count('source_transfers')).toBe(6);
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     await store.deleteTransfer('bank-bank-after');
     await store.deleteTransfer('bank-cash-before');
     expect(balances()).toEqual([1_000_000, 20_000, 300_000]);
@@ -6749,7 +6762,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
     await restarted.initialisePreferences();
     expect(balances()).toEqual(final);
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     for (const move of historical) await restarted.deleteTransfer(move.id);
     store.deleteTransaction('old-buy');
     store.deleteTransaction('old-credit');

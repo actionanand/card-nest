@@ -97,8 +97,20 @@ patch(main + '/res/values/strings.xml', (source) =>
 );
 
 // Use one table allowlist and device credential list in the WebView and native adapters.
-const { BACKUP_TABLES, DEVICE_BACKUP_PREFERENCES } =
-  await import('../src/app/core/data/backup-schema.ts');
+const {
+  BACKUP_TABLES,
+  DEVICE_BACKUP_PREFERENCES,
+  BACKUP_DATASET_EPOCH,
+  BACKUP_FORMAT,
+  BACKUP_FORMAT_VERSION,
+  BACKUP_RECEIPT_HEADER,
+  BACKUP_ROW_CHAR_LIMIT,
+  CLASSIFY_BACKUP_WALLET,
+  LOCAL_BACKUP_PREFERENCE_PREFIX,
+  LOCAL_BACKUP_PREFERENCE_SQL,
+  READ_SMS_BACKUP_STATES,
+  RECONCILE_SPLIT_GROUPS,
+} = await import('../src/app/core/data/backup-schema.ts');
 const migrationImports = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './bank-activity-latest' && context.parentURL?.endsWith('/migrations.ts')) {
@@ -113,6 +125,9 @@ migrationImports.deregister();
 const { INITIAL_DATA_KEY } = await import('../src/app/core/data/app-initialization.ts');
 const { RECONCILE_BANK_ACTIVITY_LATEST } =
   await import('../src/app/core/data/bank-activity-latest.ts');
+const { CATEGORY_CATALOG_SQL, CATEGORY_CONFLICT_STRATEGY } =
+  await import('../src/app/core/data/category-catalog-sql.ts');
+const categories = readFileSync('src/app/core/data/default-categories.json', 'utf8');
 const kotlinString = (value) => JSON.stringify(value).replaceAll('$', '\\$');
 const kotlinList = (entries) => [...entries].map(kotlinString).join(', ');
 writeFileSync(
@@ -122,6 +137,22 @@ writeFileSync(
     '// Generated from the CardNest SQLite schema and backup allowlist.',
     'internal object CardNestBackupSchema {',
     '    const val version = ' + DATABASE_MIGRATIONS.at(-1).version,
+    '    const val format = ' + kotlinString(BACKUP_FORMAT),
+    '    const val formatVersion = ' + BACKUP_FORMAT_VERSION,
+    '    const val rowCharLimit = ' + BACKUP_ROW_CHAR_LIMIT,
+    '    const val receiptHeader = ' + kotlinString(BACKUP_RECEIPT_HEADER),
+    '    const val classifyWallet = ' + kotlinString(CLASSIFY_BACKUP_WALLET),
+    '    const val localPreferencePrefix = ' + kotlinString(LOCAL_BACKUP_PREFERENCE_PREFIX),
+    '    const val localPreferenceSql = ' + kotlinString(LOCAL_BACKUP_PREFERENCE_SQL),
+    '    const val datasetEpoch = ' + kotlinString(BACKUP_DATASET_EPOCH),
+    '    const val categories = ' + kotlinString(JSON.stringify(JSON.parse(categories))),
+    '    const val categoryConflictStrategy = ' + kotlinString(CATEGORY_CONFLICT_STRATEGY),
+    '    object CategorySql {',
+    ...Object.entries(CATEGORY_CATALOG_SQL).map(
+      ([name, sql]) => '        const val ' + name + ' = ' + kotlinString(sql),
+    ),
+    '    }',
+    '    val readSmsStates = setOf(' + kotlinList(READ_SMS_BACKUP_STATES) + ')',
     '    val tables = listOf(' + kotlinList(BACKUP_TABLES) + ')',
     '    val devicePreferences = setOf(' + kotlinList(DEVICE_BACKUP_PREFERENCES) + ')',
     '    const val markRestored = ' +
@@ -135,6 +166,7 @@ writeFileSync(
       kotlinList([
         ...RECONCILE_BANK_ACTIVITY_LATEST,
         CLASSIFY_LEGACY_ADJUSTMENTS,
+        ...RECONCILE_SPLIT_GROUPS,
         "DELETE FROM app_preferences WHERE key='bank_activity_discovery_cursor'",
       ]) +
       ')',

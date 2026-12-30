@@ -729,6 +729,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onResume() {
     super.onResume();
+    ((CardNestBackupApplication) getApplication()).attachActivity(this);
     // Re-apply after Capacitor WebView reinitialises the window on config change.
     if (launchOverlay == null) applySystemBarStyle(darkMode);
   }
@@ -924,12 +925,17 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public void revokeBackupAccess() {
-      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, false);
+      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, false, null);
     }
 
     @JavascriptInterface
     public void releaseBackupAccess() {
-      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, true);
+      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, true, null);
+    }
+
+    @JavascriptInterface
+    public void cancelBackupRestore(String generation) {
+      ((CardNestBackupApplication) getApplication()).revoke(MainActivity.this, false, generation);
     }
 
     @JavascriptInterface

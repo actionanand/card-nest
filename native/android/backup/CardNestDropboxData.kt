@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,6 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONObject
 
 internal const val CARDNEST_BACKUP_LIMIT = 256L * 1024 * 1024
-private const val FORMAT = "cardnest-portable-sqlite"
 private val schema = CardNestBackupSchema
 
 /** Streams the same portable ledger used by the WebView, without moving it through Capacitor. */
@@ -164,24 +164,28 @@ internal class CardNestDropboxData(
                         for (table in schema.tables.asReversed()) {
                             coroutine.ensureActive()
                             access.requireCurrent()
-                            if (table == "app_preferences") {
-                                val keys = schema.devicePreferences.toTypedArray()
-                                database.execSQL("DELETE FROM $table WHERE key NOT IN (" + slots(keys.size) + ")", keys)
-                            } else {
-                                database.execSQL("DELETE FROM $table")
+                            when (table) {
+                                "app_preferences" -> database.execSQL("DELETE FROM app_preferences WHERE NOT (" + schema.localPreferenceSql + ")")
+                                "sms_sync_state" -> Unit
+                                else -> database.execSQL("DELETE FROM $table")
                             }
                         }
                         read(file, database, coroutine) { table, row ->
                             access.requireCurrent()
-                            if (table == "card_secrets" ||
-                                table == "app_preferences" && row["key"] in schema.devicePreferences) return@read
+                            if (table == "card_secrets" || table == "sms_sync_state" ||
+                                table == "app_preferences" && localPreference(row["key"])) return@read
                             sanitize(table, row)
                             val columns = row.keys.joinToString()
                             database.execSQL("INSERT INTO $table ($columns) VALUES (" + slots(row.size) + ")", row.values.toTypedArray())
                         }
                         database.execSQL(schema.parkingRetention, arrayOf(parkingHistoryLimit))
                         schema.reconcileAfterRestore.forEach { database.execSQL(it) }
+                        reconcileBackupCategories(database)
                         database.execSQL(schema.markRestored)
+                        database.execSQL(
+                            "INSERT OR REPLACE INTO app_preferences(key,encrypted_value) VALUES(?,?)",
+                            arrayOf(schema.datasetEpoch, UUID.randomUUID().toString()),
+                        )
                         database.rawQuery("PRAGMA foreign_key_check", emptyArray()).use {
                             if (it.moveToFirst()) fail(SyncError.INVALID_BACKUP)
                         }
@@ -213,40 +217,40 @@ internal class CardNestDropboxData(
             if (!it.moveToFirst() || it.getInt(0) != schema.version) fail(SyncError.CAPACITY_OR_ADAPTER)
         }
         val digest = MessageDigest.getInstance("SHA-256")
-        val counts = ReceiptChecks()
+        val counts = ReceiptChecks(database)
         val target = DigestOutputStream(LimitedOutput(output), digest)
         JsonWriter(target.bufferedWriter(Charsets.UTF_8)).use { writer ->
-            writer.beginObject().name("format").value(FORMAT).name("version").value(1L)
+            writer.beginObject().name("format").value(schema.format).name("version").value(schema.formatVersion.toLong())
             writer.name("databaseVersion").value(schema.version.toLong()).name("tables").beginArray()
             for (table in schema.tables) {
                 coroutine.ensureActive()
                 writer.beginObject().name("name").value(table).name("rows").beginArray()
-                if (table != "card_secrets") {
+                if (table != "card_secrets" && table != "sms_sync_state") {
                     val schemaColumns = columns(database, table)
-                    val hasPayload = "payload" in schemaColumns && table != "sms_candidates"
-                    val largePayload = "length(CAST(payload AS BLOB)) > 262144"
+                    val wideColumn = if (table == "attachments") "private_path" else "payload"
+                    val canBeWide = wideColumn in schemaColumns && table != "sms_candidates"
+                    val largeValue = "length(CAST($wideColumn AS BLOB)) > 65536"
                     val projection = schemaColumns.keys.joinToString { column ->
                         when {
-                            column != "payload" -> column
-                            !hasPayload -> "NULL AS payload"
-                            else -> "CASE WHEN $largePayload THEN NULL ELSE payload END AS payload"
+                            column != wideColumn -> column
+                            table == "sms_candidates" -> "NULL AS payload"
+                            else -> "CASE WHEN $largeValue THEN NULL ELSE $column END AS $column"
                         }
                     }
-                    val order = schemaColumns.filterValues { it > 0 }.toList().sortedBy { it.second }.joinToString { it.first }
-                    val wideRow = if (hasPayload) ", CASE WHEN $largePayload THEN rowid END AS backup_wide_row" else ""
-                    database.rawQuery("SELECT $projection$wideRow FROM $table ORDER BY $order", emptyArray()).use { cursor ->
+                    val wideRow = if (canBeWide) ", CASE WHEN $largeValue THEN rowid END AS backup_wide_row" else ""
+                    database.rawQuery("SELECT $projection$wideRow FROM $table ORDER BY rowid", emptyArray()).use { cursor ->
                         while (cursor.moveToNext()) {
                             coroutine.ensureActive()
                             val row = currentRow(cursor)
                             val wide = row.remove("backup_wide_row") as? Long
                             if (wide != null) {
                                 // Android's CursorWindow is smaller than a valid row with several JPEGs.
-                                database.compileStatement("SELECT payload FROM $table WHERE rowid=?").use {
+                                database.compileStatement("SELECT $wideColumn FROM $table WHERE rowid=?").use {
                                     it.bindLong(1, wide)
-                                    row["payload"] = it.simpleQueryForString()
+                                    row[wideColumn] = it.simpleQueryForString()
                                 }
                             }
-                            if (table == "app_preferences" && row["key"] in schema.devicePreferences) continue
+                            if (table == "app_preferences" && localPreference(row["key"])) continue
                             sanitize(table, row)
                             counts.accept(table, row)
                             writer.beginObject()
@@ -275,12 +279,12 @@ internal class CardNestDropboxData(
         accept: (String, MutableMap<String, Any?>) -> Unit,
     ): Counts {
         val observed = mutableSetOf<String>()
-        val counts = ReceiptChecks()
+        val counts = ReceiptChecks(database)
         val input = BoundedReader(file.bufferedReader(Charsets.UTF_8))
         JsonReader(input).use { reader ->
             reader.beginObject()
-            if (reader.nextName() != "format" || reader.nextString() != FORMAT ||
-                reader.nextName() != "version" || reader.nextInt() != 1 ||
+            if (reader.nextName() != "format" || reader.nextString() != schema.format ||
+                reader.nextName() != "version" || reader.nextInt() != schema.formatVersion ||
                 reader.nextName() != "databaseVersion") fail(SyncError.INVALID_BACKUP)
             val version = reader.nextInt()
             if (version !in 1..schema.version || reader.nextName() != "tables") fail(SyncError.INVALID_BACKUP)
@@ -353,6 +357,9 @@ internal class CardNestDropboxData(
         return row
     }
 
+    private fun localPreference(key: Any?): Boolean =
+        key is String && (key in schema.devicePreferences || key.startsWith(schema.localPreferencePrefix))
+
     private fun sanitize(table: String, row: MutableMap<String, Any?>) {
         if (table == "credit_cards") {
             val card = JSONObject(row["payload"] as String)
@@ -361,58 +368,99 @@ internal class CardNestDropboxData(
             row["payload"] = card.toString()
             row["encrypted_full_number"] = null
         }
-        if (table == "sms_candidates") row["payload"] = null
+        if (table == "sms_candidates") {
+            row["payload"] = null
+            if (!row.containsKey("read_at")) {
+                row["read_at"] = if (row["state"] in schema.readSmsStates) row["updated_at"] else null
+            }
+        }
         if (table == "consumer_wallets") {
             val wallet = JSONObject(row["payload"] as String)
-            if ((wallet.optString("fastagSourceId").isNotEmpty() || wallet.optString("kind") == "UPI_LITE" ||
-                    wallet.optString("providerId") == "upi-lite") && wallet.optBoolean("allowMealCouponFunding")) {
+            if (((wallet.opt("fastagSourceId") as? String).orEmpty().isNotEmpty() || wallet.optString("kind") == "UPI_LITE" ||
+                    wallet.optString("providerId") == "upi-lite") && wallet.opt("allowMealCouponFunding") == true) {
                 row["payload"] = wallet.put("allowMealCouponFunding", false).toString()
             }
         }
     }
 
-    private class ReceiptChecks {
+    private class ReceiptChecks(private val database: SQLiteDatabase) {
         private var wallets = 0
         private var cards = 0
         private var transactions = 0
         private var receipts = 0
         private var rows = 0
+        private val transactionsById = mutableSetOf<String>()
+        private val walletParents = mutableMapOf<String, String?>()
         private val attachments = mutableMapOf<String, String>()
+        private val receiptHeader = Regex(schema.receiptHeader)
         private val references = mutableListOf<Pair<String, String>>()
 
         fun accept(table: String, row: Map<String, Any?>) {
             if (table !in listOf("categories", "category_catalog_state", "app_preferences")) rows++
             when (table) {
                 "credit_cards" -> cards++
-                "consumer_wallets" -> if ((row["archived"] as? Number)?.toInt() == 0) wallets++
+                "consumer_wallets" -> {
+                    val payload = row["payload"] as? String ?: fail(SyncError.INVALID_BACKUP)
+                    val archived = when (val value = row["archived"]) {
+                        0.0 -> "0"
+                        1.0 -> "1"
+                        else -> value.toString()
+                    }
+                    database.rawQuery(schema.classifyWallet, arrayOf(archived, payload)).use {
+                        if (!it.moveToFirst() || it.getInt(0) < 0) fail(SyncError.INVALID_BACKUP)
+                        wallets += it.getInt(0)
+                    }
+                }
                 "attachments" -> {
                     dataUrl(row["private_path"] as? String ?: fail(SyncError.INVALID_BACKUP))
-                    attachments[row["id"] as String] = row["transaction_id"] as String
+                    val id = row["id"] as? String ?: fail(SyncError.INVALID_BACKUP)
+                    val owner = row["transaction_id"] as? String ?: fail(SyncError.INVALID_BACKUP)
+                    if (id.isEmpty() || attachments.put(id, owner) != null) fail(SyncError.INVALID_BACKUP)
                 }
             }
             if (table != "card_transactions" && table != "consumer_wallet_events") return
-            if (table == "card_transactions") transactions++
+            if (table == "card_transactions") {
+                transactions++
+                transactionsById += row["id"] as? String ?: fail(SyncError.INVALID_BACKUP)
+            }
             val payload = JSONObject(row["payload"] as String)
+            if (table == "consumer_wallet_events") {
+                val id = row["id"] as? String ?: fail(SyncError.INVALID_BACKUP)
+                if (id.isEmpty() || walletParents.containsKey(id)) fail(SyncError.INVALID_BACKUP)
+                walletParents[id] = (row["reversal_of_event_id"] as? String)?.takeIf(String::isNotEmpty)
+                    ?: (payload.opt("reversalOfEventId") as? String)
+            }
             if (!payload.has("attachmentIds")) return
             val list = payload.getJSONArray("attachmentIds")
             for (index in 0 until list.length()) {
                 val receipt = list.get(index) as? String ?: fail(SyncError.INVALID_BACKUP)
-                if (receipt.startsWith("data:")) dataUrl(receipt)
+                if (receipt.startsWith("data:") || table == "consumer_wallet_events") dataUrl(receipt)
                 else references += receipt to (row["id"] as String)
                 receipts++
             }
         }
 
         fun finish(maxWallets: Int): Counts {
-            if (wallets > maxWallets || references.any { (receipt, owner) -> attachments[receipt] != owner }) {
+            if (wallets > maxWallets || attachments.values.any { it !in transactionsById } ||
+                references.any { (receipt, owner) -> attachments[receipt] != owner }) {
                 fail(SyncError.INVALID_BACKUP)
+            }
+            val visited = mutableSetOf<String>()
+            for (id in walletParents.keys) {
+                val path = mutableSetOf<String>()
+                var event: String? = id
+                while (event != null && event in walletParents && event !in visited) {
+                    if (!path.add(event)) fail(SyncError.INVALID_BACKUP)
+                    event = walletParents[event]
+                }
+                visited.addAll(path)
             }
             return Counts(cards, transactions, receipts, rows)
         }
 
         private fun dataUrl(value: String) {
             val comma = value.indexOf(',')
-            if (!value.startsWith("data:") || comma <= 7 || !value.regionMatches(comma - 7, ";base64", 0, 7) ||
+            if (comma < 0 || !receiptHeader.matches(value.substring(0, comma)) ||
                 value.length - comma - 1 <= 0 || (value.length - comma - 1) % 4 != 0) fail(SyncError.INVALID_BACKUP)
             for (index in comma + 1 until value.length) {
                 val byte = value[index]
@@ -458,8 +506,8 @@ internal class CardNestDropboxData(
     // CardNest permits up to ten 1 MB JPEGs on a row. A decoded envelope
     // can be much larger, but no JSON row may allocate the whole envelope.
     private class BoundedReader(input: Reader) : FilterReader(input) {
-        private var remaining = 16 * 1024 * 1024
-        fun beginRecord() { remaining = 16 * 1024 * 1024 }
+        private var remaining = schema.rowCharLimit
+        fun beginRecord() { remaining = schema.rowCharLimit }
         override fun read(buffer: CharArray, offset: Int, length: Int): Int {
             if (remaining <= 0) fail(SyncError.INVALID_BACKUP)
             val read = super.read(buffer, offset, minOf(length, remaining))

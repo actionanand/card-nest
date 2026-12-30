@@ -1,4 +1,7 @@
+import { BACKUP_DATASET_EPOCH } from './backup-schema';
+import { readBackupSnapshot } from './backup-fixture.testing';
 import {
+  commitRestoreFixture,
   createBackupFixture,
   replaceBackupFixture,
   restoreBackupFixture,
@@ -50,7 +53,12 @@ import { ParkingMemoService } from '../../features/utilities/parking-memo/parkin
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
 vi.hoisted(() => vi.resetModules());
-const config = { smsPageSize: 200, maxWallets: 15, seedDemoData: false };
+const config = {
+  smsPageSize: 200,
+  maxWallets: 15,
+  seedDemoData: false,
+  dropboxSync: { enabled: false },
+};
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     createConnection: vi.fn(),
@@ -81,8 +89,8 @@ describe('Durable first-run data, additive read migration and private portable b
       'original',
     ]);
     const signal = new AbortController().signal;
-    const first = await database.exportBackupSnapshot(signal);
-    const repeated = await database.exportBackupSnapshot(signal);
+    const first = await readBackupSnapshot(database, signal);
+    const repeated = await readBackupSnapshot(database, signal);
     expect(repeated).toEqual(first);
     expect(first.json).not.toContain('synthetic-device-verifier');
     expect(await database.inspectBackup(first.json, signal)).toMatchObject({
@@ -97,8 +105,14 @@ describe('Durable first-run data, additive read migration and private portable b
     await expect(
       database.replaceBackup(first.json, first.revision, authorize, signal),
     ).rejects.toMatchObject({ code: 'local-changed' });
-    const current = await database.exportBackupSnapshot(signal);
-    await database.replaceBackup(first.json, current.revision, authorize, signal);
+    const current = await readBackupSnapshot(database, signal);
+    await database.replaceBackup(
+      first.json,
+      current.revision,
+      authorize,
+      signal,
+      commitRestoreFixture,
+    );
     expect(
       rows(
         "SELECT key, encrypted_value FROM app_preferences WHERE key IN ('backup-test','security_pin_hash') ORDER BY key",
@@ -126,7 +140,7 @@ describe('Durable first-run data, additive read migration and private portable b
       await resume;
       return query(options);
     });
-    const pending = database.exportBackupSnapshot(signal);
+    const pending = readBackupSnapshot(database, signal);
     await checkpoint;
     const write = database.run(
       "INSERT INTO app_preferences(key,encrypted_value) VALUES ('queued-write','after-snapshot')",
@@ -143,7 +157,7 @@ describe('Durable first-run data, additive read migration and private portable b
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
       ).map(({ name }) => name),
     );
-    const current = await database.exportBackupSnapshot(signal);
+    const current = await readBackupSnapshot(database, signal);
     expect(current.json).toContain('after-snapshot');
     expect(current.revision).not.toBe(snapshot.revision);
   });
@@ -154,11 +168,11 @@ describe('Durable first-run data, additive read migration and private portable b
       "INSERT INTO app_preferences(key, encrypted_value) VALUES ('backup-test', 'incoming')",
     );
     const controller = new AbortController();
-    const incoming = await database.exportBackupSnapshot(controller.signal);
+    const incoming = await readBackupSnapshot(database, controller.signal);
     await database.run(
       "UPDATE app_preferences SET encrypted_value='local' WHERE key='backup-test'",
     );
-    const local = await database.exportBackupSnapshot(controller.signal);
+    const local = await readBackupSnapshot(database, controller.signal);
     const original = vi.mocked(CapacitorSQLite.executeSet).getMockImplementation()!;
     vi.mocked(CapacitorSQLite.executeSet).mockImplementationOnce(async (options) => {
       const result = await original(options);
@@ -209,7 +223,7 @@ describe('Durable first-run data, additive read migration and private portable b
     try {
       const initialRss = process.memoryUsage().rss;
       const started = performance.now();
-      const snapshot = await database.exportBackupSnapshot(signal);
+      const snapshot = await readBackupSnapshot(database, signal);
       const snapshotMs = performance.now() - started;
       const snapshotRss = process.memoryUsage().rss;
       const data = new Blob([snapshot.json]);
@@ -228,9 +242,9 @@ describe('Durable first-run data, additive read migration and private portable b
         receipts: 2,
       });
       await database.run('DELETE FROM card_transactions');
-      const revision = (await database.exportBackupSnapshot(signal)).revision;
+      const revision = (await readBackupSnapshot(database, signal)).revision;
       const restoreStarted = performance.now();
-      await database.replaceBackup(json, revision, () => undefined, signal);
+      await database.replaceBackup(json, revision, () => undefined, signal, commitRestoreFixture);
       const restoreMs = performance.now() - restoreStarted;
       expect(rows('SELECT count(*) AS total FROM card_transactions')).toEqual([{ total: 10_000 }]);
       const restored = rows(
@@ -292,7 +306,7 @@ describe('Durable first-run data, additive read migration and private portable b
       placeName: 'Station',
       startTimestamp: started,
     });
-    const exported = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const exported = (await readBackupSnapshot(database, new AbortController().signal)).json;
     const backup = JSON.parse(exported) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -336,7 +350,7 @@ describe('Durable first-run data, additive read migration and private portable b
       startTimestamp: new Date(Date.now() - 1000).toISOString(),
     });
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
@@ -382,7 +396,7 @@ describe('Durable first-run data, additive read migration and private portable b
       sourceId: 'parking-expense',
     });
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       tables: { name: string; rows: Record<string, unknown>[] }[];
     };
@@ -529,7 +543,7 @@ describe('Durable first-run data, additive read migration and private portable b
       categoryId: 'groceries',
     });
     const before = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       version: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
@@ -580,7 +594,7 @@ describe('Durable first-run data, additive read migration and private portable b
       ['missing-rule', 'other'],
     ]);
     const legacy = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as typeof before;
     legacy.tables.find((table) => table.name === 'app_preferences')!.rows = legacy.tables
       .find((table) => table.name === 'app_preferences')!
@@ -1356,7 +1370,7 @@ describe('Durable first-run data, additive read migration and private portable b
     const expectedSegments = rows(
       'SELECT * FROM consumer_wallet_credit_provenance_segments ORDER BY id',
     );
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     await database.deleteAllData();
     await replaceBackupFixture(database, backup);
     await store.initialisePreferences();
@@ -2234,7 +2248,7 @@ describe('Durable first-run data, additive read migration and private portable b
     const beforeWalletRows = rows('SELECT * FROM consumer_wallets ORDER BY id');
     const beforePreferences = rows('SELECT * FROM app_preferences ORDER BY key');
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       format: string;
       version: number;
@@ -2261,6 +2275,201 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(wallets.wallets().map((wallet) => wallet.id)).toEqual([existing.id]);
   });
 
+  it('rolls back a restore revoked after dispatch to the native commit gate', async () => {
+    await database.initialise();
+    await database.run("INSERT INTO app_preferences VALUES('commit-fixture','incoming')");
+    const controller = new AbortController();
+    const { json } = await readBackupSnapshot(database, controller.signal);
+    await database.run(
+      "UPDATE app_preferences SET encrypted_value='before' WHERE key='commit-fixture'",
+    );
+    const { revision } = await readBackupSnapshot(database, controller.signal);
+    let markDispatched!: () => void;
+    const dispatched = new Promise<void>((resolve) => {
+      markDispatched = resolve;
+    });
+    let allowNativeCommit!: () => void;
+    const nativeQueue = new Promise<void>((resolve) => {
+      allowNativeCommit = resolve;
+    });
+    let granted = 'original';
+    const guardedCommit = vi.fn(async () => {
+      markDispatched();
+      await nativeQueue;
+      if (granted !== 'original') throw new Error('Restore access expired.');
+      await commitRestoreFixture();
+    });
+    const restoring = database.replaceBackup(
+      json,
+      revision,
+      () => {
+        if (granted !== 'original') throw new Error('Restore access expired.');
+      },
+      controller.signal,
+      guardedCommit,
+    );
+    const rejected = expect(restoring).rejects.toThrow('Restore access expired.');
+    await dispatched;
+    granted = 'new-unlock';
+    controller.abort();
+    allowNativeCommit();
+    await rejected;
+    expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='commit-fixture'")).toEqual([
+      { encrypted_value: 'before' },
+    ]);
+  });
+
+  it('rejects a queued WebView writer after a successful Manual restore commit', async () => {
+    await database.initialise();
+    await database.run("INSERT INTO app_preferences VALUES('manual-commit-marker','incoming')");
+    const signal = new AbortController().signal;
+    const { json, revision } = await readBackupSnapshot(database, signal);
+    let markDispatched!: () => void;
+    const dispatched = new Promise<void>((resolve) => {
+      markDispatched = resolve;
+    });
+    let finishCommit!: () => void;
+    const nativeQueue = new Promise<void>((resolve) => {
+      finishCommit = resolve;
+    });
+    const restoring = database.replaceBackup(
+      json,
+      revision,
+      () => undefined,
+      signal,
+      async () => {
+        markDispatched();
+        await nativeQueue;
+        await commitRestoreFixture();
+      },
+    );
+    await dispatched;
+    const queued = expect(
+      database.run(
+        "UPDATE app_preferences SET encrypted_value='stale' WHERE key='manual-commit-marker'",
+      ),
+    ).rejects.toMatchObject({ code: 'local-changed' });
+    finishCommit();
+    await restoring;
+    await queued;
+    expect(
+      rows("SELECT encrypted_value FROM app_preferences WHERE key='manual-commit-marker'"),
+    ).toEqual([{ encrypted_value: 'incoming' }]);
+  });
+
+  it('blocks an Android WebView writer after a native connection replaces the dataset', async () => {
+    config.dropboxSync.enabled = true;
+    try {
+      await database.initialise();
+      await database.run("INSERT INTO app_preferences VALUES('ledger-marker','before')");
+      sql
+        .prepare('INSERT INTO app_preferences VALUES(?,?)')
+        .run(BACKUP_DATASET_EPOCH, 'native-restore');
+      await expect(
+        database.run(
+          "UPDATE app_preferences SET encrypted_value='stale' WHERE key='ledger-marker'",
+        ),
+      ).rejects.toMatchObject({ code: 'local-changed' });
+      expect(rows("SELECT encrypted_value FROM app_preferences WHERE key='ledger-marker'")).toEqual(
+        [{ encrypted_value: 'before' }],
+      );
+      await database.initialise();
+      await expect(
+        database.run(
+          "UPDATE app_preferences SET encrypted_value='current' WHERE key='ledger-marker'",
+        ),
+      ).resolves.toBe(1);
+    } finally {
+      config.dropboxSync.enabled = false;
+    }
+  });
+
+  it('excludes active FASTag and archived wallets at the portable regular-wallet limit', async () => {
+    await database.initialise();
+    const insert = (id: string, archived: number, payload: string) =>
+      database.run(
+        "INSERT INTO consumer_wallets(id, provider_id, wallet_kind, archived, payload, created_at, updated_at) VALUES (?, 'synthetic', 'STANDARD', ?, ?, 'now', 'now')",
+        [id, archived, payload],
+      );
+    for (let index = 0; index < 15; index++) {
+      await insert(
+        'regular-' + index,
+        0,
+        JSON.stringify({ fastagSourceId: index === 0 ? '' : null }),
+      );
+    }
+    await insert('active-fastag', 0, '{"fastagSourceId":"synthetic-tag"}');
+    await insert('archived-fastag', 1, '{"fastagSourceId":"archived-tag"}');
+    await insert('archived-regular', 1, '{}');
+    const signal = new AbortController().signal;
+    const snapshot = await readBackupSnapshot(database, signal);
+    await expect(database.inspectBackup(snapshot.json, signal)).resolves.toMatchObject({
+      receipts: 0,
+    });
+    await database.run("DELETE FROM consumer_wallets WHERE id='active-fastag'");
+    await replaceBackupFixture(database, snapshot.json);
+    expect(count('consumer_wallets')).toBe(18);
+    await insert('too-many', 0, '{}');
+    await expect(database.exportBackupSnapshot(signal)).rejects.toThrow('limit of 15');
+    await database.run("DELETE FROM consumer_wallets WHERE id='too-many'");
+    await insert('invalid', 1, '{"fastagSourceId":42}');
+    await expect(database.exportBackupSnapshot(signal)).rejects.toThrow(
+      'Invalid CardNest consumer wallet',
+    );
+  });
+
+  it('preserves local SMS settings and cursor while redacting imported raw evidence', async () => {
+    schema(7);
+    installFinancialData();
+    await database.initialise();
+    await database.run(
+      "INSERT INTO sms_sync_state(key,value) VALUES('retention_cutoff','local-cutoff')",
+    );
+    await database.run(
+      "INSERT INTO app_preferences(key,encrypted_value) VALUES('sms_review_filters','local-filter'),('sms_purchase_review:example','local-draft')",
+    );
+    const signal = new AbortController().signal;
+    const { json } = await readBackupSnapshot(database, signal);
+    for (const local of ['local-cutoff', 'local-filter', 'local-draft'])
+      expect(json).not.toContain(local);
+    const backup = JSON.parse(json) as {
+      tables: { name: string; rows: Record<string, unknown>[] }[];
+    };
+    backup.tables
+      .find(({ name }) => name === 'app_preferences')!
+      .rows.push({ key: 'sms_review_filters', encrypted_value: 'portable-untrusted' });
+    backup.tables
+      .find(({ name }) => name === 'sms_sync_state')!
+      .rows.push({ key: 'retention_cutoff', value: 'portable-untrusted' });
+    const candidates = backup.tables.find(({ name }) => name === 'sms_candidates')!;
+    expect(candidates.rows.length).toBeGreaterThan(0);
+    for (const row of candidates.rows) row['payload'] = '{"body":"synthetic private SMS"}';
+    await replaceBackupFixture(database, JSON.stringify(backup));
+    expect(rows('SELECT payload FROM sms_candidates').every((row) => row['payload'] === null)).toBe(
+      true,
+    );
+    expect(rows("SELECT value FROM sms_sync_state WHERE key='retention_cutoff'")).toEqual([
+      { value: 'local-cutoff' },
+    ]);
+    expect(
+      rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_review_filters'"),
+    ).toEqual([{ encrypted_value: 'local-filter' }]);
+    expect(count('card_transactions')).toBe(1);
+  });
+
+  it('rejects a missing receipt before creating a portable snapshot', async () => {
+    await database.initialise();
+    await TestBed.inject(CardNestStore).initialisePreferences();
+    await database.run(
+      "INSERT INTO card_transactions(id,category_id,type,amount_minor,currency_code,transaction_date,payload,created_at,updated_at) VALUES ('receipt-owner','other','PURCHASE',1700,'INR','2026-01-01',?,'now','now')",
+      [JSON.stringify({ attachmentIds: ['missing-attachment'] })],
+    );
+    await expect(database.exportBackupSnapshot(new AbortController().signal)).rejects.toThrow(
+      'missing or incorrectly owned receipt',
+    );
+    expect(count('card_transactions')).toBe(1);
+  });
+
   it('persists default-off UI preferences through serialized writes, reload and encrypted backup restoration', async () => {
     await database.initialise();
     const store = TestBed.inject(CardNestStore);
@@ -2275,7 +2484,13 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('Blob', NodeBlob);
     try {
       const backup = await createBackupFixture(database, 'synthetic-preference-passphrase');
-      expect(await backup.contents.text()).not.toContain('sms_swipe_actions_enabled');
+      const decoded = await openBackup(
+        backup.contents,
+        64 * 1024 * 1024,
+        'synthetic-preference-passphrase',
+        true,
+      );
+      expect(await decoded.text()).not.toContain('sms_swipe_actions_enabled');
       await store.setDurableUiPreference('show_transaction_time', false);
       await restoreBackupFixture(database, backup.contents, 'synthetic-preference-passphrase');
       await store.initialisePreferences();
@@ -2295,7 +2510,7 @@ describe('Durable first-run data, additive read migration and private portable b
       await restoreBackupFixture(database, oldBackup.contents, 'synthetic-preference-passphrase');
       await store.initialisePreferences();
       expect(store.showTransactionTime()).toBe(false);
-      expect(store.smsSwipeActionsEnabled()).toBe(false);
+      expect(store.smsSwipeActionsEnabled()).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2463,7 +2678,7 @@ describe('Durable first-run data, additive read migration and private portable b
     rows("SELECT encrypted_value FROM app_preferences WHERE key='initial_data_state'")[0]?.[
       'encrypted_value'
     ];
-  it('backs up and restores applied SMS filters, including search, with normal preferences', async () => {
+  it('retains the device SMS filter during portable restore and clears it on Delete All', async () => {
     await database.initialise();
     const filters = JSON.stringify({
       state: 'DEFERRED',
@@ -2475,7 +2690,8 @@ describe('Durable first-run data, additive read migration and private portable b
       read: 'READ',
     });
     await database.run('INSERT INTO app_preferences VALUES(?,?)', ['sms_review_filters', filters]);
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
+    expect(backup).not.toContain('Synthetic shop');
     await database.run('UPDATE app_preferences SET encrypted_value=? WHERE key=?', [
       '{}',
       'sms_review_filters',
@@ -2486,7 +2702,7 @@ describe('Durable first-run data, additive read migration and private portable b
     expect(database.replacingDataset()).toBe(false);
     expect(
       rows("SELECT encrypted_value FROM app_preferences WHERE key='sms_review_filters'"),
-    ).toEqual([{ encrypted_value: filters }]);
+    ).toEqual([{ encrypted_value: '{}' }]);
     await database.deleteAllData();
     expect(database.datasetGeneration()).toBe(beforeRestore + 2);
     expect(database.replacingDataset()).toBe(false);
@@ -5153,7 +5369,7 @@ describe('Durable first-run data, additive read migration and private portable b
     vi.stubGlobal('Blob', NodeBlob);
     try {
       const fullBackup = await createBackupFixture(database, 'synthetic-utilities-passphrase');
-      const plaintext = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+      const plaintext = (await readBackupSnapshot(database, new AbortController().signal)).json;
       expect(plaintext).not.toContain('SYNTHETIC_RAW_SMS_MUST_NOT_BE_BACKED_UP');
       await database.run('DELETE FROM bank_activity_events');
       await database.run('DELETE FROM bank_activity_profiles');
@@ -5226,9 +5442,9 @@ describe('Durable first-run data, additive read migration and private portable b
         accountFingerprint: linkedBank.accountFingerprint,
         ifscCode: 'ICIC0000417',
       });
-      expect(
-        (await database.exportBackupSnapshot(new AbortController().signal)).json,
-      ).not.toContain('000000000417');
+      expect((await readBackupSnapshot(database, new AbortController().signal)).json).not.toContain(
+        '000000000417',
+      );
       expect(
         restoredBankActivity.eventsFor(bankProfile.id).some((item) => item.origin === 'MANUAL'),
       ).toBe(true);
@@ -5253,7 +5469,7 @@ describe('Durable first-run data, additive read migration and private portable b
       expect(count('source_transfers')).toBe(0);
 
       const oldPortable = JSON.parse(
-        (await database.exportBackupSnapshot(new AbortController().signal)).json,
+        (await readBackupSnapshot(database, new AbortController().signal)).json,
       ) as {
         databaseVersion: number;
         tables: { name: string; rows: Record<string, unknown>[] }[];
@@ -5289,8 +5505,9 @@ describe('Durable first-run data, additive read migration and private portable b
         'SELECT encrypted_value FROM app_preferences WHERE key=?',
         [SMS_REVIEW_FILTERS_KEY],
       );
-      expect(oldReviewPreference).toBeUndefined();
-      expect(reviewFilters(undefined).sortOrder).toBe('RECEIVED_DESC');
+      expect(reviewFilters(JSON.parse(oldReviewPreference.encrypted_value)).sortOrder).toBe(
+        'TRANSACTION_DESC',
+      );
       const oldUtilities = TestBed.runInInjectionContext(() => new UtilitiesService());
       await oldUtilities.initialise();
       expect(oldUtilities.settings()).toEqual({
@@ -5894,7 +6111,7 @@ describe('Durable first-run data, additive read migration and private portable b
     config.seedDemoData = false;
     await store.initialisePreferences();
     expect(store.transactions()).toEqual([cached]);
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     await replaceBackupFixture(database, backup);
     await store.initialisePreferences();
     expect(store.transactions()).toEqual([]);
@@ -5970,7 +6187,7 @@ describe('Durable first-run data, additive read migration and private portable b
     schema(7);
     installFinancialData();
     await database.initialise();
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     expect(backup).not.toContain('Synthetic private evidence');
     expect(backup).not.toContain('Synthetic pending evidence');
     await database.run("UPDATE sms_candidates SET read_at='changed'");
@@ -6020,7 +6237,7 @@ describe('Durable first-run data, additive read migration and private portable b
         JSON.stringify(preferences),
       ]);
       const before = rows('SELECT * FROM card_transactions');
-      const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+      const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
       await replaceBackupFixture(database, backup);
       const restored = JSON.parse(
         String(
@@ -6078,7 +6295,7 @@ describe('Durable first-run data, additive read migration and private portable b
     const store = TestBed.inject(CardNestStore);
     await store.initialisePreferences();
     const backup = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as {
       databaseVersion: number;
       tables: { name: string; rows: Record<string, unknown>[] }[];
@@ -6186,19 +6403,14 @@ describe('Durable first-run data, additive read migration and private portable b
     schema(7);
     installFinancialData();
     await database.initialise();
-    const backup = (await database.exportBackupSnapshot(new AbortController().signal)).json;
+    const backup = (await readBackupSnapshot(database, new AbortController().signal)).json;
     const before = rows('SELECT * FROM sms_candidates');
-    const clearDiscovery = vi.spyOn(
-      database as unknown as { clearPlatformDiscoveryAfterCommit: () => Promise<void> },
-      'clearPlatformDiscoveryAfterCommit',
-    );
     sql.exec(
       "CREATE TRIGGER fail_restore BEFORE INSERT ON sms_candidates BEGIN SELECT RAISE(ABORT,'synthetic restore failure'); END",
     );
     await expect(replaceBackupFixture(database, backup)).rejects.toThrow(
       'synthetic restore failure',
     );
-    expect(clearDiscovery).not.toHaveBeenCalled();
     expect(rows('SELECT * FROM sms_candidates')).toEqual(before);
     expect(count('card_transactions')).toBe(1);
     expect(count('sms_reconciliation')).toBe(1);

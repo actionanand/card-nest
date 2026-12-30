@@ -181,15 +181,17 @@
             <p>Choose how CardNest looks.</p>
           </div>
         </div>
-        <label class="setting-row toggle"
-          ><span
-            ><strong>Enable SMS review swipe actions</strong
-            ><small>Swipe right to review and add; swipe left to dismiss with Undo.</small></span
-          ><input
-            type="checkbox"
-            [checked]="store.smsSwipeActionsEnabled?.() ?? false"
-            (change)="saveDisplayPreference('sms_swipe_actions_enabled', $event)"
-        /></label>
+        @if (uiPreferences.androidNative) {
+          <label class="setting-row toggle"
+            ><span
+              ><strong>Enable SMS review swipe actions</strong
+              ><small>Swipe right to review and add; swipe left to dismiss with Undo.</small></span
+            ><input
+              type="checkbox"
+              [checked]="store.smsSwipeActionsEnabled?.() ?? false"
+              (change)="saveDisplayPreference('sms_swipe_actions_enabled', $event)"
+          /></label>
+        }
         <label class="setting-row toggle"
           ><span
             ><strong>Show transaction time</strong

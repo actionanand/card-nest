@@ -6,6 +6,7 @@ import { BackupRevisionConflict, SqliteDatabase } from '../../core/data/sqlite-d
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import {
   authorizeNativeBackup,
+  commitNativeBackupRestore,
   hasNativeBackupAccess,
   revokeNativeBackupAccess,
   releaseNativeBackupAccess,
@@ -24,6 +25,7 @@ export class CardNestBackup implements BackupDataAdapter {
     readonly dataset: number;
     readonly credential: number;
     readonly lock: number;
+    readonly nativeGeneration: string | null;
   } | null>(null);
   private generation = 0;
 
@@ -47,8 +49,9 @@ export class CardNestBackup implements BackupDataAdapter {
     const credential = this.pin.credentialRevision();
     const lock = this.lock.lockRevision();
     if (!this.available()) throw new DropboxSyncError('permission');
+    let nativeGeneration = null;
     if (Capacitor.getPlatform() === 'android') {
-      await authorizeNativeBackup(this.namespace, pin);
+      nativeGeneration = await authorizeNativeBackup(this.namespace, pin);
     } else if (this.pin.hasPin() && !(await this.pin.verifyPin(pin))) {
       throw new Error('The application PIN is incorrect.');
     }
@@ -62,7 +65,7 @@ export class CardNestBackup implements BackupDataAdapter {
     ) {
       throw new DropboxSyncError('cancelled');
     }
-    this.grant.set({ dataset, credential, lock });
+    this.grant.set({ dataset, credential, lock, nativeGeneration });
   }
 
   revoke(release = false): void {
@@ -82,13 +85,23 @@ export class CardNestBackup implements BackupDataAdapter {
   async snapshot(signal: AbortSignal) {
     const generation = this.generation;
     this.requireAccess(signal, generation);
-    const { json, revision } = await this.database.exportBackupSnapshot(signal);
-    this.requireAccess(signal, generation);
-    const payload = new TextEncoder().encode(json);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+    const { bytes, revision } = await this.database.exportBackupSnapshot(signal);
+    // The published adapter fingerprint is opaque. Hash fixed-size slices so
+    // identifying a snapshot does not allocate a second copy of the ledger.
+    const chunkBytes = 4 * 1024 * 1024;
+    const hashes = new Uint8Array(32 * Math.ceil(bytes.size / chunkBytes));
+    for (let offset = 0; offset < bytes.size; offset += chunkBytes) {
+      this.requireAccess(signal, generation);
+      const chunk = await bytes.slice(offset, offset + chunkBytes).arrayBuffer();
+      hashes.set(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)),
+        (32 * offset) / chunkBytes,
+      );
+    }
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', hashes));
     const fingerprint = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
     this.requireAccess(signal, generation);
-    return { revision, fingerprint, bytes: new Blob([payload]) };
+    return { revision, fingerprint, bytes };
   }
 
   async preview(bytes: Blob, signal: AbortSignal) {
@@ -131,7 +144,14 @@ export class CardNestBackup implements BackupDataAdapter {
     checkAccess();
     if (mode !== 'replace') throw new DropboxSyncError('conflict');
     try {
-      await this.database.replaceBackup(await bytes.text(), expectedRevision, checkAccess, signal);
+      const nativeGeneration = this.grant()?.nativeGeneration;
+      await this.database.replaceBackup(
+        await bytes.text(),
+        expectedRevision,
+        checkAccess,
+        signal,
+        nativeGeneration ? () => commitNativeBackupRestore(nativeGeneration, signal) : undefined,
+      );
     } catch (error) {
       if (error instanceof BackupRevisionConflict) throw new DropboxSyncError('local-changed');
       throw error;

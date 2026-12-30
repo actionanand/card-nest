@@ -208,7 +208,7 @@ git push origin main-android
 ## SDK versions
 
 ```yaml
-MIN_SDK_VERSION: 24
+MIN_SDK_VERSION: 26
 COMPILE_SDK_VERSION: 36
 TARGET_SDK_VERSION: 36
 ```

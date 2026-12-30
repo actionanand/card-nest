@@ -53,6 +53,7 @@ function sanitizedMoneyInput(value: string): string {
     '(document:focusin)': 'refreshFabKeyboardState()',
     '(document:focusout)': 'refreshFabKeyboardState()',
     '(window:focus)': 'refreshNotificationPermission()',
+    '(window:cardnest:dataset-restored)': 'reloadRestoredDataset()',
   },
 })
 export class App {
@@ -104,6 +105,10 @@ export class App {
       !this.keyboardInputFocused() &&
       !this.flashTransactionOpen(),
   );
+
+  protected reloadRestoredDataset(): void {
+    this.document.defaultView?.location.reload();
+  }
 
   constructor() {
     effect(() => {

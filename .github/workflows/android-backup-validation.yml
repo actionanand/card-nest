@@ -2,7 +2,7 @@ name: Isolated Android Backup Validation
 
 on:
   push:
-    branches: [feature/backup-ui-22-3-2]
+    branches: [feature/backup-ui-22-3-3]
   pull_request:
     paths:
       - 'native/android/backup/**'
@@ -52,7 +52,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug
           ./gradlew --no-daemon -I ../scripts/verify-backup-maven.gradle verifyBackupMaven > ../backup-maven-runtime.txt
       - name: Verify and checksum the validation APK
         run: |
@@ -63,7 +63,8 @@ jobs:
           grep -F "minSdkVersion:'26'" backup-validation-apk.txt
           ! grep -Eq "android.permission.(READ_SMS|RECEIVE_SMS)" backup-validation-apk.txt
           "$tools/apksigner" verify --verbose "$apk"
-          sha256sum "$apk" > backup-validation-sha256.txt
+          sha256sum "$apk" android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > backup-validation-sha256.txt
+          git rev-parse HEAD > backup-validation-source.txt
       - uses: actions/upload-artifact@v4
         with:
           name: cardnest-isolated-backup-validation
@@ -72,6 +73,7 @@ jobs:
             android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             backup-validation-apk.txt
             backup-validation-sha256.txt
+            backup-validation-source.txt
             backup-maven-runtime.txt
 
   document-lifecycle:
@@ -81,7 +83,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: actionanand/angular-lib-demo
-          ref: 43d1e5e7cb55c48929155b31767a54d234712559
+          ref: c087933ecd4f6090e16b617670ca3cd667956007
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -117,4 +119,4 @@ jobs:
             adb install -r "$(find . -name app-debug.apk -print -quit)"
             adb install -r "$(find . -name app-debug-androidTest.apk -print -quit)"
             adb shell am instrument -w -e class com.actionanand.cardnest.app.CardNestBackupDeviceTest com.actionanand.cardnest.app.backupvalidation.test/androidx.test.runner.AndroidJUnitRunner | tee backup-device-test.txt
-            grep -F 'OK (3 tests)' backup-device-test.txt
+            grep -F 'OK (5 tests)' backup-device-test.txt

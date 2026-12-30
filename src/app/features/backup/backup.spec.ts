@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { BackupSuiteAccess, provideBackup } from '@ng-ar/backup-ui';
@@ -40,6 +41,8 @@ describe('CardNest backup suite integration', () => {
   let mockCloud: MockDropboxTransport;
 
   beforeEach(() => {
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('web');
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
     lock.set(false);
     credential.set(0);
     lockRevision.set(0);
@@ -93,7 +96,9 @@ describe('CardNest backup suite integration', () => {
             ready: signal(true),
             replacingDataset: signal(false),
             datasetGeneration: dataset,
-            exportBackupSnapshot: vi.fn().mockResolvedValue({ json: data, revision: '42' }),
+            exportBackupSnapshot: vi
+              .fn()
+              .mockResolvedValue({ bytes: new Blob([data]), revision: '42' }),
             inspectBackup: vi
               .fn()
               .mockResolvedValue({ tables: 4, cards: 1, transactions: 1, receipts: 1 }),
@@ -201,7 +206,7 @@ describe('CardNest backup suite integration', () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
-  it('uses a separate cloud password and sends encrypted data to the isolated Dropbox transport', async () => {
+  it('cross-restores browser Manual and Dropbox files without mixing saved passwords', async () => {
     await backup.authorize('');
     suite.setHostAccess(true);
     await manual.setPassword(originalPassword, originalPassword);
@@ -219,10 +224,27 @@ describe('CardNest backup suite integration', () => {
     await cloud.previewRestore(entry, currentPassword);
     await cloud.restore('replace');
     expect(replace).toHaveBeenCalledWith(data, '42');
+    const received = await manual.preview(
+      new File([bytes], 'CardNest-cloud.bkcn'),
+      currentPassword,
+    );
+    await manual.restore(received.id, 'replace', true);
+    expect(replace).toHaveBeenCalledTimes(2);
+    expect(replace).toHaveBeenLastCalledWith(data, '42');
+
     const prepared = await manual.prepare();
     await manual.save(prepared.id);
     await expect(
       manual.preview(new File([delivered!], prepared.filename), currentPassword),
     ).rejects.toMatchObject({ code: 'wrong-password' });
+    const manualEntry = await mockCloud.create(
+      '/cardnest-managed-test-backups/CardNest.bkcn',
+      delivered!,
+      controller.signal,
+    );
+    await cloud.previewRestore(manualEntry, originalPassword);
+    await cloud.restore('replace');
+    expect(replace).toHaveBeenCalledTimes(3);
+    expect(replace).toHaveBeenLastCalledWith(data, '42');
   });
 });

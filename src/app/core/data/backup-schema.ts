@@ -50,10 +50,50 @@ export const BACKUP_TABLES = [
   'parking_sessions',
 ] as const;
 
+// A local writer must stop if another connection replaces the ledger underneath it.
+export const BACKUP_DATASET_EPOCH = 'backup_native_dataset_epoch';
+
 // These credentials and security controls belong to the device receiving a restore.
 export const DEVICE_BACKUP_PREFERENCES = new Set([
   'security_pin_hash',
   'security_lock_on_background',
   'security_biometric_unlock',
   'card_secret_master_key_v1',
+  'sms_review_filters',
+  'sms_swipe_actions_enabled',
+  BACKUP_DATASET_EPOCH,
 ]);
+
+export const BACKUP_FORMAT = 'cardnest-portable-sqlite';
+export const BACKUP_FORMAT_VERSION = 1;
+export const BACKUP_ROW_CHAR_LIMIT = 16 * 1024 * 1024;
+
+export const LOCAL_BACKUP_PREFERENCE_PREFIX = 'sms_purchase_review:';
+export const LOCAL_BACKUP_PREFERENCE_SQL = [
+  ...[...DEVICE_BACKUP_PREFERENCES].map((key) => "key='" + key + "'"),
+  'substr(key,1,' +
+    LOCAL_BACKUP_PREFERENCE_PREFIX.length +
+    ")='" +
+    LOCAL_BACKUP_PREFERENCE_PREFIX +
+    "'",
+].join(' OR ');
+
+export const READ_SMS_BACKUP_STATES = ['IMPORTED', 'MATCHED_EXISTING', 'REJECTED', 'IGNORED'];
+
+// CASE short-circuits before accessing malformed JSON. Classification uses the same
+// non-empty FASTag source ID as ConsumerWalletService and treats JSON null as absent.
+export const CLASSIFY_BACKUP_WALLET = [
+  'WITH wallet(archived,payload) AS (VALUES (?,?))',
+  'SELECT CASE',
+  "WHEN archived IS NULL OR archived NOT IN ('0','1') OR COALESCE(json_valid(payload),0)=0 THEN -1",
+  "WHEN json_type(payload)<>'object' OR COALESCE(json_type(payload,'$.fastagSourceId'),'null') NOT IN ('null','text') THEN -1",
+  "WHEN archived='0' AND COALESCE(json_extract(payload,'$.fastagSourceId'),'')='' THEN 1",
+  'ELSE 0 END AS active_regular FROM wallet',
+].join(' ');
+
+export const RECONCILE_SPLIT_GROUPS = [
+  'UPDATE transaction_split_groups SET anchor_transaction_id=(SELECT transaction_id FROM transaction_split_members WHERE group_id=transaction_split_groups.id ORDER BY transaction_id LIMIT 1) WHERE anchor_transaction_id IS NULL',
+  "UPDATE transaction_split_groups SET currency_code=COALESCE((SELECT currency_code FROM card_transactions WHERE id=anchor_transaction_id),'INR'),updated_at=created_at WHERE updated_at=''",
+];
+
+export const BACKUP_RECEIPT_HEADER = '^data:[A-Za-z0-9!#$&^_.+*-]+/[A-Za-z0-9!#$&^_.+*-]+;base64$';

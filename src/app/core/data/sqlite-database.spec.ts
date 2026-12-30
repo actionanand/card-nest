@@ -1,3 +1,4 @@
+import { readBackupSnapshot } from './backup-fixture.testing';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 
@@ -171,8 +172,16 @@ describe('SQLite shared write queue', () => {
     await expect(database.run('next-write')).resolves.toBe(1);
   });
   it('backs up processing tombstones without extracted message payloads', async () => {
+    vi.mocked(CapacitorSQLite.query).mockImplementation(async ({ statement }) => {
+      if (statement?.includes('user_version'))
+        return { values: [{ user_version: currentSchemaVersion }] };
+      if (statement === 'PRAGMA table_info(sms_candidates)')
+        return { values: [{ name: 'payload' }] };
+      if (statement?.startsWith('PRAGMA table_info(')) return { values: [{ name: 'id' }] };
+      return { values: [] };
+    });
     const value = JSON.parse(
-      (await database.exportBackupSnapshot(new AbortController().signal)).json,
+      (await readBackupSnapshot(database, new AbortController().signal)).json,
     ) as { tables: { name: string }[] };
     expect(value.tables.some((t) => t.name === 'sms_candidates')).toBe(true);
     expect(value.tables.map((table) => table.name)).toEqual(

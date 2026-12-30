@@ -26,7 +26,6 @@ import { CardNestBackup } from './card-nest-backup';
   styleUrl: './backup.scss',
   host: {
     '(window:pagehide)': 'retire()',
-    '(window:cardnest:dataset-restored)': 'refreshAfterNativeRestore()',
   },
 })
 export class BackupPage {
@@ -35,8 +34,6 @@ export class BackupPage {
   private readonly suite = inject(BackupSuiteAccess);
   private readonly injector = inject(Injector);
   private readonly panel = viewChild(BackupRestorePanel, { read: ElementRef<HTMLElement> });
-  private readonly suitePanel = viewChild(BackupRestorePanel);
-  private readonly restoredNatively = signal(false);
   private readonly themes = inject(ThemeService);
   private readonly environment = inject(APP_ENVIRONMENT);
   protected readonly validationBuild =
@@ -55,22 +52,12 @@ export class BackupPage {
       const allowed = this.backup.authorized();
       untracked(() => this.suite.setHostAccess(allowed));
     });
-    effect(() => {
-      if (this.restoredNatively() && !this.suitePanel()?.cloud?.datasetBusy()) {
-        this.restoredNatively.set(false);
-        window.location.reload();
-      }
-    });
     inject(DestroyRef).onDestroy(() => this.retire());
   }
 
   protected retire(): void {
     this.backup.revoke(true);
     this.suite.setHostAccess(false);
-  }
-
-  protected refreshAfterNativeRestore(): void {
-    this.restoredNatively.set(true);
   }
 
   protected async authorize(event: Event, pin: string): Promise<void> {

@@ -45,6 +45,20 @@ describe('Settings controls', () => {
       fixture.nativeElement.querySelector('#data a[href="/settings/backup"]')?.textContent,
     ).toContain('Backup & Restore');
   });
+  it.each(['web', 'android'])('renders SMS settings only on Android (%s)', (platform) => {
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue(platform);
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(platform === 'android');
+    const fixture = TestBed.createComponent(SettingsPage);
+    fixture.detectChanges();
+    const labels = [
+      ...fixture.nativeElement.querySelectorAll('#appearance label.toggle'),
+    ] as HTMLLabelElement[];
+    const swipe = labels.find((label) =>
+      label.textContent?.includes('Enable SMS review swipe actions'),
+    );
+    expect(swipe !== undefined).toBe(platform === 'android');
+  });
+
   it('keeps the selected FAB visible when actual Settings theme radios retain focus', async () => {
     vi.stubGlobal(
       'matchMedia',
@@ -205,10 +219,11 @@ describe('Settings controls', () => {
     expect(fixture.componentInstance.currentSection()).toBe('defaults');
     expect(scroll).toHaveBeenCalledWith({ block: 'center', behavior: 'instant' });
     const labels = [...fixture.nativeElement.querySelectorAll('label')] as HTMLLabelElement[];
-    for (const text of ['Enable SMS review swipe actions', 'Show transaction time'])
-      expect(
-        labels.find((label) => label.textContent?.includes(text))?.classList.contains('toggle'),
-      ).toBe(true);
+    expect(
+      labels
+        .find((label) => label.textContent?.includes('Show transaction time'))
+        ?.classList.contains('toggle'),
+    ).toBe(true);
     expect(fixture.nativeElement.querySelector('.auto-lock-row app-select-picker')).toBeTruthy();
     fixture.nativeElement.remove();
   });

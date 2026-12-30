@@ -65,7 +65,7 @@ Activity filters can search and narrow transactions by source, category, type, d
 
 ## 8. Backup, restore, and cloud locations
 
-Create an encrypted `.bkcn` file from **Settings → Backup & Restore**. Keep the backup password somewhere safe. Review the file before confirming replacement of the current ledger. Historical `.cnbak` files are unsupported.
+Create an encrypted `.bkcn` file from **Settings → Backup & Restore**. Keep the backup password somewhere safe. Review the file before confirming replacement of the current ledger. Historical `.cnbak` files are unsupported. A backup preserves imported ledger entries and receipt bytes. SMS permissions, filters and discovery state stay on the device.
 
 On Android, CardNest uses the system document picker. If Google Drive, Dropbox, OneDrive, ownCloud, or another document-provider app is installed and signed in, select that provider as the backup destination. This is provider-neutral file storage, not background account synchronization: CardNest does not store cloud credentials and cannot silently overwrite a remote backup.
 

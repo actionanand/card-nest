@@ -30,7 +30,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Random
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +160,20 @@ class CardNestBackupDeviceTest {
                 retentionCount = 2,
             ).withEncryptedRestoreRequired(), data, demonstrationRemote = remote)
             val password = "Saffron Clouds 741! Glacier Trail".toCharArray()
+            val manualPassword = "CardNest isolated manual cross restore password".toCharArray()
+            val token = BackupAuthorizationCoordinator().authorize()
+            val manual = ManualBackupPasswordManager(context, ManualBackupPasswordConfig(
+                datasetNamespace = "cardnest-cross-restore",
+                maxStoredBytes = CARDNEST_BACKUP_LIMIT,
+                maxDecodedBytes = CARDNEST_BACKUP_LIMIT,
+                requireEncryptedRestore = true,
+            ))
+            if ((manual.passwordState() as ManualBackupResult.Success<*>).value ==
+                ManualBackupPasswordState.NOT_CONFIGURED
+            ) {
+                assertEquals(AuthorizedBackupPasswordResult.Committed,
+                    manual.setPassword(manualPassword, manualPassword, token))
+            }
             try {
                 // Local demonstration does not launch OAuth or access a network account.
                 val activity = withContext(Dispatchers.Main) { Activity() }
@@ -180,8 +197,41 @@ class CardNestBackupDeviceTest {
                         assertEquals("backed-up", it.getString(0))
                     }
                 }
+                // Give the genuine Dropbox archive to the published Manual file decoder.
+                val stored = remote.temporaryBackup()
+                remote.downloadTo(backup, CARDNEST_BACKUP_LIMIT, stored)
+                val decoded = (manual.decodeFileForRestore(stored, password, token) as ManualBackupFileResult.Success).prepared
+                val raw = File(folder, "cross-restore.json")
+                decoded.use { handle -> handle.useFile { it.copyTo(raw) } }
+                withDatabase(database) {
+                    it.execSQL("UPDATE app_preferences SET encrypted_value='before-manual' WHERE key='synthetic'")
+                }
+                val incoming = data.decodeFrom(raw)
+                data.previewRestore(data.snapshot(), incoming)
+                assertTrue(data.applyRestore(incoming, RestoreMode.REPLACE, RestoreGuard { }).changed)
+
+                // Replace the test provider's existing file with an archive created by Manual Backup.
+                withDatabase(database) {
+                    it.execSQL("UPDATE app_preferences SET encrypted_value='created-by-manual' WHERE key='synthetic'")
+                }
+                data.encodeTo(data.snapshot(), raw)
+                val manualArchive = (manual.encodeFile(raw, token) as ManualBackupFileResult.Success).prepared
+                val upload = remote.temporaryBackup()
+                manualArchive.use { handle -> handle.useFile { it.copyTo(upload, overwrite = true) } }
+                val manualBackup = remote.replaceIfCurrent(backup, upload)
+                withDatabase(database) {
+                    it.execSQL("UPDATE app_preferences SET encrypted_value='before-dropbox' WHERE key='synthetic'")
+                }
+                val manualReview = success(sync.previewRestore(manualBackup, manualPassword))
+                assertTrue(success(sync.restore(manualReview, RestoreMode.REPLACE)).changed)
+                withDatabase(database) { sql ->
+                    sql.compileStatement("SELECT encrypted_value FROM app_preferences WHERE key='synthetic'").use {
+                        assertEquals("created-by-manual", it.simpleQueryForString())
+                    }
+                }
                 success(sync.disconnect())
             } finally {
+                manualPassword.fill('\u0000')
                 password.fill('\u0000')
             }
         }
@@ -255,6 +305,92 @@ class CardNestBackupDeviceTest {
                     assertEquals("changed", it.getString(0))
                 }
             }
+        }
+    }
+
+    @Test fun portableWalletLimitAndLegacyCategoryReconciliation() = runBlocking {
+        withLedger { folder, database, data, _ ->
+            fun insertWallet(id: String, archived: Int, payload: String) = withDatabase(database) { sql ->
+                sql.execSQL(
+                    "INSERT INTO consumer_wallets(id,provider_id,wallet_kind,archived,payload,created_at,updated_at) VALUES(?,'synthetic','STANDARD',?,?,'now','now')",
+                    arrayOf<Any>(id, archived, payload),
+                )
+            }
+            repeat(15) { insertWallet("regular-$it", 0, if (it == 0) "{\"fastagSourceId\":null}" else "{}") }
+            insertWallet("fastag", 0, "{\"fastagSourceId\":\"synthetic-tag\"}")
+            insertWallet("archived-fastag", 1, "{\"fastagSourceId\":\"archived-tag\"}")
+            insertWallet("archived-regular", 1, "{}")
+            withDatabase(database) {
+                it.execSQL("INSERT INTO categories(id,name,icon,applies_to) VALUES('duplicate-other',' OTHER ','tag','BOTH')")
+            }
+            val raw = File(folder, "wallets.json")
+            data.encodeTo(data.snapshot(), raw)
+            val incoming = data.decodeFrom(raw)
+            data.previewRestore(data.snapshot(), incoming)
+            data.applyRestore(incoming, RestoreMode.REPLACE, RestoreGuard { })
+            withDatabase(database) { sql ->
+                sql.compileStatement("SELECT COUNT(*) FROM consumer_wallets").use { assertEquals(18L, it.simpleQueryForLong()) }
+                sql.compileStatement("SELECT COUNT(*) FROM categories WHERE id='duplicate-other'").use { assertEquals(0L, it.simpleQueryForLong()) }
+                sql.compileStatement("SELECT COUNT(*) FROM category_catalog_conflicts").use { assertEquals(1L, it.simpleQueryForLong()) }
+            }
+            val original = raw.readText()
+            val malformed = File(folder, "malformed.json").apply {
+                writeText(original.replace("synthetic-tag", ""))
+            }
+            assertEquals(SyncError.INVALID_BACKUP, (failure { data.decodeFrom(malformed) } as SyncException).error)
+            insertWallet("over-limit", 0, "{}")
+            assertEquals(SyncError.INVALID_BACKUP, (failure { data.snapshot() } as SyncException).error)
+            withDatabase(database) { it.execSQL("DELETE FROM consumer_wallets WHERE id='over-limit'") }
+            insertWallet("malformed", 1, "{\"fastagSourceId\":42}")
+            assertEquals(SyncError.INVALID_BACKUP, (failure { data.snapshot() } as SyncException).error)
+        }
+    }
+
+    @Test fun delayedManualCommitRejectsRetiredGeneration() {
+        check(context.packageName == "com.actionanand.cardnest.app.backupvalidation")
+        val file = context.getDatabasePath("cardnestSQLite.db")
+        val created = !file.exists()
+        if (created) {
+            check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+            SQLiteDatabase.openOrCreateDatabase(file, "", null, null).use { sql ->
+                sql.execSQL("CREATE TABLE app_preferences(key TEXT PRIMARY KEY,encrypted_value TEXT NOT NULL)")
+            }
+        }
+        val host = context.applicationContext as CardNestBackupApplication
+        val owner = Activity()
+        try {
+            val original = checkNotNull(host.authorize(owner, "cardnest-test", ""))
+            val dispatched = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val outcome = AtomicReference<Result<Unit>>()
+            val applied = AtomicBoolean(false)
+            val operation = thread(name = "cardnest-delayed-restore") {
+                dispatched.countDown()
+                outcome.set(runCatching {
+                    check(resume.await(5, TimeUnit.SECONDS))
+                    host.commitManualRestore(owner, original) { applied.set(true) }
+                })
+            }
+            try {
+                assertTrue(dispatched.await(5, TimeUnit.SECONDS))
+                host.revoke(owner)
+                val current = checkNotNull(host.authorize(owner, "cardnest-test", ""))
+                host.revoke(owner, generation = original)
+                assertTrue(host.hasAccess(owner))
+                resume.countDown()
+                operation.join(5000)
+                assertFalse(operation.isAlive)
+                assertTrue(outcome.get().exceptionOrNull() is IllegalStateException)
+                assertFalse(applied.get())
+                host.commitManualRestore(owner, current) { applied.set(true) }
+                assertTrue(applied.get())
+            } finally {
+                resume.countDown()
+                operation.join(5000)
+            }
+        } finally {
+            host.revoke(owner, release = true)
+            if (created) SQLiteDatabase.deleteDatabase(file)
         }
     }
 

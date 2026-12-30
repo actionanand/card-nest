@@ -14,6 +14,9 @@ import com.actionanand.ar.dropboxsync.DropboxSyncConfig
 import com.actionanand.ar.dropboxsync.RetentionScope
 import com.actionanand.ar.dropboxsync.PasswordPolicy
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.JSObject
+import com.getcapacitor.community.database.sqlite.CapacitorSQLitePlugin
+import java.lang.ref.WeakReference
 import io.github.actionanand.ngar.dropboxsync.DropboxBiometricResetHost
 import io.github.actionanand.ngar.dropboxsync.DropboxSyncApplication
 import com.getcapacitor.Plugin
@@ -46,6 +49,7 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
     @Volatile private var unattendedBackup = false
     @Volatile private var access: Access? = null
     private var epoch = 0L
+    @Volatile private var currentActivity: WeakReference<BridgeActivity>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -99,9 +103,10 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
         dropboxRegistry.register(sync, allowRestore = enabled, allowPasswordReset = enabled)
     }
 
-    fun revoke(owner: Activity, release: Boolean = false) {
+    fun revoke(owner: Activity, release: Boolean = false, generation: String? = null) {
         val revoked = synchronized(this) {
             if (access?.owner != null && access?.owner !== owner) return
+            if (generation != null && access?.generation != generation) return
             val hadAccess = access != null
             epoch++
             coordinator.revoke()
@@ -123,9 +128,14 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
         return commit()
     }
 
+    fun attachActivity(owner: BridgeActivity) {
+        currentActivity = WeakReference(owner)
+    }
+
     fun refreshRestoredDataset() {
-        val owner = synchronized(this) { access?.owner } as? BridgeActivity ?: return
+        val owner = currentActivity?.get() ?: return
         owner.runOnUiThread {
+            if (owner.isDestroyed || owner.isFinishing) return@runOnUiThread
             owner.bridge?.webView?.evaluateJavascript(
                 "window.dispatchEvent(new Event('cardnest:dataset-restored'))",
                 null,
@@ -136,20 +146,29 @@ class CardNestBackupApplication : DropboxSyncApplication(), ManualBackupBiometri
     @Synchronized
     fun hasAccess(owner: Activity): Boolean = access?.owner === owner
 
-    fun authorize(owner: Activity, namespace: String, pin: String): Boolean {
+    @Synchronized
+    internal fun <T> commitManualRestore(owner: Activity, generation: String, commit: () -> T): T {
+        val grant = access
+        check(grant != null && grant.owner === owner && grant.generation == generation &&
+            !owner.isFinishing && !owner.isDestroyed)
+        return commitRestore(grant.token, commit)
+    }
+
+    fun authorize(owner: Activity, namespace: String, pin: String): String? {
         revoke(owner)
         val expectedEpoch = synchronized(this) { epoch }
         val preferences = readSecurityPreferences()
         val storedHash = preferences["security_pin_hash"]
-        if (storedHash != null && !matchesPin(pin, storedHash)) return false
+        if (storedHash != null && !matchesPin(pin, storedHash)) return null
         return synchronized(this) {
-            if (expectedEpoch != epoch || owner.isFinishing || owner.isDestroyed) return@synchronized false
-            access = Access(owner, namespace, UUID.randomUUID().toString(), coordinator.authorize())
+            if (expectedEpoch != epoch || owner.isFinishing || owner.isDestroyed) return@synchronized null
+            val generation = UUID.randomUUID().toString()
+            access = Access(owner, namespace, generation, coordinator.authorize())
             unattendedBackup = storedHash == null
             val biometrics = storedHash != null && preferences["security_biometric_unlock"] == "1"
             manualBiometrics.updateEnabled(biometrics)
             dropboxBiometrics.updateEnabled(biometrics)
-            true
+            generation
         }
     }
 
@@ -219,10 +238,31 @@ class CardNestBackupHostPlugin : Plugin() {
             return
         }
         try {
-            if (host.authorize(owner, namespace, call.getString("pin") ?: "")) call.resolve()
+            val generation = host.authorize(owner, namespace, call.getString("pin") ?: "")
+            if (generation != null) call.resolve(JSObject().put("generation", generation))
             else call.reject("Backup access was denied. Check the application PIN and try again.")
         } catch (_: Exception) {
             call.reject("CardNest security preferences could not be verified.")
+        }
+    }
+
+    @PluginMethod
+    fun commitRestore(call: PluginCall) {
+        val owner = activity ?: return call.reject("CardNest is unavailable.")
+        val host = owner.application as? CardNestBackupApplication
+            ?: return call.reject("CardNest backup host is unavailable.")
+        val generation = call.getString("generation") ?: return call.reject("Restore access expired.")
+        val sqlite = bridge.getPlugin("CapacitorSQLite")?.instance as? CapacitorSQLitePlugin
+            ?: return call.reject("CardNest SQLite is unavailable.")
+        try {
+            host.commitManualRestore(owner, generation) {
+                // Capacitor dispatches both plugins on its SQLite call thread. Commit
+                // the existing transaction while holding the same monitor as revocation.
+                call.data.put("database", "cardnest")
+                sqlite.commitTransaction(call)
+            }
+        } catch (_: IllegalStateException) {
+            call.reject("Restore access expired.", "cancelled")
         }
     }
 

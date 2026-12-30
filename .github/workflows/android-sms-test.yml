@@ -17,7 +17,7 @@ jobs:
     env:
       COMPILE_SDK_VERSION: '36'
       TARGET_SDK_VERSION: '36'
-      MIN_SDK_VERSION: '24'
+      MIN_SDK_VERSION: '26'
       TEST_APPLICATION_ID: com.actionanand.cardnest.app.debug
 
     steps:
@@ -118,14 +118,15 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          from os import environ
 
           variables = Path("android/variables.gradle")
           source = variables.read_text()
           import re
           for key, value in (
-              ("minSdkVersion", "26"),
-              ("compileSdkVersion", "36"),
-              ("targetSdkVersion", "36"),
+              ("minSdkVersion", environ["MIN_SDK_VERSION"]),
+              ("compileSdkVersion", environ["COMPILE_SDK_VERSION"]),
+              ("targetSdkVersion", environ["TARGET_SDK_VERSION"]),
           ):
               source, count = re.subn(
                   rf"(?m)^(\s*{key}\s*=\s*).*?$",
