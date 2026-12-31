@@ -1,5 +1,6 @@
 import { LoadingService } from './core/services/loading.service';
 import { AppLoader } from './shared/app-loader';
+import { AnnouncementPopup } from './shared/announcements/announcement-popup';
 import {
   afterNextRender,
   Component,
@@ -48,7 +49,15 @@ function sanitizedMoneyInput(value: string): string {
 
 @Component({
   selector: 'app-root',
-  imports: [AppLoader, RouterOutlet, RouterLink, RouterLinkActive, AppIcon, PaymentSourcePicker],
+  imports: [
+    AnnouncementPopup,
+    AppLoader,
+    RouterOutlet,
+    RouterLink,
+    RouterLinkActive,
+    AppIcon,
+    PaymentSourcePicker,
+  ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   host: {
@@ -75,6 +84,26 @@ export class App {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly showNotificationPermissionConfirmation = signal(false);
+  private readonly announcementStartupReady = signal(false);
+  private readonly notificationPermissionRequestPending = signal(false);
+  readonly announcementAvailable = computed(
+    () =>
+      this.announcementStartupReady() &&
+      this.database.ready() &&
+      !this.database.writeRecoveryNeeded() &&
+      !this.loading.starting() &&
+      !this.loading.active() &&
+      this.appLock.foreground() &&
+      !this.appLock.locked() &&
+      !this.appLock.biometricInProgress() &&
+      !this.unlocking() &&
+      !this.showNotificationPermissionConfirmation() &&
+      !this.notificationPermissionRequestPending() &&
+      !this.flashTransactionOpen() &&
+      !this.mobileMenuOpen() &&
+      !this.router.currentNavigation() &&
+      this.router.url === '/',
+  );
   readonly blockingDialogOpen = signal(false);
   readonly mobileMenuOpen = signal(false);
   readonly lockPin = signal('');
@@ -207,7 +236,11 @@ export class App {
                 'WARNING',
               );
             });
-        void this.openNotificationPermissionConfirmationIfNeeded();
+        void this.openNotificationPermissionConfirmationIfNeeded()
+          .catch(() => undefined)
+          .finally(() => {
+            if (!this.destroyRef.destroyed) this.announcementStartupReady.set(true);
+          });
       });
     });
   }
@@ -232,22 +265,28 @@ export class App {
   }
 
   async confirmNotificationPermission(): Promise<void> {
+    if (this.notificationPermissionRequestPending()) return;
+    this.notificationPermissionRequestPending.set(true);
     this.showNotificationPermissionConfirmation.set(false);
-    const granted = await this.notifications.requestPermission(
-      this.store.cards(),
-      (cardId, reference) => this.store.cardBillingDue(cardId, reference),
-    );
-    const schedulingError = this.notifications.lastError();
+    try {
+      const granted = await this.notifications.requestPermission(
+        this.store.cards(),
+        (cardId, reference) => this.store.cardBillingDue(cardId, reference),
+      );
+      const schedulingError = this.notifications.lastError();
 
-    this.snackbar.show(
-      granted && !schedulingError
-        ? 'Notifications are enabled. CardNest will send private card reminders.'
-        : (schedulingError ??
-            'Notifications were not enabled. You can allow them later in Android settings.'),
-      granted && !schedulingError ? 'SUCCESS' : 'WARNING',
-      15000,
-    );
-    queueMicrotask(() => this.mainContent()?.nativeElement.focus());
+      this.snackbar.show(
+        granted && !schedulingError
+          ? 'Notifications are enabled. CardNest will send private card reminders.'
+          : (schedulingError ??
+              'Notifications were not enabled. You can allow them later in Android settings.'),
+        granted && !schedulingError ? 'SUCCESS' : 'WARNING',
+        15000,
+      );
+    } finally {
+      this.notificationPermissionRequestPending.set(false);
+      queueMicrotask(() => this.mainContent()?.nativeElement.focus());
+    }
   }
 
   async submitUnlock(event: Event): Promise<void> {

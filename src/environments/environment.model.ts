@@ -1,3 +1,4 @@
+import type { AnnouncementEnvironment } from './announcements.config';
 import type { BackupSuiteConfig } from '@ng-ar/backup-ui';
 
 type DropboxSyncConfig = NonNullable<BackupSuiteConfig['dropbox']>;
@@ -35,6 +36,7 @@ export interface DropboxEnvironment extends DropboxBrowserConfig, DropboxNativeC
 }
 
 export interface AppEnvironment {
+  readonly announcements?: AnnouncementEnvironment;
   readonly smsPageSize: number;
   readonly rescanOnParserUpgrade: boolean;
   readonly maxWallets: number;

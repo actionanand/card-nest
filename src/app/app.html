@@ -400,3 +400,5 @@
     appLock.foreground() && !appLock.locked() && !showNotificationPermissionConfirmation()
   "
 />
+
+<app-announcement-popup [available]="announcementAvailable()" [foreground]="appLock.foreground()" />

@@ -4,6 +4,7 @@ import { createDropboxEnvironment } from './dropbox.config';
 
 export const environment: AppEnvironment = {
   ...production,
+  announcements: undefined,
   backupValidation: true,
   dropboxSync: createDropboxEnvironment({
     enabled: false,

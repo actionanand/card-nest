@@ -1,3 +1,5 @@
+import { environment } from '../../../environments/environment';
+import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { of } from 'rxjs';
@@ -16,6 +18,9 @@ import { ConsumerWalletService } from '../../core/services/consumer-wallet.servi
 describe('Settings controls', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    TestBed.overrideProvider(APP_ENVIRONMENT, {
+      useFactory: () => ({ ...environment, announcements: undefined }),
+    });
     TestBed.configureTestingModule({
       imports: [SettingsPage],
       providers: [

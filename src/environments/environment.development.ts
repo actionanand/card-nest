@@ -1,6 +1,8 @@
+import { announcementConfig } from './announcements.config';
 import { AppEnvironment } from './environment.model';
 import { createDropboxEnvironment } from './dropbox.config';
 export const environment: AppEnvironment = {
+  announcements: announcementConfig,
   smsPageSize: 200,
   rescanOnParserUpgrade: false,
   maxWallets: 15,

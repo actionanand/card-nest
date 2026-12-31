@@ -1,3 +1,5 @@
+import { environment } from '../environments/environment';
+import { APP_ENVIRONMENT } from './core/services/app-environment';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
@@ -135,6 +137,9 @@ describe('App', () => {
     store.addTransaction.mockClear();
     store.materializeRecurringTransactions.mockClear();
     store.cardDueAmount.mockClear();
+    TestBed.overrideProvider(APP_ENVIRONMENT, {
+      useFactory: () => ({ ...environment, announcements: undefined }),
+    });
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [

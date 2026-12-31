@@ -375,3 +375,11 @@ use Maven Central 1.6.2. Backup replacement retains local SMS evidence and
 discovery progress and warns before clearing saved full card details. See the
 [Backup & Restore configuration](documentation/DROPBOX_CONFIGURATION.md) and
 [validation report](documentation/BACKUP_VALIDATION.md).
+
+## In-app announcements
+
+CardNest can display read-only app-specific and shared announcements from
+[AR App Announcements](https://github.com/actionanand/ar-app-announcements).
+The [configuration and integration guide](documentation/IN_APP_ANNOUNCEMENTS.md)
+explains the local feature flag, remote schedule and repeat policies, safe
+presentation, and validation procedure.
