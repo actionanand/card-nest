@@ -7,21 +7,104 @@
   justify-self: start;
 }
 
-form,
-form label:not(.consent) {
-  display: grid;
-  gap: 0.75rem;
-  justify-items: start;
+.backup-page.access-gate {
+  // Align the back action and access card in one compact column. The authorized
+  // library panel keeps the normal full-width page layout.
+  width: min(100%, 40rem);
+  padding-inline: clamp(1rem, 3vw, 2rem);
 }
 
-form label[hidden] {
+.backup-access {
+  display: grid;
+  gap: 1.25rem;
+  padding: clamp(1rem, 3.5vw, 1.75rem);
+}
+
+.backup-access h1 {
+  margin: 0;
+  font-size: clamp(1.7rem, 4vw, 2.15rem);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.access-form {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.pin-field {
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.pin-field[hidden] {
   display: none;
 }
 
 .consent {
+  // The entire label is tappable, not just the native checkbox.
   display: flex;
-  gap: 0.5rem;
-  align-items: baseline;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 3rem;
+  padding: 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  color: var(--ink);
+  background: var(--surface-2);
+  font-size: 0.925rem;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.consent input[type='checkbox'] {
+  // Override the global full-width text-field dimensions only here.
+  flex: 0 0 1.25rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  min-height: 0;
+  padding: 0;
+  margin: 0.1rem 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.consent span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.continue-button {
+  width: 100%;
+  min-height: 3rem;
+  border-radius: 0.75rem;
+  color: var(--on-accent);
+}
+
+.continue-button:disabled {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.access-status,
+.access-error {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.access-status {
+  color: var(--muted);
+}
+
+.access-error {
+  color: var(--danger);
 }
 
 ng-ar-backup-restore {

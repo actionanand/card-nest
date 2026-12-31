@@ -1,4 +1,4 @@
-<div class="page backup-page">
+<div class="page backup-page" [class.access-gate]="!backup.authorized()">
   <a class="btn back-link" routerLink="/settings" fragment="data">
     <app-icon name="back" aria-hidden="true" /> Back to settings
   </a>
@@ -6,12 +6,14 @@
   @if (backup.authorized()) {
     <ng-ar-backup-restore tabindex="-1" [themeMode]="theme()" />
   } @else {
-    <section class="panel" aria-labelledby="backup-access-title">
+    <section class="panel backup-access" aria-labelledby="backup-access-title">
       <h1 id="backup-access-title">Backup &amp; Restore</h1>
       @if (!backup.available()) {
-        <p role="status">Unlock CardNest and wait for local storage to become available.</p>
+        <p class="access-status" role="status">
+          Unlock CardNest and wait for local storage to become available.
+        </p>
       } @else {
-        <form (submit)="authorize($event, pinInput.value); pinInput.value = ''">
+        <form class="access-form" (submit)="authorize($event, pinInput.value); pinInput.value = ''">
           @if (validationBuild) {
             <label class="consent">
               <input
@@ -20,11 +22,13 @@
                 [checked]="confirmed()"
                 (change)="confirmed.set(consent.checked)"
               />
-              I confirm this isolated validation dataset contains only synthetic records.
+              <span
+                >I confirm this isolated validation dataset contains only synthetic records.</span
+              >
             </label>
           }
-          <label [hidden]="!pin.hasPin()">
-            Application PIN
+          <label class="pin-field" [hidden]="!pin.hasPin()">
+            <span>Application PIN</span>
             <input
               #pinInput
               type="password"
@@ -35,10 +39,10 @@
             />
           </label>
           @if (error()) {
-            <p role="alert">{{ error() }}</p>
+            <p class="access-error" role="alert">{{ error() }}</p>
           }
           <button
-            class="btn btn-primary"
+            class="btn btn-primary continue-button"
             type="submit"
             [disabled]="authorizing() || (validationBuild && !confirmed())"
           >
