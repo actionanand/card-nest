@@ -30,11 +30,18 @@ jobs:
       - name: Verify Dropbox configuration injection
         run: npm run test:dropbox-config
 
-      - name: Build Angular app for GitHub Pages
-        # Public users must never enter the isolated Dropbox validation environment.
-        run: npm run build:gh -- --configuration=production
+      - name: Configure production Dropbox app key
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+        run: npm run configure:dropbox
 
-      - name: Verify public backup configuration
+      - name: Build Angular app for GitHub Pages
+        # Public hosted Dropbox retains its prior namespace and has no test consent.
+        run: npm run build:gh -- --configuration=production,github-pages
+
+      - name: Verify hosted Dropbox configuration
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -43,11 +50,14 @@ jobs:
           const dir = 'dist/card-nest/browser';
           const scripts = readdirSync(dir).filter(name => name.endsWith('.js'))
             .map(name => readFileSync(`${dir}/${name}`, 'utf8'));
-          if (!scripts.some(script => script.includes('/cardnest-managed-backups')) ||
-              scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
-            throw new Error('Public build must use the production backup environment.');
+          const key = (process.env.DROPBOX_APP_KEY ?? '').trim();
+          if (!/^[a-z0-9]{15}$/.test(key) ||
+              scripts.some(script => script.includes('DROPBOX_APP_KEY_PLACEHOLDER')) ||
+              !scripts.some(script => script.includes(key)) ||
+              !scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
+            throw new Error('Hosted Dropbox configuration is missing from the browser bundle.');
           }
-          console.log('Public backup configuration verified.');
+          console.log('Hosted Dropbox configuration verified (app key not printed).');
           NODE
 
       - name: Copy error files to redirect to home

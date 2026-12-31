@@ -32,18 +32,18 @@ On Android, CardNest captures a single-use native authorization request before q
 
 ## Dropbox registration
 
-Production Dropbox remains disabled pending authorized live testing, including on the public GitHub Pages app. Normal production Manual Backup and Restore never requests synthetic-data confirmation. When no application PIN is configured, the backup panel opens automatically once local storage is ready; when a PIN is configured, the existing PIN verification remains mandatory.
+The public GitHub Pages app provides both Manual Backup and Dropbox Sync using its existing hosted registration. The default production/Android configuration remains disabled pending authorized Android live testing. Public Pages and normal production backup access never request synthetic-data confirmation. When no application PIN is configured, the backup panel opens automatically once local storage is ready; when a PIN is configured, the existing PIN verification remains mandatory.
 
-The explicitly selected `production,dropbox-test` browser build and `backup-validation` Android build retain the synthetic-data safeguard. A successful confirmation is remembered only in the running app session, for the same dataset generation, PIN credential revision and lock revision. Reopening the route does not require confirmation again in that session. Reloading the app, replacing data, or changing security state requires a new confirmation. Consent does not preserve the separate host-access grant or bypass PIN checks. Do not deploy the isolated test build to the public Pages site.
+The explicitly selected `production,dropbox-test` browser build and `backup-validation` Android build retain the synthetic-data safeguard. A successful confirmation is remembered only in the running app session, for the same dataset generation, PIN credential revision and lock revision. Reopening the route does not require confirmation again in that session. Reloading the app, replacing data, or changing security state requires a new confirmation. Consent does not preserve the separate host-access grant or bypass PIN checks. The public Pages workflow selects `production,github-pages` instead.
 
 Configure a Dropbox **App Folder** app with CardNest as the assigned folder name and grant account-info read, file metadata read, and file content read/write. These are dedicated managed directories relative to the authorized App Folder.
 
-| Environment                          | Namespace       | Managed directory                |
-| ------------------------------------ | --------------- | -------------------------------- |
-| Production                           | `cardnest`      | `/cardnest-managed-backups`      |
-| Hosted pilot and isolated validation | `cardnest-test` | `/cardnest-managed-test-backups` |
+| Environment                                 | Namespace       | Managed directory                |
+| ------------------------------------------- | --------------- | -------------------------------- |
+| Production                                  | `cardnest`      | `/cardnest-managed-backups`      |
+| Existing public web and isolated validation | `cardnest-test` | `/cardnest-managed-test-backups` |
 
-The browser uses the exact registered redirect URI. The hosted-test template retains `https://actionanand.github.io/card-nest/dropbox/callback`; before testing on an isolated host, configure its own registered callback URI instead. The public Pages build does not perform test Dropbox OAuth. Local validation can use `http://localhost:3028/dropbox/callback`. Android uses the library manifest's `db-<app-key>` scheme generated at Capacitor sync. Use `npm run configure:dropbox` with the registered App Key in the existing CI environment variable. Never commit credentials or use the production registration in automated tests.
+The browser uses the exact registered redirect URI. Public Pages retains `https://actionanand.github.io/card-nest/dropbox/callback`, the same app key, namespace and managed directory as the earlier hosted integration. The `-test` suffix is retained for compatibility with existing hosted credentials and backups; no remote data or local credentials are migrated or deleted. Use a separate registration or isolated account/data for validation. Local validation can use `http://localhost:3028/dropbox/callback`. Android uses the library manifest's `db-<app-key>` scheme generated at Capacitor sync. Use `npm run configure:dropbox` with the registered App Key in the existing CI environment variable. Never commit credentials or use the production registration in automated tests.
 
 Maven 1.6.2 resumes observing recovered Android waiting notifications after temporary WorkManager or storage failures. It backs off within the original schedule window and stops observing when the notice is dismissed. WorkManager owns backup execution and retries. CardNest uses the existing library notification permission and supplies its host authorization policy. [Native release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.2)
 

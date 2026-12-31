@@ -7,7 +7,7 @@ if (!/^[a-z0-9]{15}$/.test(key)) {
   throw new Error('DROPBOX_APP_KEY must be a 15-character lowercase alphanumeric app key.');
 }
 
-const files = ['environment.production.ts', 'environment.dropbox-test.ts'];
+const files = ['environment.production.ts', 'environment.github-pages.ts'];
 // Validate every target before writing any file, so bad input cannot leave a
 // partially configured checkout. Only the expected appKey property is replaced.
 const updates = files.map((name) => {
@@ -30,5 +30,5 @@ const updates = files.map((name) => {
 
 for (const { file, content } of updates) writeFileSync(file, content, 'utf8');
 console.log(
-  '[Dropbox] App key injected into production and hosted-test environments (value not printed).',
+  '[Dropbox] App key injected into production and GitHub Pages environments (value not printed).',
 );

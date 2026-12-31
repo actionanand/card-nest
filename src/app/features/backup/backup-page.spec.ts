@@ -12,6 +12,7 @@ import { CardNestBackup } from './card-nest-backup';
 describe('Backup access confirmation', () => {
   function setup({
     hosted = true,
+    pilot = true,
     validation = false,
     remembered = false,
     hasPin = false,
@@ -32,7 +33,7 @@ describe('Backup access confirmation', () => {
           useValue: {
             ...production,
             backupValidation: validation,
-            dropboxSync: { ...production.dropboxSync, enabled: hosted, webPilot: hosted },
+            dropboxSync: { ...production.dropboxSync, enabled: hosted, webPilot: hosted && pilot },
           },
         },
         {
@@ -132,6 +133,28 @@ describe('Backup access confirmation', () => {
     expect(checkbox).toBeNull();
     expect(authorize).toHaveBeenCalledExactlyOnceWith('', false);
     expect(pinInput?.labels?.[0].hidden).toBe(true);
+  });
+
+  it('opens public web backup with Dropbox enabled and no synthetic consent', async () => {
+    const { fixture, checkbox, authorize } = setup({ hosted: true, pilot: false });
+    await fixture.whenStable();
+    expect(checkbox).toBeNull();
+    expect(authorize).toHaveBeenCalledExactlyOnceWith('', false);
+  });
+
+  it('requires a PIN only on hosted web when Dropbox is enabled and PIN is configured', async () => {
+    const { fixture, form, checkbox, authorize, pinInput } = setup({
+      hosted: true,
+      pilot: false,
+      hasPin: true,
+    });
+    expect(checkbox).toBeNull();
+    expect(pinInput?.required).toBe(true);
+    expect(authorize).not.toHaveBeenCalled();
+    pinInput!.value = '1234';
+    submit(form!);
+    await fixture.whenStable();
+    expect(authorize).toHaveBeenCalledExactlyOnceWith('1234', false);
   });
 
   it('requires the existing PIN in production without synthetic-data confirmation', async () => {

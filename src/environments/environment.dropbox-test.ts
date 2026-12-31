@@ -1,17 +1,12 @@
 import type { AppEnvironment } from './environment.model';
-import { environment as production } from './environment.production';
-import { createDropboxEnvironment } from './dropbox.config';
+import { environment as pages } from './environment.github-pages';
 
-/** Explicitly selected browser validation build; never the public Pages deployment. */
+/** Explicit browser validation only. Never selected by the public deployment. */
 export const environment: AppEnvironment = {
-  ...production,
-  dropboxSync: createDropboxEnvironment({
-    // Inject the isolated test app key for an explicitly selected validation build.
-    appKey: 'DROPBOX_APP_KEY_PLACEHOLDER',
-    enabled: true,
+  ...pages,
+  backupValidation: true,
+  dropboxSync: {
+    ...pages.dropboxSync,
     webPilot: true,
-    namespace: 'cardnest-test',
-    directory: '/cardnest-managed-test-backups',
-    redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
-  }),
+  },
 };

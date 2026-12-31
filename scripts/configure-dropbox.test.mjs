@@ -18,7 +18,7 @@ const key = 'abc123def456ghi';
 const localKey = 'xyz123abc456def';
 const placeholder = 'DROPBOX_APP_KEY_PLACEHOLDER';
 const productionPath = 'src/environments/environment.production.ts';
-const hostedPath = 'src/environments/environment.dropbox-test.ts';
+const hostedPath = 'src/environments/environment.github-pages.ts';
 const developmentPath = 'src/environments/environment.development.ts';
 const generatedPath = 'src/environments/dropbox-key.generated.ts';
 const localFilePath = '.env.dropbox.local';
@@ -75,7 +75,7 @@ function assertRejectedWithoutWrites(project, envKey = key) {
   return result;
 }
 
-test('injects production and hosted test while preserving local development and legacy files', (t) => {
+test('injects production and hosted Pages while preserving local development and legacy files', (t) => {
   const project = fixture(t);
   const result = project.run();
   assert.equal(result.status, 0, result.stderr);
@@ -103,7 +103,11 @@ test('trims the supplied key and supports double-quoted placeholders with spacin
   assert.ok(!(result.stdout + result.stderr).includes(key));
 });
 
-for (const [label, envKey] of [['missing', null], ['empty', ''], ['blank', ' \t\n']]) {
+for (const [label, envKey] of [
+  ['missing', null],
+  ['empty', ''],
+  ['blank', ' \t\n'],
+]) {
   test(`rejects a ${label} CI key without falling back to local files`, (t) => {
     assertRejectedWithoutWrites(fixture(t), envKey);
   });
@@ -122,7 +126,7 @@ for (const [label, envKey] of [
   });
 }
 
-test('validates both files before writing when the hosted test placeholder is missing', (t) => {
+test('validates both files before writing when the hosted Pages placeholder is missing', (t) => {
   const hosted = source().replace('appKey:', 'unrelatedKey:');
   assertRejectedWithoutWrites(fixture(t, { hosted }));
 });
@@ -136,7 +140,7 @@ test('rejects duplicate placeholders before modifying either target', (t) => {
   assertRejectedWithoutWrites(fixture(t, { hosted }));
 });
 
-test('does not partially update production if the hosted test file is absent', (t) => {
+test('does not partially update production if the hosted Pages file is absent', (t) => {
   assertRejectedWithoutWrites(fixture(t, { hosted: null }));
 });
 

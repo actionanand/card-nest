@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 // Import the concrete files: Angular replaces ./environment during development tests.
 import { environment as production } from './environment.production';
 import { environment as development } from './environment.development';
+import { environment as pages } from './environment.github-pages';
 import { environment as hostedTest } from './environment.dropbox-test';
 import { CARDNEST_APP_NAME, createDropboxEnvironment } from './dropbox.config';
 
@@ -46,6 +47,7 @@ describe('Dropbox build environment', () => {
       production.dropboxSync!,
       development.dropboxSync!,
       hostedTest.dropboxSync!,
+      pages.dropboxSync,
     ]) {
       expect(config.appName).toBe(CARDNEST_APP_NAME);
       expect(config.prefix).toBe(CARDNEST_APP_NAME);
@@ -83,5 +85,25 @@ describe('Dropbox build environment', () => {
       directory: '/cardnest-managed-test-backups',
       redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
     });
+  });
+  it('keeps the public web Dropbox account and backup directory with no validation-only prompt', () => {
+    expect(pages.backupValidation).toBe(false);
+    expect(pages.dropboxSync).toMatchObject({
+      enabled: !!pages.dropboxSync.appKey,
+      webPilot: false,
+      namespace: 'cardnest-test',
+      directory: '/cardnest-managed-test-backups',
+      redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
+    });
+    const configured = createDropboxEnvironment({
+      ...pages.dropboxSync,
+      enabled: true,
+      appKey: testTarget.appKey,
+    });
+    expect(configured.enabled).toBe(true);
+    expect(configured.webPilot).toBe(false);
+    expect(configured.passwordProtection).toBe(true);
+    expect(configured.requireEncryptedRestore).toBe(true);
+    expect(hostedTest.backupValidation).toBe(true);
   });
 });
