@@ -30,6 +30,9 @@ jobs:
       - name: Verify Dropbox configuration injection
         run: npm run test:dropbox-config
 
+      - name: Test platform-specific backup configuration and integration
+        run: npm test -- --watch=false --include 'src/environments/dropbox.config.spec.ts' --include 'src/app/features/backup/*.spec.ts'
+
       - name: Configure production Dropbox app key
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}

@@ -1,6 +1,6 @@
 import { announcementConfig } from './announcements.config';
 import { AppEnvironment } from './environment.model';
-import { createDropboxEnvironment } from './dropbox.config';
+import { CARDNEST_SHARED_DROPBOX_DIRECTORY, createDropboxEnvironment } from './dropbox.config';
 export const environment: AppEnvironment = {
   announcements: announcementConfig,
   smsPageSize: 200,
@@ -15,7 +15,7 @@ export const environment: AppEnvironment = {
     enabled: false,
     webPilot: false,
     namespace: 'cardnest',
-    directory: '/cardnest-managed-backups',
+    directory: CARDNEST_SHARED_DROPBOX_DIRECTORY,
     redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
   }),
 };

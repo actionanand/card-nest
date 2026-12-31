@@ -1,6 +1,6 @@
 import type { AppEnvironment } from './environment.model';
 import { environment as production } from './environment.production';
-import { createDropboxEnvironment } from './dropbox.config';
+import { CARDNEST_VALIDATION_DROPBOX_DIRECTORY, createDropboxEnvironment } from './dropbox.config';
 
 export const environment: AppEnvironment = {
   ...production,
@@ -11,7 +11,7 @@ export const environment: AppEnvironment = {
     webPilot: false,
     appKey: '',
     namespace: 'cardnest-test',
-    directory: '/cardnest-managed-test-backups',
+    directory: CARDNEST_VALIDATION_DROPBOX_DIRECTORY,
     redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
   }),
 };

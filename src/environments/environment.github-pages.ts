@@ -1,6 +1,6 @@
 import type { AppEnvironment } from './environment.model';
 import { environment as production } from './environment.production';
-import { createDropboxEnvironment } from './dropbox.config';
+import { CARDNEST_SHARED_DROPBOX_DIRECTORY, createDropboxEnvironment } from './dropbox.config';
 
 /** Public GitHub Pages build; retain the existing hosted backup identity. */
 export const environment = {
@@ -12,7 +12,7 @@ export const environment = {
     enabled: true,
     webPilot: false,
     namespace: 'cardnest-test',
-    directory: '/cardnest-managed-test-backups',
+    directory: CARDNEST_SHARED_DROPBOX_DIRECTORY,
     redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
   }),
 } satisfies AppEnvironment;

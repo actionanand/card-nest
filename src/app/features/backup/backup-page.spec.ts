@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -70,6 +71,7 @@ describe('Backup access confirmation', () => {
       ready,
       context,
       validationConfirmed,
+      revoke: TestBed.inject(CardNestBackup).revoke,
     };
   }
 
@@ -239,6 +241,24 @@ describe('Backup access confirmation', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('preserves the suite redirect transaction on web pagehide and revokes on cached return', () => {
+    const platform = vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('web');
+    const { revoke } = setup({ hosted: true, available: false });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(revoke).not.toHaveBeenCalled();
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(true);
+    platform.mockRestore();
+  });
+
+  it('still revokes Android host access on pagehide', () => {
+    const platform = vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android');
+    const { revoke } = setup({ hosted: false, available: false });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(true);
+    platform.mockRestore();
   });
 
   it('keeps the unavailable-storage status instead of showing a form', () => {

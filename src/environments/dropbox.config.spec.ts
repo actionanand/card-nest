@@ -4,7 +4,13 @@ import { environment as production } from './environment.production';
 import { environment as development } from './environment.development';
 import { environment as pages } from './environment.github-pages';
 import { environment as hostedTest } from './environment.dropbox-test';
-import { CARDNEST_APP_NAME, createDropboxEnvironment } from './dropbox.config';
+import {
+  CARDNEST_APP_NAME,
+  CARDNEST_SHARED_DROPBOX_DIRECTORY,
+  CARDNEST_VALIDATION_DROPBOX_DIRECTORY,
+  createDropboxEnvironment,
+  dropboxForPlatform,
+} from './dropbox.config';
 
 const testTarget = {
   enabled: true,
@@ -68,21 +74,21 @@ describe('Dropbox build environment', () => {
       enabled: false,
       webPilot: false,
       namespace: 'cardnest',
-      directory: '/cardnest-managed-backups',
+      directory: CARDNEST_SHARED_DROPBOX_DIRECTORY,
       redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
     });
     expect(development.dropboxSync).toMatchObject({
       enabled: !!development.dropboxSync!.appKey,
       webPilot: true,
-      namespace: 'cardnest-test',
-      directory: '/cardnest-managed-test-backups',
+      namespace: 'cardnest-validation',
+      directory: CARDNEST_VALIDATION_DROPBOX_DIRECTORY,
       redirectUri: 'http://localhost:3028/dropbox/callback',
     });
     expect(hostedTest.dropboxSync).toMatchObject({
       enabled: !!hostedTest.dropboxSync!.appKey,
       webPilot: true,
-      namespace: 'cardnest-test',
-      directory: '/cardnest-managed-test-backups',
+      namespace: 'cardnest-validation',
+      directory: CARDNEST_VALIDATION_DROPBOX_DIRECTORY,
       redirectUri: 'https://actionanand.github.io/card-nest/dropbox/callback',
     });
   });
@@ -105,5 +111,44 @@ describe('Dropbox build environment', () => {
     expect(configured.passwordProtection).toBe(true);
     expect(configured.requireEncryptedRestore).toBe(true);
     expect(hostedTest.backupValidation).toBe(true);
+  });
+});
+
+describe('Dropbox platform settings', () => {
+  const config = createDropboxEnvironment({ ...testTarget, webPilot: false });
+
+  it('passes unlimited browser settings without the Android-only fields rejected by the published engine', () => {
+    const web = dropboxForPlatform(config, 'web');
+    expect(web).toMatchObject({
+      enabled: true,
+      directory: config.directory,
+      passwordProtection: true,
+      requireEncryptedRestore: true,
+      extension: 'bkcn',
+    });
+    for (const key of [
+      'retentionCount',
+      'retentionScope',
+      'showAndroidSizeSettings',
+      'showAndroidRetentionSettings',
+    ]) {
+      expect(web).not.toHaveProperty(key);
+    }
+  });
+
+  it('keeps the native two-backup policy and blocks unsupported or disabled platforms', () => {
+    expect(dropboxForPlatform(config, 'android')).toEqual(config);
+    expect(dropboxForPlatform(config, 'ios')).toBeUndefined();
+    expect(dropboxForPlatform(undefined, 'web')).toBeUndefined();
+    expect(dropboxForPlatform({ ...config, enabled: false }, 'android')).toBeUndefined();
+    expect(dropboxForPlatform({ ...config, enabled: false }, 'web')).toBeUndefined();
+  });
+
+  it('shares the remote directory between public web and native production without changing local credential identities', () => {
+    expect(production.dropboxSync!.directory).toBe(pages.dropboxSync.directory);
+    expect(production.dropboxSync!.namespace).toBe('cardnest');
+    expect(pages.dropboxSync.namespace).toBe('cardnest-test');
+    expect(development.dropboxSync!.directory).not.toBe(pages.dropboxSync.directory);
+    expect(hostedTest.dropboxSync!.directory).not.toBe(pages.dropboxSync.directory);
   });
 });

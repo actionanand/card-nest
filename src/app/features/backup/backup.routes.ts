@@ -6,6 +6,7 @@ import {
   CARDNEST_APP_NAME,
   backupFile,
   backupPasswordPolicy,
+  dropboxForPlatform,
 } from '../../../environments/dropbox.config';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
 import { CardNestBackup } from './card-nest-backup';
@@ -31,10 +32,7 @@ export function backupRoutes(): Routes {
           restoreExtensions: [backupFile.extension],
           nativeFiles: {},
         },
-        dropbox:
-          environment?.enabled && ['web', 'android'].includes(Capacitor.getPlatform())
-            ? environment
-            : undefined,
+        dropbox: dropboxForPlatform(environment, Capacitor.getPlatform()),
       }),
       component: BackupPage,
     },

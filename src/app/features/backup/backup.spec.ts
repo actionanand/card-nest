@@ -10,6 +10,7 @@ import { SqliteDatabase } from '../../core/data/sqlite-database';
 import { AppLockService } from '../../core/services/app-lock.service';
 import { ApplicationPinService } from '../../core/services/application-pin.service';
 import { CardNestBackup } from './card-nest-backup';
+import { createDropboxEnvironment, dropboxForPlatform } from '../../../environments/dropbox.config';
 import { PROTECTED_CARD_RESTORE_NOTICE } from '../../core/data/backup-schema';
 
 // Angular can preload Capacitor in the clean CI runner. Give the browser
@@ -91,11 +92,20 @@ describe('CardNest backup suite integration', () => {
               compressionEnabled: false,
             },
             dropbox: {
-              enabled: true,
-              directory: '/cardnest-managed-test-backups',
-              passwordProtection: true,
-              requireEncryptedRestore: true,
+              ...dropboxForPlatform(
+                createDropboxEnvironment({
+                  enabled: true,
+                  appKey: 'abc123def456ghi',
+                  directory: '/cardnest-managed-test-backups',
+                  namespace: 'cardnest-test',
+                  redirectUri: 'http://localhost:3028/dropbox/callback',
+                  webPilot: false,
+                }),
+                'web',
+              )!,
+              // Keep the synthetic byte-array fixtures compatible.
               compressionEnabled: false,
+              passwordPolicy: undefined,
             },
           },
           mockCloud,
@@ -281,6 +291,25 @@ describe('CardNest backup suite integration', () => {
     });
     expect(TestBed.inject(SqliteDatabase).inspectBackup).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps more than two separately verified encrypted web backups in the shared directory', async () => {
+    await backup.authorize('');
+    suite.setHostAccess(true);
+    await cloud.connect();
+    await cloud.setBrowserSessionPassword(currentPassword, currentPassword);
+    const upload = vi.spyOn(mockCloud, 'create');
+    for (let index = 0; index < 4; index++) {
+      await cloud.createBackup();
+    }
+    expect(upload).toHaveBeenCalledTimes(4);
+    const history = await mockCloud.list('/cardnest-managed-test-backups', controller.signal);
+    expect(history).toHaveLength(4);
+    expect(new Set(history.map((entry) => entry.path)).size).toBe(4);
+    for (const [path, bytes] of upload.mock.calls) {
+      expect(path).toMatch(/^\/cardnest-managed-test-backups\/.+\.bkcn$/);
+      expect(await bytes.text()).not.toContain(data);
+    }
   });
 
   it('cross-restores browser Manual and Dropbox files without mixing saved passwords', async () => {

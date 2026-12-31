@@ -1,6 +1,10 @@
 import type { DropboxEnvironment } from './environment.model';
 
 export const CARDNEST_APP_NAME = 'CardNest';
+// Preserve the existing public web backup history. Android uses this same remote
+// directory when enabled, without changing its device-local credential namespace.
+export const CARDNEST_SHARED_DROPBOX_DIRECTORY = '/cardnest-managed-test-backups';
+export const CARDNEST_VALIDATION_DROPBOX_DIRECTORY = '/cardnest-managed-validation-backups';
 
 export const backupFile = {
   extension: 'bkcn',
@@ -49,4 +53,27 @@ export function createDropboxEnvironment(target: DropboxTarget): DropboxEnvironm
     },
     theme: 'host',
   };
+}
+
+/** Browser backups are unlimited; only the native engine owns retention. */
+export function dropboxForPlatform(config: DropboxEnvironment | undefined, platform: string) {
+  if (!config?.enabled) return undefined;
+  const {
+    retentionCount,
+    retentionScope,
+    showAndroidSizeSettings,
+    showAndroidRetentionSettings,
+    ...browser
+  } = config;
+  if (platform === 'web') return browser;
+  if (platform === 'android') {
+    return {
+      ...browser,
+      retentionCount,
+      retentionScope,
+      showAndroidSizeSettings,
+      showAndroidRetentionSettings,
+    };
+  }
+  return undefined;
 }

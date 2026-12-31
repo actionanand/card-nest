@@ -11,6 +11,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { Capacitor } from '@capacitor/core';
 import { RouterLink } from '@angular/router';
 import { BackupRestorePanel, BackupSuiteAccess } from '@ng-ar/backup-ui';
 import { APP_ENVIRONMENT } from '../../core/services/app-environment';
@@ -25,7 +26,8 @@ import { CardNestBackup } from './card-nest-backup';
   templateUrl: './backup.html',
   styleUrl: './backup.scss',
   host: {
-    '(window:pagehide)': 'retire()',
+    '(window:pagehide)': 'onPageHide()',
+    '(window:pageshow)': 'onPageShow($event)',
   },
 })
 export class BackupPage {
@@ -86,6 +88,20 @@ export class BackupPage {
     this.confirmedContext.set(
       checked && this.backup.available() ? this.backup.validationContext() : null,
     );
+  }
+
+  protected onPageHide(): void {
+    this.autoEntryAttempted = true;
+    // On a full web navigation the document owns no reusable host grant.
+    // Explicitly closing the suite here would erase its pending PKCE redirect
+    // before Dropbox returns. In-app route exit and lock still revoke access.
+    if (Capacitor.getPlatform() !== 'web') this.retire();
+  }
+
+  protected onPageShow(event: PageTransitionEvent): void {
+    // A back/forward-cache restoration can resurrect the old JavaScript heap.
+    // Require fresh host authorization rather than using the cached grant.
+    if (event.persisted) this.retire();
   }
 
   protected retire(): void {

@@ -1,6 +1,6 @@
 import { announcementConfig } from './announcements.config';
 import { AppEnvironment } from './environment.model';
-import { createDropboxEnvironment } from './dropbox.config';
+import { CARDNEST_VALIDATION_DROPBOX_DIRECTORY, createDropboxEnvironment } from './dropbox.config';
 export const environment: AppEnvironment = {
   announcements: announcementConfig,
   smsPageSize: 200,
@@ -14,8 +14,8 @@ export const environment: AppEnvironment = {
     // Development may opt in when a valid app key is supplied.
     enabled: true,
     webPilot: true,
-    namespace: 'cardnest-test',
-    directory: '/cardnest-managed-test-backups',
+    namespace: 'cardnest-validation',
+    directory: CARDNEST_VALIDATION_DROPBOX_DIRECTORY,
     redirectUri: 'http://localhost:3028/dropbox/callback',
   }),
 };
