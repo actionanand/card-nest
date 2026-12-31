@@ -112,7 +112,8 @@ export class UiPreferencesService {
     this.persistValue(PAYMENT_DUE_DISPLAY_KEY, value);
   }
   dueLabel(days: number | null, dueDates: readonly string[] = []): string {
-    if (days === null) return dueDates.length > 1 ? 'Multiple due dates' : 'Check card statement';
+    if (dueDates.length > 1) return 'Multiple due dates';
+    if (days === null) return 'Check card statement';
     return paymentDueLabel(days, this.paymentDueDisplay());
   }
   readonly preventScreenshots = signal(readBoolean(SCREEN_SECURE_KEY, false));

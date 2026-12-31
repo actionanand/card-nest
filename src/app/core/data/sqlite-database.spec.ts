@@ -160,6 +160,54 @@ describe('SQLite shared write queue', () => {
     await Promise.all([importWork, manualWrite]);
     expect(events).toEqual(['begin', 'import-ledger', 'import-binding', 'commit', 'manual-write']);
   });
+  it('abandons a stalled standalone Android read and ignores its late result', async () => {
+    vi.useFakeTimers();
+    try {
+      const response = deferred<{ values: { result: string }[] }>();
+      vi.mocked(CapacitorSQLite.query)
+        .mockReturnValueOnce(response.promise)
+        .mockReturnValueOnce(
+          new Promise(() => {
+            /* Simulate an unresolved bridge call. */
+          }),
+        )
+        .mockResolvedValueOnce({ values: [{ result: 'new response' }] });
+      const lateRead = expect(database.query('late-read')).rejects.toThrow('could not read');
+      const missingRead = expect(database.query('missing-read')).rejects.toThrow('could not read');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all([lateRead, missingRead]);
+      response.resolve({ values: [{ result: 'retired response' }] });
+      await expect(database.query('new-read')).resolves.toEqual([{ result: 'new response' }]);
+      expect(database.writeRecoveryNeeded()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not time out a native commit or execute the next write before it settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const started = deferred<void>();
+      const response = deferred<{ changes: { changes: number } }>();
+      vi.mocked(CapacitorSQLite.commitTransaction).mockImplementationOnce(() => {
+        started.resolve();
+        return response.promise;
+      });
+      const attempt = database.atomic((tx) => tx.run('synthetic-financial-write'));
+      await started.promise;
+      const following = database.run('distinct-later-write');
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(CapacitorSQLite.run).toHaveBeenCalledTimes(1);
+      expect(CapacitorSQLite.rollbackTransaction).not.toHaveBeenCalled();
+      response.resolve({ changes: { changes: 0 } });
+      await expect(attempt).resolves.toBe(1);
+      await expect(following).resolves.toBe(1);
+      expect(CapacitorSQLite.run).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks queued writes when commit and rollback cannot establish an outcome', async () => {
     vi.mocked(CapacitorSQLite.commitTransaction).mockRejectedValueOnce(
       new Error('commit response lost'),

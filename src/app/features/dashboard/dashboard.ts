@@ -14,6 +14,7 @@ import { AppDatePipe } from '../../core/services/date-format.service';
 import { CardNetworkLogo } from '../../shared/card-network-logo';
 import { CardTransaction } from '../../core/models/domain';
 import { calendarDayDifference, DeviceCalendarClock } from '../../core/services/device-date';
+import { cardBillingDueDays } from '../../core/services/billing-cycle';
 
 type BreakdownView = 'OUTSTANDING' | 'STATEMENT' | 'UNBILLED';
 
@@ -46,7 +47,7 @@ export class DashboardPage {
           amount: due.amountMinor,
           dueDate: due.dueDate,
           dueDates: due.dueDates,
-          days: due.dueDate ? calendarDayDifference(due.calendarDate, due.dueDate) : null,
+          days: cardBillingDueDays(due),
         };
       })
       .filter((payment) => payment.amount > 0)

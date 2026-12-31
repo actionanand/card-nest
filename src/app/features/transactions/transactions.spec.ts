@@ -1,3 +1,4 @@
+import { LoadingService } from '../../core/services/loading.service';
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import {
@@ -525,6 +526,39 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
       );
     },
   );
+
+  it('keeps a pending duplicate owned until the write confirms and rejects rapid resubmission', async () => {
+    const transaction: CardTransaction = {
+      id: 'synthetic-duplicate-source',
+      cardId: 'synthetic-card',
+      type: 'PURCHASE',
+      amountMinor: 8800,
+      currencyCode: 'INR',
+      transactionDate: '2026-12-01',
+      categoryId: 'other',
+      attachmentIds: [],
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    };
+    const store = TestBed.inject(CardNestStore);
+    const loader = TestBed.inject(LoadingService);
+    const duplicate = { ...transaction, id: 'synthetic-duplicate-result' };
+    let confirm!: (value: CardTransaction) => void;
+    const write = vi.spyOn(store, 'duplicateTransaction').mockReturnValueOnce(
+      new Promise((resolve) => {
+        confirm = resolve;
+      }),
+    );
+    const pending = page.duplicate(transaction);
+    await page.duplicate(transaction);
+    expect(write).toHaveBeenCalledExactlyOnceWith(transaction.id);
+    expect(loader.message()).toBe('Duplicating transaction…');
+    expect(loader.blocksBack()).toBe(true);
+    confirm(duplicate);
+    await pending;
+    expect(page.saving()).toBe(false);
+    expect(loader.active()).toBe(false);
+  });
 
   it('shows both SMS wallet amounts in transaction details and editing', () => {
     const store = TestBed.inject(CardNestStore);

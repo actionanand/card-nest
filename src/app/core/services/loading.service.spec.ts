@@ -8,6 +8,7 @@ import {
 import { Subject } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { LoadingService } from './loading.service';
+import { AppLoader } from '../../shared/app-loader';
 
 function deferred() {
   let resolve!: () => void;
@@ -103,11 +104,104 @@ describe('Foreground loading ownership', () => {
       expect(loader.takingLonger()).toBe(true);
       expect(loader.message()).toBe('Saving transaction…');
       expect(loader.canCancelNavigation()).toBe(false);
+      loader.showRecovery();
+      expect(loader.recoveryOpen()).toBe(true);
+      expect(loader.blocksBack()).toBe(true);
+      loader.keepWaiting();
+      expect(loader.recoveryOpen()).toBe(false);
+      expect(loader.active()).toBe(true);
       await loader.submit(owner, 'write', 'Saving transaction…', write);
       expect(write).toHaveBeenCalledOnce();
       commit.resolve();
       await pending;
       expect(loader.takingLonger()).toBe(false);
+      expect(loader.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps recovery available for a never-settling write without opening the submission fence', async () => {
+    vi.useFakeTimers();
+    try {
+      const loader = TestBed.inject(LoadingService);
+      const owner = {};
+      const write = vi.fn(
+        () =>
+          new Promise<void>(() => {
+            /* Simulate an unresolved bridge call. */
+          }),
+      );
+      void loader.submit(owner, 'write', 'Duplicating transaction…', write);
+      await vi.advanceTimersByTimeAsync(60_000);
+      loader.showRecovery();
+      expect(loader.recoveryOpen()).toBe(true);
+      expect(loader.active()).toBe(true);
+      expect(loader.blocksBack()).toBe(true);
+      await loader.submit(owner, 'write', 'Duplicating transaction…', write);
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers recovery only when foreground access is available and retains the write while hidden', async () => {
+    const fixture = TestBed.createComponent(AppLoader);
+    const element = fixture.nativeElement as HTMLElement;
+    const loader = TestBed.inject(LoadingService);
+    vi.useFakeTimers();
+    try {
+      const finish = loader.begin('Approving SMS…');
+      fixture.detectChanges();
+      await vi.advanceTimersByTimeAsync(10_000);
+      fixture.detectChanges();
+      const dialog = element.querySelector('dialog')!;
+      const recovery = element.querySelector<HTMLButtonElement>(
+        '[aria-controls="loader-recovery"]',
+      )!;
+      expect(dialog.open).toBe(true);
+      expect(recovery.textContent).toContain('Recovery options');
+      recovery.click();
+      fixture.detectChanges();
+      expect(element.querySelector<HTMLElement>('#loader-recovery')?.hidden).toBe(false);
+      expect(element.textContent).toContain('before entering it again');
+      fixture.componentRef.setInput('available', false);
+      fixture.detectChanges();
+      expect(dialog.open).toBe(false);
+      expect(loader.blocksBack()).toBe(true);
+      fixture.componentRef.setInput('available', true);
+      fixture.detectChanges();
+      await vi.advanceTimersByTimeAsync(75);
+      fixture.detectChanges();
+      expect(dialog.open).toBe(true);
+      finish();
+      fixture.detectChanges();
+      expect(dialog.open).toBe(false);
+    } finally {
+      fixture.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a late completion leaves a newer operation and its recovery state alone', async () => {
+    vi.useFakeTimers();
+    try {
+      const loader = TestBed.inject(LoadingService);
+      const first = deferred();
+      const pending = loader.run('Saving transaction…', () => first.promise);
+      await vi.advanceTimersByTimeAsync(10_000);
+      loader.showRecovery();
+      const endSecond = loader.begin('Saving a decision…');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(loader.recoveryOpen()).toBe(false);
+      loader.showRecovery();
+      first.resolve();
+      await pending;
+      expect(loader.recoveryOpen()).toBe(true);
+      expect(loader.message()).toBe('Saving a decision…');
+      expect(loader.blocksBack()).toBe(true);
+      endSecond();
+      expect(loader.recoveryOpen()).toBe(false);
       expect(loader.active()).toBe(false);
     } finally {
       vi.useRealTimers();

@@ -1,4 +1,5 @@
 import { CreditCard } from '../models/domain';
+import { calendarDayDifference } from './device-date';
 
 function localDate(year: number, month: number, day: number): Date {
   return new Date(year, month, Math.min(day, new Date(year, month + 1, 0).getDate()));
@@ -112,6 +113,12 @@ export interface CardBillingDue {
   readonly statementDate: string | null;
   readonly dueDate: string | null;
   readonly dueDates: readonly string[];
+}
+
+/** Rank by the earliest known obligation without assigning the balance to that date. */
+export function cardBillingDueDays(billing: CardBillingDue): number | null {
+  const earliest = billing.dueDate ?? billing.dueDates[0];
+  return earliest ? calendarDayDifference(billing.calendarDate, earliest) : null;
 }
 
 export interface GracePeriodBreakdown {

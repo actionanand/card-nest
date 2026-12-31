@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
-import { SqliteDatabase } from './core/data/sqlite-database';
+import { SqliteDatabase, SqliteWriteOutcomeUnknown } from './core/data/sqlite-database';
 import { AppLockService } from './core/services/app-lock.service';
 import { CardNestStore } from './core/services/card-nest-store';
 import { ConsumerWalletService } from './core/services/consumer-wallet.service';
@@ -385,7 +385,9 @@ export class App {
         return;
       }
       this.flashError.set(
-        'Could not save this transaction. Your entries are still here; try again.',
+        error instanceof SqliteWriteOutcomeUnknown
+          ? error.message
+          : 'Could not save this transaction. Your entries are still here. Try again.',
       );
     } finally {
       this.savingFlashTransaction.set(false);

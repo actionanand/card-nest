@@ -8,7 +8,7 @@
   margin: 0;
   padding: 0;
   border: 0;
-  overflow: hidden;
+  overflow: auto;
   color: #fff;
   background: rgb(8 25 19 / 76%);
   outline: 0;
@@ -20,22 +20,45 @@
 
 .loading-center {
   position: absolute;
-  top: 50%;
+  top: max(3.5rem, 50%);
   left: 50%;
   display: grid;
   place-items: center;
   transform: translate(-50%, -50%);
   outline: 0;
+
+  @media (max-height: 480px) {
+    &:has(.loading-actions) {
+      top: max(3.5rem, calc(50% - 4rem));
+    }
+  }
 }
 
-.loading-center p {
+.loading-status {
   position: absolute;
   top: calc(100% + 0.75rem);
-  width: min(24rem, calc(100vw - 2rem));
-  margin: 0;
+  width: min(25rem, calc(100vw - 2rem));
+  padding-block-end: 1rem;
   color: #fff;
   text-align: center;
-  font-weight: 650;
+
+  p {
+    margin: 0;
+    font-weight: 650;
+  }
+
+  #loader-recovery {
+    margin-block-start: 0.75rem;
+    line-height: 1.5;
+  }
+}
+
+.loading-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.75rem;
 }
 
 .loader {

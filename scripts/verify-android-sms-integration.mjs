@@ -83,6 +83,9 @@ test('native reminder scheduler retains utility titles and batches alarms', () =
   assert.match(scheduler, /return record\.optString\("title", "CardNest reminder"\)/);
   assert.match(scheduler, /scheduleNextBatch\(context, valid, false\)/);
   assert.match(scheduler, /scheduleAlarm\(context, nextAt, triggerAt\)/);
+  assert.match(scheduler, /sameLocalDay\(settings\.getLong\(PAYMENT_DELIVERY_DAY, 0\), now\)/);
+  assert.match(scheduler, /payment && deliveredPayments\.contains\(entry\.getKey\(\)\)/);
+  assert.match(scheduler, /record\.optInt\("eventYear"\).*record\.optInt\("eventMonth"\)/);
 });
 
 test('plugin registration precedes Capacitor bridge initialization', () => {

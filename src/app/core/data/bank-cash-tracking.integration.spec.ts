@@ -26,10 +26,13 @@ import {
   LoanCommitment,
   PaymentSource,
   RecurringRule,
+  SourceTransfer,
 } from '../models/domain';
 import { createEmiSchedule } from '../services/emi';
 import {
+  reviewCardIdentity,
   reviewTransactionIdentity,
+  reviewTransferIdentity,
   SmsReviewService,
 } from '../../features/sms-sync/sms-review.service';
 import { SmsCandidate, SmsEvidence } from '../../features/sms-sync/sms-model';
@@ -3020,6 +3023,49 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         dueDate: null,
         dueDates: ['2027-01-04', '2027-01-09'],
       });
+      const rankingDate = new Date('2027-01-05T06:30:00Z');
+      vi.setSystemTime(rankingDate);
+      TestBed.inject(DeviceCalendarClock).refresh();
+      const lessUrgentCard = {
+        ...card,
+        id: 'synthetic-later-due',
+        openingBalanceMinor: 10000,
+        statementDay: 2,
+        daysAfterStatement: 15,
+      };
+      await store.updateCardAndWait(lessUrgentCard);
+      const rankedDashboard = TestBed.createComponent(DashboardPage);
+      const cards = TestBed.createComponent(CardsPage);
+      const payables = TestBed.createComponent(PayablesPage);
+      const reminders = TestBed.createComponent(RemindersPage);
+      cards.componentInstance.updateCardFilter('DUE');
+      expect(rankedDashboard.componentInstance.upcomingPayments()[0]).toMatchObject({
+        card: { id: card.id },
+        dueDate: null,
+        days: -1,
+      });
+      expect(cards.componentInstance.visibleCards()[0].id).toBe(card.id);
+      expect(cards.componentInstance.filterChip(newTerms)).toEqual({
+        label: 'Multiple due dates',
+        tone: 'overdue',
+      });
+      expect(payables.componentInstance.cardPayables()[0]).toMatchObject({
+        card: { id: card.id },
+        dueDate: null,
+      });
+      const firstReminder = reminders.componentInstance.allReminders()[0];
+      expect(firstReminder.card.id).toBe(card.id);
+      expect(reminders.componentInstance.pillTone(firstReminder)).toBe('overdue');
+      expect(reminders.componentInstance.dueAmountSummary()).toMatchObject({
+        immediate: 0,
+        mixed: 205000,
+      });
+      rankedDashboard.destroy();
+      cards.destroy();
+      payables.destroy();
+      reminders.destroy();
+      vi.setSystemTime(afterBothStatements);
+      TestBed.inject(DeviceCalendarClock).refresh();
       await store.recordPayment(card.id, 100000, 'Synthetic first installment payment');
       const firstInstallment = store
         .emiInstallments()
@@ -3277,6 +3323,116 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     );
     expect(await service.validateResumedReview(pending, selected)).toEqual(['existing']);
     expect(store.transactions().find(({ id }) => id === entry.id)?.updatedAt).toBe(entry.updatedAt);
+  });
+
+  it('rechecks related purchases, refund evidence, selected cards and transfers using their stored identity', async () => {
+    const { store } = await boot();
+    await store.updateCardAndWait(card);
+    const candidate = await stage(evidence({ reference: undefined }));
+    const original = purchase({
+      id: 'synthetic-resume-purchase',
+      cardId: card.id,
+      amountMinor: 22000,
+    });
+    await store.saveManualTransaction(original);
+    const refund: CardTransaction = {
+      ...original,
+      id: 'synthetic-resume-refund',
+      type: 'REFUND',
+      amountMinor: 2500,
+      relatedTransactionId: original.id,
+    };
+    await store.saveManualTransaction(refund);
+    const transfer: SourceTransfer = {
+      id: 'synthetic-resume-transfer',
+      kind: 'TRANSFER',
+      fromSourceId: 'synthetic-bank-source',
+      toSourceId: 'synthetic-other-source',
+      amountMinor: 8200,
+      currencyCode: 'INR',
+      transferDate: original.transactionDate,
+      origin: 'MANUAL',
+      createdAt: original.createdAt,
+      updatedAt: original.updatedAt,
+    };
+    await database.run(
+      'INSERT INTO source_transfers(id,kind,from_source_id,to_source_id,amount_minor,transfer_date,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      [
+        transfer.id,
+        transfer.kind,
+        transfer.fromSourceId,
+        transfer.toSourceId,
+        transfer.amountMinor,
+        transfer.transferDate,
+        JSON.stringify(transfer),
+        transfer.createdAt,
+        transfer.updatedAt,
+      ],
+    );
+    const references = [
+      { field: 'source', id: card.id, kind: 'source', version: reviewCardIdentity(card) },
+      {
+        field: 'relatedPurchase',
+        id: original.id,
+        kind: 'transaction',
+        transactionType: 'PURCHASE',
+        sourceId: card.id,
+        version: reviewTransactionIdentity(original),
+      },
+      {
+        field: 'existing',
+        id: refund.id,
+        kind: 'transaction',
+        transactionType: 'REFUND',
+        version: reviewTransactionIdentity(refund),
+      },
+      {
+        field: 'existingTransfer',
+        id: transfer.id,
+        kind: 'transfer',
+        amountMinor: transfer.amountMinor,
+        version: reviewTransferIdentity(transfer),
+      },
+    ] as const;
+    const service = TestBed.inject(SmsReviewService);
+    expect(await service.validateResumedReview(candidate, references)).toEqual([]);
+    await store.updateCardAndWait({ ...card, nickname: 'Synthetic card rename' });
+    await database.run(
+      "UPDATE card_transactions SET payload=json_set(payload,'$.notes','Synthetic note') WHERE id=?",
+      [original.id],
+    );
+    await database.run(
+      "UPDATE source_transfers SET payload=json_set(payload,'$.notes','Synthetic note') WHERE id=?",
+      [transfer.id],
+    );
+    expect(await service.validateResumedReview(candidate, references)).toEqual([]);
+    await database.run(
+      "UPDATE card_transactions SET payload=json_set(payload,'$.relatedTransactionId','another-purchase') WHERE id=?",
+      [refund.id],
+    );
+    await database.run(
+      "UPDATE source_transfers SET payload=json_set(payload,'$.toSourceId','another-destination') WHERE id=?",
+      [transfer.id],
+    );
+    await database.run(
+      "UPDATE credit_cards SET payload=json_set(payload,'$.lastDigits','6432') WHERE id=?",
+      [card.id],
+    );
+    expect(await service.validateResumedReview(candidate, references)).toEqual([
+      'source',
+      'existing',
+      'existingTransfer',
+    ]);
+    await database.run(
+      "UPDATE card_transactions SET payload=json_set(payload,'$.amountMinor',23000) WHERE id=?",
+      [original.id],
+    );
+    expect(await service.validateResumedReview(candidate, references)).toEqual([
+      'source',
+      'relatedPurchase',
+      'existing',
+      'existingTransfer',
+    ]);
   });
 
   it('invalidates an existing wallet destination when the saved funding permission or feature changes', async () => {

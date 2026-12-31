@@ -83,6 +83,8 @@ const DELETE_TABLES = [
   'app_preferences',
 ] as const;
 
+const NATIVE_READ_DEADLINE_MS = 30_000;
+
 export class BackupRevisionConflict extends Error {
   readonly code = 'local-changed';
 
@@ -246,12 +248,31 @@ export class SqliteDatabase {
     values: readonly unknown[] = [],
   ): Promise<readonly T[]> {
     if (!this.ready()) throw new Error('SQLite database is unavailable.');
-    const result = await CapacitorSQLite.query({
+    const read = CapacitorSQLite.query({
       database: this.databaseName,
       statement,
       values: [...values],
     });
-    return (result.values ?? []) as readonly T[];
+    if (!this.isAndroid) return ((await read).values ?? []) as readonly T[];
+
+    // This is a standalone read. The native call may finish later, but its result
+    // must no longer reach the caller. Reads inside a transaction keep its fence.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        read,
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(
+            () =>
+              reject(new Error('CardNest could not read storage. Try opening this screen again.')),
+            NATIVE_READ_DEADLINE_MS,
+          );
+        }),
+      ]);
+      return (result.values ?? []) as readonly T[];
+    } finally {
+      clearTimeout(deadline);
+    }
   }
 
   async run(statement: string, values: readonly unknown[] = []): Promise<number> {
@@ -311,9 +332,17 @@ export class SqliteDatabase {
       await CapacitorSQLite.commitTransaction({ database: this.databaseName });
       return value;
     } catch (error: unknown) {
-      await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
-      throw error;
+      return this.rollbackWrite(error);
     }
+  }
+
+  private async rollbackWrite(error: unknown): Promise<never> {
+    try {
+      await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+    } catch (rollbackError: unknown) {
+      this.blockUncertainWrite(new AggregateError([error, rollbackError]));
+    }
+    throw error;
   }
 
   /** Keep receipt-heavy ledger reads under the SQLite bridge and CursorWindow limits. */
@@ -553,12 +582,7 @@ export class SqliteDatabase {
         value = await work(session);
         await CapacitorSQLite.commitTransaction({ database: this.databaseName });
       } catch (error: unknown) {
-        try {
-          await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
-        } catch (rollbackError: unknown) {
-          this.blockUncertainWrite(new AggregateError([error, rollbackError]));
-        }
-        throw error;
+        return this.rollbackWrite(error);
       }
       await this.persistWebWrite();
       return value;

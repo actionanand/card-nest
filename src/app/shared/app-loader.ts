@@ -1,6 +1,7 @@
 import { lockDocumentScroll } from './document-scroll-lock';
 import { Component, ElementRef, effect, inject, input, signal, viewChild } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
+import { Capacitor } from '@capacitor/core';
 import { LoadingService } from '../core/services/loading.service';
 
 const DISPLAY_THRESHOLD_MS = 75;
@@ -20,20 +21,46 @@ const DISPLAY_THRESHOLD_MS = 75;
         (keydown.escape)="$event.preventDefault(); $event.stopPropagation()"
       >
         <span class="loader" aria-hidden="true"></span>
-        <p role="status" aria-live="polite">
-          {{ loading.message() }}
+        <div class="loading-status">
+          <p role="status" aria-live="polite">
+            {{ loading.message() }}
+            @if (loading.takingLonger()) {
+              <span class="loading-detail">
+                Still waiting for a response.
+                @if (loading.blocksBack()) {
+                  If this operation saves data, its outcome is unconfirmed.
+                }
+              </span>
+            }
+          </p>
           @if (loading.takingLonger()) {
-            <span class="loading-detail">
-              Still waiting. If you close CardNest before a write finishes, check the saved record
-              before trying again.
-            </span>
+            <div class="loading-actions">
+              @if (loading.canCancelNavigation()) {
+                <button type="button" class="btn" (click)="loading.cancelNavigation()">
+                  Cancel navigation
+                </button>
+              }
+              <button
+                type="button"
+                class="btn"
+                aria-controls="loader-recovery"
+                [attr.aria-expanded]="loading.recoveryOpen()"
+                (click)="loading.recoveryOpen() ? loading.keepWaiting() : loading.showRecovery()"
+              >
+                {{ loading.recoveryOpen() ? 'Keep waiting' : 'Recovery options' }}
+              </button>
+            </div>
+            <div id="loader-recovery" [hidden]="!loading.recoveryOpen()">
+              @if (android) {
+                Leave CardNest, then open Android Settings → Apps → CardNest → Force stop. Reopen
+                CardNest and unlock if prompted.
+              } @else {
+                Close the CardNest tab, then reopen CardNest.
+              }
+              If you were saving a record, find it in the app before entering it again.
+            </div>
           }
-        </p>
-        @if (loading.takingLonger() && loading.canCancelNavigation()) {
-          <button type="button" class="btn" (click)="loading.cancelNavigation()">
-            Cancel navigation
-          </button>
-        }
+        </div>
       </div>
     </dialog>
   `,
@@ -42,6 +69,7 @@ const DISPLAY_THRESHOLD_MS = 75;
 export class AppLoader {
   readonly loading = inject(LoadingService);
   readonly available = input(true);
+  protected readonly android = Capacitor.getPlatform() === 'android';
   private readonly document = inject(DOCUMENT);
   private readonly overlay = viewChild<ElementRef<HTMLDialogElement>>('overlay');
   private readonly drawn = signal(false);

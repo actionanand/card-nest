@@ -15,6 +15,7 @@ import {
   CreditCard,
 } from '../../core/models/domain';
 import {
+  cardBillingDueDays,
   daysBetween,
   estimatedGracePeriod,
   gracePeriodBreakdown,
@@ -609,10 +610,7 @@ export class CardsPage {
   }
 
   private cardDueDays(card: CreditCard): number | null {
-    const due = this.store.cardBillingDue(card.id);
-    return due.dueDate
-      ? daysBetween(new Date(due.calendarDate + 'T00:00:00'), new Date(due.dueDate + 'T00:00:00'))
-      : null;
+    return cardBillingDueDays(this.store.cardBillingDue(card.id));
   }
 
   dueStatusLabel(card: CreditCard): string {

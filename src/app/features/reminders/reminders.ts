@@ -5,6 +5,7 @@ import { CommittedSaveRefreshError } from '../../core/services/committed-save-re
 import { RouterLink } from '@angular/router';
 import { CreditCard } from '../../core/models/domain';
 import {
+  cardBillingDueDays,
   daysBetween,
   gracePeriodEndDate,
   gracePeriodBreakdown,
@@ -148,12 +149,13 @@ export class RemindersPage {
   );
   readonly dueAmountSummary = computed<DueAmountSummary>(() => {
     const dueItems = this.allReminders().filter((item) => item.amount > 0);
-    const immediateItems = dueItems.filter((item) => item.days !== null && item.days <= 3);
-    const withinTenDaysItems = dueItems.filter(
+    const datedItems = dueItems.filter((item) => item.due !== null);
+    const immediateItems = datedItems.filter((item) => item.days !== null && item.days <= 3);
+    const withinTenDaysItems = datedItems.filter(
       (item) => item.days !== null && item.days > 3 && item.days <= 10,
     );
-    const laterItems = dueItems.filter((item) => item.days !== null && item.days > 10);
-    const mixedItems = dueItems.filter((item) => item.days === null);
+    const laterItems = datedItems.filter((item) => item.days !== null && item.days > 10);
+    const mixedItems = dueItems.filter((item) => item.due === null);
     const sum = (items: readonly PaymentReminder[]) =>
       items.reduce((total, item) => total + item.amount, 0);
 
@@ -579,7 +581,7 @@ export class RemindersPage {
       card,
       due,
       dueDates: billing.dueDates,
-      days: due ? daysBetween(now, due) : null,
+      days: cardBillingDueDays(billing),
       amount: billing.amountMinor,
       outstanding: this.store.cardOutstanding(card.id),
       grace: grace.totalDays,

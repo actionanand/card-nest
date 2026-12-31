@@ -160,18 +160,24 @@ export function reviewTransferIdentity(transfer: SourceTransfer | undefined): st
     kind,
     fromSourceId,
     toSourceId,
+    cardId,
     paymentTransactionId,
     amountMinor,
+    currencyCode,
     transferDate,
+    transferTime,
     reference,
   } = transfer;
   return JSON.stringify([
     kind,
     fromSourceId,
     toSourceId,
+    cardId,
     paymentTransactionId,
     amountMinor,
+    currencyCode,
     transferDate,
+    transferTime,
     reference,
   ]);
 }

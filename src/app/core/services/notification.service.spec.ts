@@ -4,7 +4,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { CreditCard } from '../models/domain';
 import { SqliteDatabase } from '../data/sqlite-database';
 import { NotificationService, UtilityNotificationTarget } from './notification.service';
-import { CardExpiryService } from './card-expiry.service';
+import { CardBillingDue } from './billing-cycle';
 
 vi.hoisted(() => vi.resetModules());
 vi.mock('@capacitor/local-notifications', () => ({
@@ -53,11 +53,15 @@ describe('NotificationService combined card and utility schedule', () => {
       pending = pending.filter((item) => !ids.has(item.id));
     });
     vi.mocked(LocalNotifications.schedule).mockImplementation(async ({ notifications }) => {
-      pending = notifications.map((item) => ({
-        id: item.id,
-        extra: item.extra,
-        at: item.schedule?.at,
-      }));
+      const ids = new Set(notifications.map(({ id }) => id));
+      pending = [
+        ...pending.filter(({ id }) => !ids.has(id)),
+        ...notifications.map((item) => ({
+          id: item.id,
+          extra: item.extra,
+          at: item.schedule?.at,
+        })),
+      ];
       return { notifications: pending as never };
     });
     vi.mocked(LocalNotifications.getPending).mockImplementation(async () => ({
@@ -76,7 +80,6 @@ describe('NotificationService combined card and utility schedule', () => {
             run: async () => 1,
           },
         },
-        { provide: CardExpiryService, useValue: { date: () => new Date() } },
       ],
     });
     service = TestBed.inject(NotificationService);
@@ -127,6 +130,116 @@ describe('NotificationService combined card and utility schedule', () => {
     service.setUtilityReminders([]);
     await service.reschedule([card], () => 100_000);
     expect(pending).toEqual([]);
+  });
+
+  it('still schedules a later payment date after the earlier obligation is overdue', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2027, 0, 5, 10));
+      await service.initialise([card], () => ({
+        amountMinor: 200000,
+        calendarDate: '2027-01-05',
+        statementDate: null,
+        dueDate: null,
+        dueDates: ['2027-01-04', '2027-01-09'],
+      }));
+      expect(pending).toHaveLength(5);
+      expect(vi.mocked(LocalNotifications.schedule).mock.lastCall?.[0].notifications).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            title: 'Payment due today',
+            body: expect.stringContaining('09-01-2027'),
+          }),
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates dates and retains stable reminder IDs through a term change and payment', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2027, 0, 2, 8));
+      const cardWithReminders: CreditCard = {
+        ...card,
+        annualFeeEnabled: true,
+        annualFee: { renewalMonth: 3, renewalDay: 1, amountMinor: 50000, frequencyMonths: 12 },
+        expiryMonth: 3,
+        expiryYear: 2027,
+      };
+      const billing: CardBillingDue = {
+        amountMinor: 200000,
+        calendarDate: '2027-01-02',
+        statementDate: null,
+        dueDate: null,
+        dueDates: ['2027-01-04', '2027-01-09', '2027-01-09'],
+      };
+      const snapshots = () =>
+        vi.mocked(LocalNotifications.schedule).mock.lastCall?.[0].notifications ?? [];
+      const payments = () => snapshots().filter((target) => target.extra?.kind === 'PAYMENT');
+      const january9 = () =>
+        payments()
+          .filter((target) => target.body.includes('09-01-2027'))
+          .map(({ id }) => id);
+      await service.initialise([cardWithReminders], () => billing);
+      expect(payments()).toHaveLength(9);
+      expect(payments().every((target) => !target.body.includes('2,000'))).toBe(true);
+      expect(snapshots().map(({ extra }) => extra?.kind)).toEqual(
+        expect.arrayContaining(['ANNUAL_FEE', 'EXPIRY']),
+      );
+      const initialIds = pending.map(({ id }) => id);
+      expect(new Set(initialIds).size).toBe(initialIds.length);
+      const laterIds = january9();
+      expect(laterIds).toHaveLength(6);
+      const changedTerms = { ...cardWithReminders, statementDay: 25, daysAfterStatement: 15 };
+      await service.reschedule([changedTerms], () => ({ ...billing, amountMinor: 150000 }));
+      expect(pending.map(({ id }) => id)).toEqual(initialIds);
+      await service.reschedule([changedTerms], () => ({
+        ...billing,
+        amountMinor: 100000,
+        dueDate: '2027-01-09',
+        dueDates: ['2027-01-09'],
+      }));
+      expect(january9()).toEqual(laterIds);
+      expect(payments().every((target) => target.body.includes('1,000'))).toBe(true);
+      await service.reschedule([changedTerms], () => ({
+        ...billing,
+        amountMinor: 0,
+        dueDates: [],
+      }));
+      expect(payments()).toEqual([]);
+      expect(pending).toHaveLength(2);
+      expect(service.lastError()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('assigns distinct IDs to colliding card hashes and keeps them on schedule replacement', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2027, 0, 2, 8));
+      const cards = [
+        { ...card, id: 'Aa' },
+        { ...card, id: 'BB' },
+      ];
+      const due = (): CardBillingDue => ({
+        amountMinor: 200000,
+        calendarDate: '2027-01-02',
+        statementDate: null,
+        dueDate: null,
+        dueDates: ['2027-01-04', '2027-01-09'],
+      });
+      await service.initialise(cards, due);
+      const ids = pending.map(({ id }) => id);
+      expect(ids).toHaveLength(18);
+      expect(new Set(ids).size).toBe(ids.length);
+      await service.reschedule([...cards].reverse(), due);
+      expect(pending.map(({ id }) => id)).toEqual(ids);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('limits plugin-backed utility targets below the Android alarm ceiling without dropping card reminders', async () => {

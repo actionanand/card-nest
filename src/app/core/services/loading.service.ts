@@ -55,9 +55,22 @@ export class LoadingService {
   readonly blocksBack = computed(() =>
     this.blockingOperations().some(([, item]) => item.blocksBack),
   );
-  readonly takingLonger = computed(() =>
-    this.blockingOperations().some(([token]) => this.slowOperations().has(token)),
+  private readonly stalledOperation = computed(() =>
+    this.blockingOperations()
+      .filter(([token]) => this.slowOperations().has(token))
+      .at(-1),
   );
+  private readonly recoveryToken = signal<symbol | null>(null);
+  readonly takingLonger = computed(() => this.stalledOperation() !== undefined);
+  readonly recoveryOpen = computed(() => this.recoveryToken() === this.stalledOperation()?.[0]);
+
+  showRecovery(): void {
+    this.recoveryToken.set(this.stalledOperation()?.[0] ?? null);
+  }
+
+  keepWaiting(): void {
+    this.recoveryToken.set(null);
+  }
   readonly canCancelNavigation = computed(
     () => !!this.blockingOperations().at(-1)?.[1].cancel && !this.blocksBack(),
   );
@@ -84,6 +97,7 @@ export class LoadingService {
     }, SLOW_OPERATION_MS);
     return () => {
       globalThis.clearTimeout(timer);
+      if (this.recoveryToken() === token) this.keepWaiting();
       this.slowOperations.update((slow) => {
         if (!slow.has(token)) return slow;
         const remaining = new Set(slow);

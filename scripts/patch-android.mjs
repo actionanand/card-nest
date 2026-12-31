@@ -295,11 +295,13 @@ final class CardNestReminderScheduler {
   private static final String CHANNEL_ID = "card-nest-reminders";
   private static final String STORE = "card_nest_native_reminders";
   private static final String RECORDS_KEY = "records";
+  private static final String PAYMENT_DELIVERIES = "paymentDeliveries";
+  private static final String PAYMENT_DELIVERY_DAY = "paymentDeliveryDay";
   private static final int DAILY_REMINDER_HOUR = 9;
 
   private CardNestReminderScheduler() { }
 
-  static void replace(Context context, String recordsJson) throws Exception {
+  static synchronized void replace(Context context, String recordsJson) throws Exception {
     JSONArray replacement = new JSONArray(recordsJson);
     ensureChannel(context);
     if (replacement.length() > 0 && !channelEnabled(context)) {
@@ -338,7 +340,7 @@ final class CardNestReminderScheduler {
     return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
   }
 
-  static void deliver(Context context, long scheduledAt) {
+  static synchronized void deliver(Context context, long scheduledAt) {
     JSONArray saved = records(context);
     JSONArray remaining = new JSONArray();
     Map<String, JSONObject> dueByOccurrence = new HashMap<>();
@@ -360,8 +362,22 @@ final class CardNestReminderScheduler {
         }
       } else remaining.put(record);
     }
-    for (JSONObject record : dueByOccurrence.values()) showNotification(context, record);
-    persist(context, remaining);
+    SharedPreferences settings = preferences(context);
+    Set<String> deliveredPayments = new HashSet<>();
+    if (sameLocalDay(settings.getLong(PAYMENT_DELIVERY_DAY, 0), now)) {
+      deliveredPayments.addAll(settings.getStringSet(PAYMENT_DELIVERIES, new HashSet<>()));
+    }
+    for (Map.Entry<String, JSONObject> entry : dueByOccurrence.entrySet()) {
+      JSONObject record = entry.getValue();
+      boolean payment = "PAYMENT".equals(record.optString("kind"));
+      if (payment && deliveredPayments.contains(entry.getKey())) continue;
+      if (showNotification(context, record) && payment) deliveredPayments.add(entry.getKey());
+    }
+    // Keep one payment alert per card and due date per local day, even after a
+    // same-day catch-up is rescheduled. Save the markers with the remaining alarms.
+    persist(settings.edit()
+      .putLong(PAYMENT_DELIVERY_DAY, now)
+      .putStringSet(PAYMENT_DELIVERIES, deliveredPayments), remaining);
     scheduleNextBatch(context, remaining, false);
   }
 
@@ -371,7 +387,7 @@ final class CardNestReminderScheduler {
       record.optInt("eventDay");
   }
 
-  static void rebuild(Context context) {
+  static synchronized void rebuild(Context context) {
     JSONArray saved = records(context);
     cancelBatches(context, saved);
     JSONArray valid = new JSONArray();
@@ -476,14 +492,14 @@ final class CardNestReminderScheduler {
     );
   }
 
-  private static void showNotification(Context context, JSONObject record) {
+  private static boolean showNotification(Context context, JSONObject record) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-        PackageManager.PERMISSION_GRANTED) return;
-    if (!channelEnabled(context)) return;
+        PackageManager.PERMISSION_GRANTED) return false;
+    if (!channelEnabled(context)) return false;
 
     int id = record.optInt("id", -1);
-    if (id < 0) return;
+    if (id < 0) return false;
     Intent open = new Intent(context, MainActivity.class);
     open.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     open.putExtra("cardId", record.optString("cardId"));
@@ -508,6 +524,7 @@ final class CardNestReminderScheduler {
       .setAutoCancel(true)
       .setContentIntent(content);
     NotificationManagerCompat.from(context).notify(id, notification.build());
+    return true;
   }
 
   private static String deliveryTitle(JSONObject record) {
@@ -628,7 +645,11 @@ final class CardNestReminderScheduler {
   }
 
   private static void persist(Context context, JSONArray values) {
-    if (!preferences(context).edit().putString(RECORDS_KEY, values.toString()).commit()) {
+    persist(preferences(context).edit(), values);
+  }
+
+  private static void persist(SharedPreferences.Editor editor, JSONArray values) {
+    if (!editor.putString(RECORDS_KEY, values.toString()).commit()) {
       throw new IllegalStateException("Reminder schedule could not be stored.");
     }
   }

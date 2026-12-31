@@ -2123,6 +2123,8 @@ export class SmsSyncPage {
           fastagFundingSource: card.fastagFundingSource,
         };
     const references: SmsReviewReference[] = [];
+    const transactionVersion = (id: string) =>
+      reviewTransactionIdentity(this.store.transactions().find((row) => row.id === id));
     for (const [field, id] of Object.entries(sources)) {
       if (!id) continue;
       const card = this.store.cards().find((row) => row.id === id);
@@ -2131,10 +2133,10 @@ export class SmsSyncPage {
         field,
         id,
         kind: 'source',
-        version: card
-          ? reviewCardIdentity(card)
-          : source
-            ? reviewSourceIdentity(source)
+        version: source
+          ? reviewSourceIdentity(source)
+          : card
+            ? reviewCardIdentity(card)
             : undefined,
       });
     }
@@ -2157,9 +2159,7 @@ export class SmsSyncPage {
         id: existing,
         kind: 'transaction',
         sourceId: settlement ? bank.card || undefined : source,
-        version: reviewTransactionIdentity(
-          this.store.transactions().find((row) => row.id === existing),
-        ),
+        version: transactionVersion(existing),
         ...(settlement
           ? { transactionType: 'PAYMENT', unlinked: 'BANK_PAYMENT' }
           : bankReview
@@ -2184,8 +2184,7 @@ export class SmsSyncPage {
         kind: 'transaction',
         sourceId: source,
         transactionType: 'PURCHASE',
-        version: this.store.transactions().find((row) => row.id === card.relatedPurchase)
-          ?.updatedAt,
+        version: transactionVersion(card.relatedPurchase),
       });
     }
     if (!bankReview && card.fastagExistingFunding) {
@@ -2194,6 +2193,7 @@ export class SmsSyncPage {
         id: card.fastagExistingFunding,
         kind: 'transaction',
         sourceId: card.fastagFundingSource,
+        version: transactionVersion(card.fastagExistingFunding),
         transactionType: 'PURCHASE',
         unlinked: 'FASTAG',
         amountMinor: parseMoneyToMinor(card.fastagDebitAmount) ?? undefined,
@@ -2208,6 +2208,7 @@ export class SmsSyncPage {
         field: 'evidenceTarget',
         id: evidenceId,
         kind: 'transaction',
+        version: transactionVersion(evidenceId),
         transactionType: 'PAYMENT',
         amountMinor,
       });

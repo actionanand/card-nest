@@ -2,7 +2,7 @@ import { UiPreferencesService } from '../../core/services/ui-preferences.service
 import { DeviceCalendarClock } from '../../core/services/device-date';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CreditCard, LoanCommitment } from '../../core/models/domain';
-import { daysBetween, toIsoDate } from '../../core/services/billing-cycle';
+import { cardBillingDueDays, daysBetween, toIsoDate } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { AppDatePipe } from '../../core/services/date-format.service';
 import { formatMoney } from '../../core/services/money';
@@ -12,6 +12,7 @@ type PayableOwner = 'ALL' | 'ME' | 'FRIENDS';
 interface CardPayable {
   readonly card: CreditCard;
   readonly amountMinor: number;
+  readonly calendarDate: string;
   readonly dueDate: string | null;
   readonly dueDates: readonly string[];
 }
@@ -38,7 +39,10 @@ export class PayablesPage {
       .activeCards()
       .map((card) => ({ card, ...this.store.cardBillingDue(card.id) }))
       .filter((payable) => payable.amountMinor > 0)
-      .sort((left, right) => (left.dueDate ?? '').localeCompare(right.dueDate ?? ''));
+      .sort(
+        (left, right) =>
+          (cardBillingDueDays(left) ?? Infinity) - (cardBillingDueDays(right) ?? Infinity),
+      );
   });
   readonly loanPayables = computed<readonly LoanPayable[]>(() =>
     this.store

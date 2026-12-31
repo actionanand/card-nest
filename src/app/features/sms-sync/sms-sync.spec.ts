@@ -2,7 +2,12 @@ import { LoadingService } from '../../core/services/loading.service';
 import { TestBed } from '@angular/core/testing';
 import { computed, signal } from '@angular/core';
 import { SmsSyncPage } from './sms-sync';
-import { SmsReviewFilterRefreshError, SmsReviewService } from './sms-review.service';
+import {
+  reviewTransactionIdentity,
+  SmsReviewFilterRefreshError,
+  SmsReviewReference,
+  SmsReviewService,
+} from './sms-review.service';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { PurchaseReviewDraft, ScanStatus, SmsCandidate } from './sms-model';
 import axe from 'axe-core';
@@ -1888,6 +1893,80 @@ describe('SMS review privacy and explicit approval UI', () => {
     sync.relatedFor.mockResolvedValue([]);
     fixture.destroy();
   });
+
+  it.each([false, true])(
+    'rechecks a related purchase after authorized resume when its amount changed=%s',
+    async (changed) => {
+      const fixture = TestBed.createComponent(SmsSyncPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      const store = TestBed.inject(CardNestStore);
+      const purchase: CardTransaction = {
+        id: 'synthetic-related-purchase',
+        cardId: demoCard.id,
+        type: 'PURCHASE',
+        amountMinor: 16000,
+        currencyCode: 'INR',
+        transactionDate: '2026-10-17',
+        categoryId: 'other',
+        attachmentIds: [],
+        createdAt: '2026-10-17T10:00:00Z',
+        updatedAt: '2026-10-17T10:00:00Z',
+      };
+      const original = demoCandidate();
+      const refund: SmsCandidate = {
+        ...original,
+        kind: 'REFUND',
+        item: { ...original.item!, kind: 'REFUND' },
+      };
+      store.transactions.set([purchase]);
+      sync.validateResumedReview.mockImplementationOnce(
+        async (_candidate, references: readonly SmsReviewReference[]) =>
+          references.flatMap((reference) =>
+            reference.field === 'relatedPurchase' &&
+            reference.version !== reviewTransactionIdentity(store.transactions()[0])
+              ? [reference.field]
+              : [],
+          ),
+      );
+      page.open(refund);
+      page.editor.patchValue({
+        source: demoCard.id,
+        relatedPurchase: purchase.id,
+        merchant: 'Synthetic edited merchant',
+        amount: '42.21',
+        smsAdditionalComment: 'Keep this draft note',
+      });
+      fixture.detectChanges();
+      expect(page.editor.controls.relatedPurchase.value).toBe(purchase.id);
+      foreground.set(false);
+      locked.set(true);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.review-dialog')).toBeNull();
+      store.transactions.set([
+        {
+          ...purchase,
+          amountMinor: changed ? 17000 : purchase.amountMinor,
+          updatedAt: '2026-10-18T10:00:00Z',
+        },
+      ]);
+      foreground.set(true);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.review-dialog')).toBeNull();
+      locked.set(false);
+      fixture.detectChanges();
+      await vi.waitFor(() => expect(page.reviewSuspended()).toBe(false));
+      expect(page.editor.getRawValue()).toMatchObject({
+        source: demoCard.id,
+        relatedPurchase: changed ? '' : purchase.id,
+        merchant: 'Synthetic edited merchant',
+        amount: '42.21',
+        smsAdditionalComment: 'Keep this draft note',
+      });
+      fixture.destroy();
+    },
+  );
 
   it('blocks direct approval after a target is invalidated while preserving unaffected draft values', async () => {
     sync.validateResumedReview.mockResolvedValueOnce(['existing']);

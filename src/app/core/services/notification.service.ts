@@ -38,6 +38,8 @@ const MAX_UTILITY_REMINDER_TARGETS = 400;
 const MAX_PLUGIN_REMINDER_TARGETS = 450;
 const UTILITY_NOTIFICATION_ID_START = 100_000_000;
 const UTILITY_NOTIFICATION_ID_RANGE = 100_000_000;
+const PAYMENT_NOTIFICATION_ID_START = 200_000_000;
+const PAYMENT_NOTIFICATION_ID_RANGE = 800_000_000;
 
 export interface UtilityNotificationTarget {
   readonly id: string;
@@ -209,10 +211,12 @@ export class NotificationService {
     now: Date,
   ): Promise<void> {
     try {
+      const paymentIds = new Set<number>();
       const cardTargets = this.enabled()
         ? cardBalances
             .filter(({ card }) => !card.archived)
-            .flatMap(({ card, due }) => this.targetsForCard(card, due, now))
+            .sort((left, right) => left.card.id.localeCompare(right.card.id))
+            .flatMap(({ card, due }) => this.targetsForCard(card, due, now, paymentIds))
         : [];
       const nativeBridge = this.nativeReminderBridge();
       const utilityLimit = nativeBridge
@@ -230,7 +234,12 @@ export class NotificationService {
               )
               .slice(0, utilityLimit)
               .map((target) => ({
-                id: this.utilityNotificationId(target.id, usedIds),
+                id: this.allocateNotificationId(
+                  target.id,
+                  usedIds,
+                  UTILITY_NOTIFICATION_ID_START,
+                  UTILITY_NOTIFICATION_ID_RANGE,
+                ),
                 title: target.title,
                 body: target.body,
                 at: this.utilityDate(target.scheduleDate),
@@ -338,9 +347,12 @@ export class NotificationService {
 
   async cancelForCard(cardId: string): Promise<void> {
     if (!this.isAndroid()) return;
-    await LocalNotifications.cancel({
-      notifications: this.notificationIds(cardId).map((id) => ({ id })),
-    });
+    const pending = await LocalNotifications.getPending();
+    const paymentIds = pending.notifications
+      .filter(({ extra }) => extra?.source === 'card-nest' && extra?.cardId === cardId)
+      .map(({ id }) => id);
+    const ids = new Set([...this.notificationIds(cardId), ...paymentIds]);
+    await LocalNotifications.cancel({ notifications: [...ids].map((id) => ({ id })) });
   }
 
   async cancelAll(cards: readonly CreditCard[]): Promise<void> {
@@ -359,45 +371,48 @@ export class NotificationService {
     card: CreditCard,
     billing: CardBillingDue | number,
     now: Date,
+    paymentIds: Set<number>,
   ): readonly ReminderTarget[] {
     const outstandingMinor = typeof billing === 'number' ? billing : billing.amountMinor;
-    const dueDate =
+    const dueDates =
       typeof billing === 'number'
-        ? toIsoDate(paymentDueDate(latestStatementDateFor(now, card.statementDay), card))
-        : (billing.dueDate ?? billing.dueDates[0]);
-    const due = dueDate ? new Date(dueDate + 'T00:00:00') : null;
-    const exactDate = typeof billing === 'number' || !!billing.dueDate;
-    const cardLabel = `${card.nickname} ${card.lastDigits}`;
+        ? [toIsoDate(paymentDueDate(latestStatementDateFor(now, card.statementDay), card))]
+        : billing.dueDate
+          ? [billing.dueDate]
+          : [...new Set(billing.dueDates)].sort();
+    const exactDate = typeof billing === 'number' || billing.dueDate !== null;
+    const cardLabel = card.nickname + ' ' + card.lastDigits;
     const amount = formatMoney(Math.max(0, outstandingMinor), card.currencyCode);
-    const dueDisplay = this.dates.format(due);
     const baseId = this.baseId(card.id);
     const paymentOffsets = paymentReminderOffsets(this.reminderDaysBefore());
-    const paymentTargets =
-      card.remindToSettle && outstandingMinor > 0 && due
-        ? paymentOffsets.map((daysBefore, index): ReminderTarget => {
-            const at = new Date(due);
-            at.setDate(at.getDate() - daysBefore);
-            const scheduledAt = catchUpReminderToday(at, now);
-            return {
-              id: baseId + index,
-              title: this.countdownTitle('Payment due', daysBefore),
-              body: exactDate
-                ? amount + ' is due for ' + cardLabel + ' on ' + dueDisplay + '.'
-                : 'Review the different payment dates for ' +
-                  cardLabel +
-                  '. The earliest tracked date is ' +
-                  dueDisplay +
-                  '.',
-              at: scheduledAt,
-              eventDate: due,
-              cardId: card.id,
-              kind: 'PAYMENT',
-              source: 'card-nest',
-            };
+    const targets: ReminderTarget[] =
+      card.remindToSettle && outstandingMinor > 0
+        ? dueDates.flatMap((date) => {
+            const due = new Date(date + 'T00:00:00');
+            const dueDisplay = this.dates.format(due);
+            return paymentOffsets.map((daysBefore): ReminderTarget => {
+              const at = new Date(due);
+              at.setDate(at.getDate() - daysBefore);
+              return {
+                id: this.allocateNotificationId(
+                  JSON.stringify([card.id, date, daysBefore]),
+                  paymentIds,
+                  PAYMENT_NOTIFICATION_ID_START,
+                  PAYMENT_NOTIFICATION_ID_RANGE,
+                ),
+                title: this.countdownTitle('Payment due', daysBefore),
+                body: exactDate
+                  ? amount + ' is due for ' + cardLabel + ' on ' + dueDisplay + '.'
+                  : 'Review the payment due on ' + dueDisplay + ' for ' + cardLabel + '.',
+                at: catchUpReminderToday(at, now),
+                eventDate: due,
+                cardId: card.id,
+                kind: 'PAYMENT',
+                source: 'card-nest',
+              };
+            });
           })
         : [];
-
-    const targets: ReminderTarget[] = [...paymentTargets];
 
     const annualFeeDate = this.nextAnnualFeeDate(card, now);
     if (annualFeeDate && card.annualFee) {
@@ -483,19 +498,24 @@ export class NotificationService {
     return target;
   }
 
-  private utilityNotificationId(value: string, usedIds: Set<number>): number {
+  private allocateNotificationId(
+    value: string,
+    usedIds: Set<number>,
+    start: number,
+    range: number,
+  ): number {
     let hash = 0;
     for (const character of value) hash = (Math.imul(hash, 31) + character.charCodeAt(0)) | 0;
-    let offset = (hash >>> 0) % UTILITY_NOTIFICATION_ID_RANGE;
-    for (let attempt = 0; attempt < UTILITY_NOTIFICATION_ID_RANGE; attempt++) {
-      const id = UTILITY_NOTIFICATION_ID_START + offset;
+    let offset = (hash >>> 0) % range;
+    for (let attempt = 0; attempt < range; attempt++) {
+      const id = start + offset;
       if (!usedIds.has(id)) {
         usedIds.add(id);
         return id;
       }
-      offset = (offset + 1) % UTILITY_NOTIFICATION_ID_RANGE;
+      offset = (offset + 1) % range;
     }
-    throw new Error('No unique Android notification IDs are available for utilities.');
+    throw new Error('No unique Android notification IDs are available.');
   }
 
   private baseId(cardId: string): number {
