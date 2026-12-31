@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { DOCUMENT } from '@angular/common';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
 import { Component, computed, effect, inject, signal } from '@angular/core';
@@ -73,6 +74,7 @@ interface AddOnCardRow {
   },
 })
 export class CardsPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -603,6 +605,11 @@ export class CardsPage {
   billIsDue(card: CreditCard): boolean {
     return this.dueAmount(card) > 0;
   }
+  dueStatusLabel(card: CreditCard): string {
+    const today = new Date(this.calendarClock.calendar().dateIso + 'T12:00:00');
+    return this.uiPreferences.dueLabel(daysBetween(today, this.dueDate(card)));
+  }
+
   dueDate(card: CreditCard): Date {
     return paymentDueDate(this.currentStatement(card), card);
   }
@@ -879,6 +886,7 @@ export class CardsPage {
     this.addOnAction.set(null);
     this.addOnActionError.set(null);
   }
+  @loadingOperation('Updating add-on card…')
   async confirmAddOnAction(): Promise<void> {
     const candidate = this.addOnAction();
     if (!candidate || this.addOnActionSaving()) return;
@@ -1083,6 +1091,7 @@ export class CardsPage {
     this.draftBenefits.update((benefits) => benefits.filter((benefit) => benefit.id !== benefitId));
   }
 
+  @loadingOperation('Saving card…')
   async save(): Promise<void> {
     this.formError.set(null);
     this.form.markAllAsTouched();
@@ -1321,6 +1330,7 @@ export class CardsPage {
   paymentMinor(): number {
     return parseMoneyToMinor(this.paymentAmount()) ?? 0;
   }
+  @loadingOperation('Recording card payment…')
   async confirmPayment(): Promise<void> {
     const card = this.paymentCard();
     const amount = parseMoneyToMinor(this.paymentAmount());

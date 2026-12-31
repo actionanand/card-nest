@@ -1,3 +1,5 @@
+import { DateFormatService } from '../../core/services/date-format.service';
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Category } from '../../core/models/domain';
@@ -29,6 +31,8 @@ interface SpendingPeriod {
   host: { '(window:cardnest:back)': 'dismissLimit($event)' },
 })
 export class CategorySpendingPage {
+  private readonly displayDates = inject(DateFormatService);
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   private readonly snackbar = inject(SnackbarService);
   readonly periodOffset = signal(0);
@@ -182,6 +186,7 @@ export class CategorySpendingPage {
     this.limitCategoryId.set(null);
   }
 
+  @loadingOperation('Saving category budget…')
   async saveLimit(): Promise<void> {
     const categoryId = this.limitCategoryId();
     const amount = parseMoneyToMinor(this.limitForm.controls.amount.value);
@@ -194,6 +199,7 @@ export class CategorySpendingPage {
     this.closeLimit();
   }
 
+  @loadingOperation('Removing category budget…')
   async removeLimit(): Promise<void> {
     const categoryId = this.limitCategoryId();
     if (!categoryId) return;
@@ -212,7 +218,7 @@ export class CategorySpendingPage {
     return {
       offset,
       key: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`,
-      label: `${start.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${end.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`,
+      label: `${this.displayDates.format(start)} – ${this.displayDates.format(end)}`,
       startDate: this.localDate(start),
       endDate: this.localDate(end),
     };

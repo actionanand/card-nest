@@ -454,6 +454,62 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
     expect(page.walletLoadingUnavailableMessage()).toContain('Register an active');
   });
 
+  it('persists exactly the displayed EMI schedule and preserves the statement-to-due-month boundary', async () => {
+    const store = TestBed.inject(CardNestStore);
+    const card: CreditCard = {
+      id: 'emi-card',
+      nickname: 'Synthetic installment card',
+      issuerName: 'Fictional Bank',
+      lastDigits: '4242',
+      network: 'VISA',
+      theme: 'green',
+      statementDay: 20,
+      dueDateMode: 'DAYS_AFTER_STATEMENT',
+      daysAfterStatement: 15,
+      adjustDueDateOnWeekend: false,
+      currencyCode: 'INR',
+      openingBalanceMinor: 0,
+      remindToSettle: false,
+      annualFeeEnabled: false,
+      emergencyPhones: [],
+      supportEmails: [],
+      archived: false,
+      createdAt: '2026-12-01',
+      updatedAt: '2026-12-01',
+    };
+    const purchase: CardTransaction = {
+      id: 'emi-purchase',
+      cardId: card.id,
+      type: 'PURCHASE',
+      amountMinor: 300000,
+      currencyCode: 'INR',
+      transactionDate: '2026-12-07',
+      merchant: 'Synthetic electronics',
+      categoryId: 'other',
+      attachmentIds: [],
+      createdAt: '2026-12-07',
+      updatedAt: '2026-12-07',
+    };
+    store.cards.set([card]);
+    store.transactions.set([purchase]);
+    const save = vi.spyOn(store, 'saveEmiPlan').mockResolvedValue(undefined);
+    page.openDetails(purchase);
+    page.emiToday.set('2026-12-10');
+    page.emiForm.patchValue({ kind: 'NO_COST', startMode: 'THIS_STATEMENT', months: 3 });
+    const preview = page.emiPreview()!;
+    expect(preview.schedule[0]).toMatchObject({
+      statementDate: '2026-12-20',
+      dueDate: '2027-01-04',
+      totalMinor: 100000,
+      paid: false,
+    });
+    await Promise.all([page.saveEmi(purchase), page.saveEmi(purchase)]);
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ transactionId: purchase.id, startDate: '2026-12-20' }),
+      preview.schedule,
+    );
+  });
+
   it('shows both SMS wallet amounts in transaction details and editing', () => {
     const store = TestBed.inject(CardNestStore);
     const transaction: CardTransaction = {

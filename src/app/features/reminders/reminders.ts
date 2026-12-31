@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
 import { RouterLink } from '@angular/router';
@@ -59,6 +60,7 @@ interface DueAmountSummary {
   styleUrl: './reminders.scss',
 })
 export class RemindersPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   readonly notifications = inject(NotificationService);
   private readonly snackbar = inject(SnackbarService);
@@ -223,6 +225,7 @@ export class RemindersPage {
   private readonly paymentSaving = signal(false);
   private readonly linkedPaymentResults = new Map<string, number>();
 
+  @loadingOperation('Recording payment…')
   async confirmLinkedPayment(): Promise<void> {
     const candidate = this.linkedPaymentCandidate();
     if (!candidate || this.paymentSaving()) return;
@@ -464,6 +467,7 @@ export class RemindersPage {
     this.revealedAction.set(null);
   }
 
+  @loadingOperation('Saving reminder…')
   async confirmSnooze(): Promise<void> {
     const item = this.snoozeCandidate();
     if (!item || !this.canSnooze(item)) return;
@@ -476,6 +480,7 @@ export class RemindersPage {
     });
   }
 
+  @loadingOperation('Restoring reminder…')
   async restore(id: string): Promise<void> {
     await this.store.setReminderSnoozed(id, false);
     this.snackbar.show('Reminder restored.', 'INFO');
@@ -519,6 +524,7 @@ export class RemindersPage {
     }
   }
 
+  @loadingOperation('Recording payment…')
   async recordPayment(): Promise<void> {
     const item = this.paymentCandidate();
     if (!item || item.amount <= 0 || this.paymentSaving()) return;

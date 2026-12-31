@@ -1026,8 +1026,9 @@
                     }
                   </small>
                   @if (!card.archived && billIsDue(card)) {
-                    <em class="bill-due-badge ci-due"
-                      ><app-icon name="schedule" /> Due on · {{ date(dueDate(card)) }}</em
+                    <em class="bill-due-badge ci-due" [attr.title]="date(dueDate(card))"
+                      ><app-icon name="schedule" /> {{ dueStatusLabel(card) }}
+                      <span class="sr-only"> · Payment due {{ date(dueDate(card)) }}</span></em
                     >
                   }
                 </span>

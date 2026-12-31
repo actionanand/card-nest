@@ -333,17 +333,15 @@
                 [value]="filterDraft()?.state ?? 'PENDING'"
                 (valueChange)="updateFilterDraft('state', $event)"
               />
-              <label
-                >From date<input
-                  type="date"
-                  [value]="filterDraft()?.from ?? ''"
-                  (change)="updateFilterDraft('from', value($event))" /></label
-              ><label
-                >Through date<input
-                  type="date"
-                  [value]="filterDraft()?.to ?? ''"
-                  (change)="updateFilterDraft('to', value($event))"
-              /></label>
+              <app-date-picker
+                label="From date"
+                [value]="filterDraft()?.from ?? ''"
+                (valueChange)="updateFilterDraft('from', $event)"
+              /><app-date-picker
+                label="Through date"
+                [value]="filterDraft()?.to ?? ''"
+                (valueChange)="updateFilterDraft('to', $event)"
+              />
             </div>
             <p class="muted">
               Dates filter the original event date. Source searches extracted suffix / vehicle
@@ -712,7 +710,7 @@
         </div>
       </dialog>
     }
-    @if (selected(); as candidate) {
+    @if (!reviewSuspended() ? selected() : null; as candidate) {
       <dialog
         #reviewDialog
         class="panel review-dialog"
@@ -936,9 +934,11 @@
                   >Merchant / description<input formControlName="merchant" maxlength="100"
                 /></label>
               }
-              <label
-                >Event date to record<input type="date" formControlName="transactionDate" required
-              /></label>
+              <app-date-picker
+                label="Event date to record"
+                formControlName="transactionDate"
+                required
+              />
               @if (candidate.kind !== 'FASTAG_TOPUP') {
                 <app-select-picker
                   label="Category"
@@ -1188,12 +1188,11 @@
                   [options]="reconciliationOptions()"
                 />
                 @if (editor.controls.reconciliation.value === 'FULLY_PAID') {
-                  <label
-                    >Statement date to settle<input
-                      type="date"
-                      formControlName="statementDate"
-                      required
-                  /></label>
+                  <app-date-picker
+                    label="Statement date to settle"
+                    formControlName="statementDate"
+                    required
+                  />
                   <label
                     >Original statement total due (INR)<input
                       inputmode="decimal"
@@ -1293,9 +1292,11 @@
               <label
                 >Amount (INR)<input formControlName="amount" inputmode="decimal" required
               /></label>
-              <label
-                >Event date to record<input type="date" formControlName="transactionDate" required
-              /></label>
+              <app-date-picker
+                label="Event date to record"
+                formControlName="transactionDate"
+                required
+              />
               <label
                 >{{
                   bankPurpose() === 'INCOME'

@@ -1,3 +1,4 @@
+import { DateFormatService } from '../../core/services/date-format.service';
 import { Component, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { ExportPeriod } from '../../core/models/export';
 import { CardNestStore } from '../../core/services/card-nest-store';
@@ -40,6 +41,7 @@ function savedReportSection(): ReportSection {
   styleUrl: './reports.scss',
 })
 export class ReportsPage {
+  private readonly displayDates = inject(DateFormatService);
   readonly store = inject(CardNestStore);
   private readonly exporter = inject(ExportService);
   readonly activeSection = signal<ReportSection>(savedReportSection());
@@ -99,7 +101,7 @@ export class ReportsPage {
     const cycles = this.selectedReportCycles();
     if (cycles.length === 1) return cycles[0].label;
     const lastCycle = cycles.at(-1) ?? cycles[0];
-    return `${this.displayIsoDate(cycles[0].startDate, false)} - ${this.displayIsoDate(lastCycle.endDate, true)}`;
+    return `${this.displayIsoDate(cycles[0].startDate)} - ${this.displayIsoDate(lastCycle.endDate)}`;
   });
 
   readonly historicalCycles = computed(() =>
@@ -513,7 +515,7 @@ export class ReportsPage {
     return {
       offset,
       key: startDate,
-      label: `${this.displayCycleDate(start, false)} - ${this.displayCycleDate(end, true)}`,
+      label: `${this.displayCycleDate(start)} - ${this.displayCycleDate(end)}`,
       startDate,
       endDate: this.localDate(end),
     };
@@ -528,16 +530,12 @@ export class ReportsPage {
     );
   }
 
-  private displayCycleDate(date: Date, includeYear: boolean): string {
-    return date.toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      ...(includeYear ? { year: 'numeric' as const } : {}),
-    });
+  private displayCycleDate(date: Date): string {
+    return this.displayDates.format(date);
   }
 
-  private displayIsoDate(isoDate: string, includeYear: boolean): string {
-    return this.displayCycleDate(new Date(`${isoDate}T12:00:00`), includeYear);
+  private displayIsoDate(isoDate: string): string {
+    return this.displayDates.format(isoDate);
   }
 
   private localDate(date: Date): string {

@@ -8,7 +8,8 @@
 <div
   class="app-layout"
   [attr.aria-hidden]="showNotificationPermissionConfirmation() ? 'true' : null"
-  [attr.inert]="showNotificationPermissionConfirmation() ? '' : null"
+  [attr.inert]="showNotificationPermissionConfirmation() || loading.starting() ? '' : null"
+  [attr.aria-busy]="loading.active() ? 'true' : null"
 >
   <header class="mobile-app-bar">
     <button
@@ -169,7 +170,11 @@
     </div>
   </aside>
 
-  <main #mainContent id="main-content" tabindex="-1"><router-outlet /></main>
+  <main #mainContent id="main-content" tabindex="-1">
+    @if (!loading.starting()) {
+      <router-outlet />
+    }
+  </main>
 
   <nav class="bottom-nav" aria-label="Primary navigation">
     <a routerLink="/" [routerLinkActiveOptions]="{ exact: true }" routerLinkActive="active"
@@ -382,3 +387,9 @@
     </section>
   </div>
 }
+
+<app-loader
+  [available]="
+    appLock.foreground() && !appLock.locked() && !showNotificationPermissionConfirmation()
+  "
+/>

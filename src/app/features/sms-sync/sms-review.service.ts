@@ -57,6 +57,8 @@ import { attachPaymentGroup, readPaymentGroups } from '../../core/services/payme
 import { continuousSmsSplit, SmsSequenceAlert, SmsSplitProposal } from './sms-split-continuity';
 import {
   defaultReviewFilters,
+  migrateReviewFilters,
+  serializeReviewFilters,
   reviewFilters,
   SMS_REVIEW_FILTERS_KEY,
   SmsReviewFilters,
@@ -277,20 +279,86 @@ export class SmsReviewService {
   private filterWrites: Promise<void> = Promise.resolve();
   async loadReviewFilters(): Promise<SmsReviewFilters> {
     this.assertUnlocked();
-    const [row] = await this.database.query<{ encrypted_value: string }>(
-      'SELECT encrypted_value FROM app_preferences WHERE key=?',
-      [SMS_REVIEW_FILTERS_KEY],
-    );
-    let saved: unknown;
-    try {
-      saved = row ? JSON.parse(row.encrypted_value) : undefined;
-    } catch {
-      saved = undefined;
-    }
-    this.filters = reviewFilters(saved);
+    await this.filterWrites;
+    this.filters = await this.database.atomic(async (tx) => {
+      const [row] = await tx.query<{ encrypted_value: string }>(
+        'SELECT encrypted_value FROM app_preferences WHERE key=?',
+        [SMS_REVIEW_FILTERS_KEY],
+      );
+      if (!row) return defaultReviewFilters();
+      let saved: unknown;
+      try {
+        saved = JSON.parse(row.encrypted_value);
+      } catch {
+        return defaultReviewFilters();
+      }
+      const filters = migrateReviewFilters(saved);
+      if (saved && typeof saved === 'object' && !('typeDefaultsVersion' in saved)) {
+        await tx.run('UPDATE app_preferences SET encrypted_value=? WHERE key=?', [
+          serializeReviewFilters(filters),
+          SMS_REVIEW_FILTERS_KEY,
+        ]);
+      }
+      return filters;
+    });
     this.reviewPage.set(0);
     return { ...this.filters };
   }
+
+  async validResumedReview(
+    candidate: SmsCandidate,
+    sourceIds: readonly string[],
+    walletIds: readonly string[],
+  ): Promise<boolean> {
+    this.assertUnlocked();
+    return this.database.atomic(async (tx) => {
+      const [row] = await tx.query<{
+        state: ReviewState;
+        transaction_id: string | null;
+        payload: string | null;
+        decision: string | null;
+      }>('SELECT state,transaction_id,payload,decision FROM sms_candidates WHERE id=?', [
+        candidate.id,
+      ]);
+      if (
+        !row ||
+        row.state !== candidate.state ||
+        (row.transaction_id || '') !== (candidate.transactionId || '') ||
+        (row.decision || '') !== (candidate.decision || '') ||
+        JSON.stringify(row.payload ? JSON.parse(row.payload) : null) !==
+          JSON.stringify(candidate.item)
+      )
+        return false;
+      if (sourceIds.length) {
+        const sources = await this.readStoredSources(tx);
+        const selectedCards = await tx.query<{ id: string; payload: string }>(
+          'SELECT id,payload FROM credit_cards WHERE id IN (' +
+            sourceIds.map(() => '?').join(',') +
+            ')',
+          sourceIds,
+        );
+        const activeIds = new Set([
+          ...sources.filter((source) => !source.archived).map((source) => source.id),
+          ...selectedCards
+            .filter(({ payload }) => {
+              const card = JSON.parse(payload) as { archived?: boolean; deletedAt?: string };
+              return !card.archived && !card.deletedAt;
+            })
+            .map(({ id }) => id),
+        ]);
+        if (sourceIds.some((id) => !activeIds.has(id))) return false;
+      }
+      for (const wallet of walletIds) {
+        const [match] = await tx.query<{ id: string }>(
+          'SELECT id FROM consumer_wallets WHERE id=? AND archived=0',
+          [wallet],
+        );
+        if (!match) return false;
+      }
+      return true;
+    });
+  }
+
   async filterReview(
     filters: Pick<SmsReviewFilters, 'state' | 'kind' | 'search' | 'source'> &
       Partial<SmsReviewFilters> & {
@@ -307,7 +375,7 @@ export class SmsReviewService {
     const write = this.filterWrites.then(async () => {
       await this.database.run(
         'INSERT INTO app_preferences(key,encrypted_value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value',
-        [SMS_REVIEW_FILTERS_KEY, JSON.stringify(applied)],
+        [SMS_REVIEW_FILTERS_KEY, serializeReviewFilters(applied)],
       );
       this.filters = applied;
       this.reviewPage.set(0);

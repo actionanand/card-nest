@@ -1,3 +1,4 @@
+import { LoadingService } from './core/services/loading.service';
 import {
   ApplicationConfig,
   inject,
@@ -53,14 +54,16 @@ export const appConfig: ApplicationConfig = {
           ]),
         )
         .then(() => appLock.initialise());
-      return initialiseStorage
-        .then(() => consumerWallets.initialise().catch(() => undefined))
-        .then(() => parking.initialise())
-        .then(() => {
-          notifications.setUtilityReminders(utilities.reminderTargets());
-          return notifications.initialise(store.cards(), (cardId) => store.cardDueAmount(cardId));
-        })
-        .catch(() => undefined);
+      inject(LoadingService).initialise(() =>
+        initialiseStorage
+          .then(() => consumerWallets.initialise().catch(() => undefined))
+          .then(() => parking.initialise())
+          .then(() => {
+            notifications.setUtilityReminders(utilities.reminderTargets());
+            return notifications.initialise(store.cards(), (cardId) => store.cardDueAmount(cardId));
+          })
+          .catch(() => undefined),
+      );
     }),
   ],
 };

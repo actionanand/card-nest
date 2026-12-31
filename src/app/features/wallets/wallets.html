@@ -75,7 +75,7 @@
                     {{ transaction.id }}
                   </span>
                   Selected transaction: {{ transaction.merchant || transaction.type }} ·
-                  {{ transaction.transactionDate }} · {{ money(transaction.amountMinor) }}
+                  {{ transaction.transactionDate | appDate }} · {{ money(transaction.amountMinor) }}
                 </p>
               }
             }
@@ -670,7 +670,7 @@
           </label>
         </fieldset>
       }
-      <label>Date<input formControlName="eventDate" type="date" required /></label>
+      <app-date-picker label="Date" formControlName="eventDate" required />
       <label>Note (optional)<input formControlName="memo" maxlength="200" /></label>
       @if (walletActivityError(); as message) {
         <p class="form-error" role="alert">{{ message }}</p>
@@ -727,9 +727,7 @@
             inputmode="decimal"
             required
         /></label>
-        <label
-          >Date<input [formControl]="returnForm.controls.eventDate" type="date" required
-        /></label>
+        <app-date-picker label="Date" [formControl]="returnForm.controls.eventDate" required />
         <label
           >Time (optional)<input [formControl]="returnForm.controls.eventTime" type="time"
         /></label>

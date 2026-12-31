@@ -1,3 +1,4 @@
+import { UiPreferencesService } from '../../core/services/ui-preferences.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { CardNestStore } from '../../core/services/card-nest-store';
@@ -33,6 +34,7 @@ export class DashboardPage {
   private readonly calendarClock = inject(DeviceCalendarClock);
   readonly transactionKind = transactionLabel;
   readonly store = inject(CardNestStore);
+  readonly preferences = inject(UiPreferencesService);
   readonly snapshot = this.store.dashboard;
   readonly greeting = computed(() => {
     const hour = new Date().getHours();
@@ -48,6 +50,7 @@ export class DashboardPage {
         card,
         amount: this.store.cardDueAmount(card.id),
         days: this.daysUntilDue(card.id),
+        dueDate: this.cardStatementDueDate(card),
       }))
       .filter((payment) => payment.amount > 0)
       .sort((left, right) => left.days - right.days),

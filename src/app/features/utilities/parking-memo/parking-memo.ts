@@ -1,5 +1,7 @@
+import { LoadingService, loadingOperation } from '../../../core/services/loading.service';
+import { AppDatePicker } from '../../../shared/app-date-picker';
 import { DecimalPipe } from '@angular/common';
-import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ProfileModal } from '../../../shared/profile-modal';
 import { ConfirmationDialog } from '../../../shared/confirmation-dialog';
@@ -25,6 +27,7 @@ import {
 @Component({
   selector: 'app-parking-memo',
   imports: [
+    AppDatePicker,
     ReactiveFormsModule,
     DecimalPipe,
     ProfileModal,
@@ -37,7 +40,9 @@ import {
   host: { '(window:focus)': 'resume()', '(document:visibilitychange)': 'resume()' },
 })
 export class ParkingMemo implements OnInit, OnDestroy {
+  readonly foregroundWork = inject(LoadingService);
   readonly parking = inject(ParkingMemoService);
+  private readonly pageLifetime = inject(DestroyRef);
   private readonly snackbar = inject(SnackbarService);
   private readonly dates = inject(DateFormatService);
   readonly section = signal<'ACTIVE' | 'VEHICLES' | 'HISTORY'>('ACTIVE');
@@ -208,7 +213,11 @@ export class ParkingMemo implements OnInit, OnDestroy {
   });
 
   ngOnInit(): void {
-    void this.parking.initialise();
+    void this.foregroundWork.run(
+      'Loading Parking Memo…',
+      () => this.parking.initialise(),
+      this.pageLifetime,
+    );
     this.timer = setInterval(() => {
       this.elapsedNow.set(Date.now());
       void this.parking.refresh();
@@ -333,6 +342,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     if (!this.saving()) this.vehicleFormOpen.set(false);
   }
 
+  @loadingOperation('Saving vehicle…')
   async saveVehicle(): Promise<void> {
     if (this.saving()) return;
     if (this.vehicleForm.invalid) {
@@ -388,6 +398,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     if (!this.saving()) this.parkFormOpen.set(false);
   }
 
+  @loadingOperation('Saving parking session…')
   async submitParking(): Promise<void> {
     if (this.saving()) return;
     if (this.parkForm.invalid) {
@@ -438,6 +449,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     if (!this.saving()) this.closeCandidate.set(null);
   }
 
+  @loadingOperation('Closing parking session…')
   async confirmClose(): Promise<void> {
     if (this.saving()) return;
     const session = this.closeCandidate();
@@ -492,6 +504,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     );
   }
 
+  @loadingOperation('Updating Parking Memo…')
   async performConfirmation(): Promise<void> {
     if (this.saving()) return;
     const candidate = this.confirmation();
@@ -516,6 +529,7 @@ export class ParkingMemo implements OnInit, OnDestroy {
     this.chargeSearch.set('');
   }
 
+  @loadingOperation('Assigning parking charge…')
   async assignCharge(): Promise<void> {
     if (this.saving()) return;
     const session = this.chargeCandidate();

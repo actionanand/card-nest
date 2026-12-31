@@ -1,3 +1,4 @@
+import { LoadingService } from '../../core/services/loading.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
@@ -376,9 +377,13 @@ export class SourcesPage {
   async toggle(source: PaymentSource, field: 'noLimit' | 'autoLoad'): Promise<void> {
     await this.persistSource({ ...source, [field]: !source[field] }, `${source.nickname} updated.`);
   }
+  private readonly foregroundWork = inject(LoadingService);
+
   private async persistSource(source: PaymentSource, message: string): Promise<boolean> {
     try {
-      await this.store.updatePaymentSource(source);
+      await this.foregroundWork.run('Updating payment source…', () =>
+        this.store.updatePaymentSource(source),
+      );
       this.snackbar.show(message);
       return true;
     } catch (error: unknown) {

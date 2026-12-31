@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
@@ -14,7 +15,7 @@ import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker
 import { AppDatePicker } from '../../shared/app-date-picker';
 import { ProfileModal } from '../../shared/profile-modal';
 import { indiaCurrentMonth, indiaTodayIso } from '../../core/services/india-date';
-import { createEmiSchedule } from '../../core/services/emi';
+import { createEmiSchedule, eligibleEmiCycles } from '../../core/services/emi';
 
 type CommitmentFilter = 'ACTIVE' | 'INACTIVE' | 'ALL';
 type CommitmentOwner = 'ALL' | 'ME' | 'FRIENDS';
@@ -34,6 +35,7 @@ type CommitmentOwner = 'ALL' | 'ME' | 'FRIENDS';
   styleUrl: './loans.scss',
 })
 export class LoansPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   private readonly route = inject(ActivatedRoute);
   private readonly snackbar = inject(SnackbarService);
@@ -242,6 +244,7 @@ export class LoansPage {
   }
   private readonly emiSaving = signal(false);
 
+  @loadingOperation('Updating EMI schedule…')
   async saveEmiStart(event: SubmitEvent, plan: EmiPlan): Promise<void> {
     event.preventDefault();
     if (this.emiSaving()) return;
@@ -250,10 +253,25 @@ export class LoansPage {
     const card = this.store.cards().find((item) => item.id === plan.cardId);
     if (!card) return;
     const updated = { ...plan, startDate: this.emiStartForm.controls.startDate.value };
+    const schedule = createEmiSchedule(updated, card);
+    const purchaseDate =
+      plan.originalTransactionDate ??
+      this.store.transactions().find((transaction) => transaction.id === plan.transactionId)
+        ?.transactionDate;
+    if (purchaseDate) {
+      const [earliest] = eligibleEmiCycles(purchaseDate, purchaseDate, card, 'THIS_STATEMENT', '');
+      if (!earliest || schedule[0].statementDate < earliest.statementDate) {
+        this.snackbar.show(
+          'Choose a statement eligible for the original purchase date.',
+          'WARNING',
+        );
+        return;
+      }
+    }
     this.emiSaving.set(true);
     let refreshWarning: string | null = null;
     try {
-      await this.store.saveEmiPlan(updated, createEmiSchedule(updated, card));
+      await this.store.saveEmiPlan(updated, schedule);
     } catch (error: unknown) {
       if (error instanceof CommittedSaveRefreshError) refreshWarning = error.message;
       else {
@@ -348,6 +366,7 @@ export class LoansPage {
     this.repeatAmount.set(String(rule.amountMinor / 100));
     this.repeatAmountError.set(null);
   }
+  @loadingOperation('Updating recurring payment…')
   async saveFutureRepeat(rule: RecurringRule): Promise<void> {
     const amountMinor = parseMoneyToMinor(this.repeatAmount());
     if (!amountMinor || amountMinor <= 0) {
@@ -369,6 +388,7 @@ export class LoansPage {
   requestTerminateRepeat(rule: RecurringRule): void {
     this.terminateRepeatCandidate.set(rule);
   }
+  @loadingOperation('Ending recurring payment…')
   async confirmTerminateRepeat(): Promise<void> {
     const rule = this.terminateRepeatCandidate();
     if (!rule) return;
@@ -397,6 +417,7 @@ export class LoansPage {
   requestCloseEmi(plan: EmiPlan): void {
     this.closeEmiCandidate.set(plan);
   }
+  @loadingOperation('Closing EMI plan…')
   async confirmCloseEmi(): Promise<void> {
     const plan = this.closeEmiCandidate();
     if (!plan || this.emiSaving()) return;
@@ -414,6 +435,7 @@ export class LoansPage {
     }
     this.closeEmiCandidate.set(null);
   }
+  @loadingOperation('Saving loan…')
   async save(): Promise<void> {
     if (this.formSaving()) return;
     this.form.markAllAsTouched();

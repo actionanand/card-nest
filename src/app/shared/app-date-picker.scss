@@ -128,3 +128,32 @@ footer .today-button {
     border-radius: 1.25rem;
   }
 }
+
+.date-backdrop section {
+  max-height: 100dvh;
+  overflow: auto;
+}
+
+.calendar button:disabled {
+  opacity: 0.45;
+}
+
+.manual-date {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+}
+
+.manual-date input {
+  width: 100%;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+footer {
+  flex-wrap: wrap;
+}
+
+.date-error {
+  color: var(--danger, var(--ink));
+}

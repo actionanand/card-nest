@@ -1,3 +1,4 @@
+import { AppDatePipe } from '../../core/services/date-format.service';
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { formatMoney } from '../../core/services/money';
@@ -8,7 +9,7 @@ import { SmsSplitProposal } from './sms-split-continuity';
 
 @Component({
   selector: 'app-sms-split-suggestion',
-  imports: [AppSelectPicker, PaymentBreakdown],
+  imports: [AppDatePipe, AppSelectPicker, PaymentBreakdown],
   template: `
     <section aria-label="Consecutive payment suggestion">
       <h3>These consecutive payments may belong to one purchase.</h3>
@@ -16,7 +17,7 @@ import { SmsSplitProposal } from './sms-split-continuity';
       <p>
         SMS payment awaiting approval: {{ item().merchant || 'Purchase' }} ·
         {{ money(item().amountMinor) }}<br />{{ store.sourceDetail(sourceId()) }} ·
-        {{ item().eventDate }}
+        {{ item().eventDate | appDate }}
         {{
           item().eventTimeExplicit
             ? item().eventTime + ' IST (transaction time)'

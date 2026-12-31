@@ -12,9 +12,21 @@ interface NativePrivacyWindow extends Window {
 const FLASH_VISIBLE_KEY = 'cardnest_flash_transaction_visible';
 const FLOATING_SHORTCUT_KEY = 'cardnest_floating_shortcut_v1';
 const SCREEN_SECURE_KEY = 'cardnest_prevent_screenshots';
+const PAYMENT_DUE_DISPLAY_KEY = 'cardnest_payment_due_display';
 const CARDS_FILTER_KEY = 'cardnest_cards_filter';
 const CARDS_SORT_KEY = 'cardnest_cards_sort';
 const CARDS_DUE_GENERATED_KEY = 'cardnest_cards_due_generated';
+
+export type PaymentDueDisplay = 'DAYS_LEFT' | 'RELATIVE';
+
+export function paymentDueLabel(days: number, style: PaymentDueDisplay): string {
+  if (!days) return 'Due today';
+  const count = Math.abs(days);
+  const duration = count + (count === 1 ? ' day' : ' days');
+  if (style === 'DAYS_LEFT') return duration + (days < 0 ? ' overdue' : ' left');
+  if (days < 0) return 'Overdue by ' + duration;
+  return days === 1 ? 'Due tomorrow' : 'Due in ' + duration;
+}
 
 export type FloatingShortcutMode = 'QUICK_TRANSACTION' | 'SMS_SYNC';
 
@@ -87,6 +99,21 @@ export class UiPreferencesService {
       this.floatingShortcutEnabled() &&
       this.floatingShortcutMode() === 'QUICK_TRANSACTION',
   );
+  readonly paymentDueDisplay = signal<PaymentDueDisplay>(
+    readString(PAYMENT_DUE_DISPLAY_KEY, 'DAYS_LEFT') === 'RELATIVE' ? 'RELATIVE' : 'DAYS_LEFT',
+  );
+  readonly paymentDueDisplayOptions = [
+    { value: 'DAYS_LEFT', label: 'Days left' },
+    { value: 'RELATIVE', label: 'Relative due date' },
+  ];
+  setPaymentDueDisplay(value: string): void {
+    if (value !== 'DAYS_LEFT' && value !== 'RELATIVE') return;
+    this.paymentDueDisplay.set(value);
+    this.persistValue(PAYMENT_DUE_DISPLAY_KEY, value);
+  }
+  dueLabel(days: number): string {
+    return paymentDueLabel(days, this.paymentDueDisplay());
+  }
   readonly preventScreenshots = signal(readBoolean(SCREEN_SECURE_KEY, false));
   readonly cardsFilter = signal(readString(CARDS_FILTER_KEY, 'ALL'));
   readonly cardsSort = signal(readString(CARDS_SORT_KEY, 'NAME'));

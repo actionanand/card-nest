@@ -18,8 +18,12 @@ export function statementDateFor(reference: Date, statementDay: number): Date {
     : localDate(reference.getFullYear(), reference.getMonth() + 1, statementDay);
 }
 
+export function offsetStatementDate(statement: Date, statementDay: number, months: number): Date {
+  return localDate(statement.getFullYear(), statement.getMonth() + months, statementDay);
+}
+
 export function previousStatementDate(statementDate: Date, statementDay: number): Date {
-  return localDate(statementDate.getFullYear(), statementDate.getMonth() - 1, statementDay);
+  return offsetStatementDate(statementDate, statementDay, -1);
 }
 
 /** Whether transactions dated on the statement generation day start the next billing cycle. */
@@ -62,12 +66,9 @@ export function paymentDueDate(
     due.setDate(due.getDate() + (card.daysAfterStatement ?? 20));
   } else {
     const paymentDueDay = card.paymentDueDay ?? 1;
-    const dueMonthOffset = paymentDueDay > statementDate.getDate() ? 0 : 1;
-    due = localDate(
-      statementDate.getFullYear(),
-      statementDate.getMonth() + dueMonthOffset,
-      paymentDueDay,
-    );
+    const sameMonth = offsetStatementDate(statementDate, paymentDueDay, 0);
+    due =
+      sameMonth > statementDate ? sameMonth : offsetStatementDate(statementDate, paymentDueDay, 1);
   }
   if (card.dueDateMode === 'DAYS_AFTER_STATEMENT' && card.adjustDueDateOnWeekend) {
     if (due.getDay() === 6) due.setDate(due.getDate() + 2);

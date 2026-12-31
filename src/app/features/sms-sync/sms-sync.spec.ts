@@ -752,6 +752,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     refresh: vi.fn().mockResolvedValue(undefined),
     approve: vi.fn(),
     relatedFor: vi.fn().mockResolvedValue([]),
+    validResumedReview: vi.fn().mockResolvedValue(true),
     enable: vi.fn(),
     refreshAccess: vi.fn().mockResolvedValue(undefined),
     openSettings: vi.fn().mockResolvedValue(undefined),
@@ -960,8 +961,8 @@ describe('SMS review privacy and explicit approval UI', () => {
     const page = fixture.componentInstance;
     page.open(candidate);
     page.editor.controls.transactionDate.setValue('2026-10-20');
-    expect(page.purchaseMatches()[0].reason).toContain('original SMS event date 2026-10-18');
-    expect(page.purchaseMatches()[0].reason).toContain('edited review date 2026-10-20');
+    expect(page.purchaseMatches()[0].reason).toContain('original SMS event date 18-10-2026');
+    expect(page.purchaseMatches()[0].reason).toContain('edited review date 20-10-2026');
     expect(page.purchaseTimingNote()).toContain('checked separately');
   });
   it('shows visible match and separate choices without opening reconciliation, preserves edits and only records a choice', async () => {
@@ -1481,7 +1482,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     });
     expect(explicit).toMatchObject({
       primaryLabel: 'Transaction',
-      primaryValue: 'Oct 25, 2026 · 10:25 PM',
+      primaryValue: '25-10-2026 · 10:25 PM',
     });
     expect(explicit).not.toHaveProperty('secondary');
     expect(explicit.primaryValue).not.toContain('12:00 AM');
@@ -1501,7 +1502,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     const dateOnlySameDay = page.reviewTimestamp(dateOnlyCandidate);
     expect(dateOnlySameDay).toMatchObject({
       primaryLabel: 'Transaction date',
-      primaryValue: 'Oct 26, 2026',
+      primaryValue: '26-10-2026',
       secondary: 'SMS received: 11:07 PM',
     });
     candidates.set([dateOnlyCandidate]);
@@ -1523,7 +1524,7 @@ describe('SMS review privacy and explicit approval UI', () => {
       },
     });
     expect(dateOnlyNextDay.primaryLabel).toBe('Transaction date');
-    expect(dateOnlyNextDay.secondary).toContain('SMS received: Oct 27, 2026');
+    expect(dateOnlyNextDay.secondary).toContain('SMS received: 27-10-2026');
     expect(dateOnlyNextDay.secondary).toContain('2:30 AM');
 
     const invalidReceivedAt = page.reviewTimestamp({
@@ -1557,7 +1558,7 @@ describe('SMS review privacy and explicit approval UI', () => {
       primaryLabel: 'Date and time',
       secondary: 'Based on SMS received date and time',
     });
-    expect(receiptFallback.primaryValue).toContain('Oct 27, 2026');
+    expect(receiptFallback.primaryValue).toContain('27-10-2026');
     expect(receiptFallback.primaryValue).toContain('2:30 AM');
 
     const pastedFallback = page.reviewTimestamp({
@@ -1590,13 +1591,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     const page = fixture.componentInstance;
     page.kind.set('REFUND');
     page.changeTypeMode('MULTIPLE');
-    expect(page.multipleKinds()).toEqual([
-      'PURCHASE',
-      'CASHBACK',
-      'PLUXEE_PURCHASE',
-      'PLUXEE_TOPUP',
-      'BANK_DEBIT',
-    ]);
+    expect(page.multipleKinds()).toEqual(defaultReviewFilters().kinds);
     page.multipleKinds.set(['REFUND', 'CASHBACK']);
     page.changeTypeMode('SINGLE');
     expect(page.kind()).toBe('REFUND');
@@ -1816,6 +1811,94 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(fixture.nativeElement.querySelector('textarea')).toBeNull();
     expect(fixture.componentInstance.text.value).toBe('');
   });
+  it.each([false, true])(
+    'retains edited review fields after app switching with lock %s',
+    async (withLock) => {
+      const fixture = TestBed.createComponent(SmsSyncPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      const candidate = demoCandidate();
+      page.open(candidate);
+      page.editor.patchValue({ merchant: 'Synthetic edited merchant', amount: '42.21' });
+      fixture.detectChanges();
+      foreground.set(false);
+      locked.set(withLock);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.review-dialog')).toBeNull();
+      foreground.set(true);
+      fixture.detectChanges();
+      if (withLock) {
+        expect(fixture.nativeElement.querySelector('.review-dialog')).toBeNull();
+        locked.set(false);
+        fixture.detectChanges();
+      }
+      await fixture.whenStable();
+      fixture.detectChanges();
+      await vi.waitFor(() =>
+        expect(sync.validResumedReview).toHaveBeenCalledWith(candidate, expect.any(Array), []),
+      );
+      await vi.waitFor(() => expect(page.reviewSuspended()).toBe(false));
+      fixture.detectChanges();
+      expect(page.editor.controls.merchant.value).toBe('Synthetic edited merchant');
+      expect(page.editor.controls.amount.value).toBe('42.21');
+      expect(fixture.nativeElement.querySelector('.review-dialog')).not.toBeNull();
+      page.closeEditor();
+      expect(page.selected()).toBeNull();
+      expect(sync.approve).not.toHaveBeenCalled();
+      fixture.destroy();
+    },
+  );
+  it('discards an invalidated candidate instead of restoring stale review details', async () => {
+    sync.validResumedReview.mockResolvedValueOnce(false);
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    const page = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    page.open(demoCandidate());
+    fixture.detectChanges();
+    foreground.set(false);
+    fixture.detectChanges();
+    foreground.set(true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(page.selected()).toBeNull());
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('saved SMS or its selected source changed');
+    fixture.destroy();
+  });
+  it('does not reopen or resubmit an approval that completes while backgrounded', async () => {
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    const candidate = demoCandidate();
+    store.cards.set([demoCard]);
+    page.open(candidate);
+    page.editor.controls.source.setValue(demoCard.id);
+    let complete!: () => void;
+    sync.approve.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    page.approve(new Event('submit'));
+    expect(sync.approve).toHaveBeenCalledOnce();
+    foreground.set(false);
+    fixture.detectChanges();
+    complete();
+    await vi.waitFor(() => expect(page.saving()).toBe(false));
+    foreground.set(true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(page.selected()).toBeNull();
+    expect(sync.validResumedReview).not.toHaveBeenCalled();
+    expect(sync.approve).toHaveBeenCalledOnce();
+    fixture.destroy();
+  });
+
   it('keeps approval disabled until a source and valid amount are selected', () => {
     const fixture = TestBed.createComponent(SmsSyncPage);
     fixture.detectChanges();
@@ -2034,6 +2117,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(page.filterChips()).toEqual([]);
     expect(sync.filterReview).toHaveBeenLastCalledWith({
       ...defaultReviewFilters(),
+      mode: 'SINGLE',
       from: '',
       to: '',
       state: 'ALL',
@@ -2099,6 +2183,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     const fixture = TestBed.createComponent(SmsSyncPage);
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.componentInstance.changeTypeMode('SINGLE');
     fixture.componentInstance.kind.set('PURCHASE');
     fixture.detectChanges();
     const chip = fixture.nativeElement.querySelector(

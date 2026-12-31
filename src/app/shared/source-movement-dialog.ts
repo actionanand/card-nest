@@ -1,3 +1,4 @@
+import { AppDatePicker } from './app-date-picker';
 import {
   Component,
   ElementRef,
@@ -31,7 +32,7 @@ export type SourceMovementMode = 'RECEIPT' | 'TRANSFER' | 'BALANCE' | 'ADD_MONEY
 /** Manual source movements and audited balance adjustments. */
 @Component({
   selector: 'app-source-movement-dialog',
-  imports: [AppIcon, AppSelectPicker],
+  imports: [AppDatePicker, AppIcon, AppSelectPicker],
   host: { '(window:cardnest:back)': 'back($event)' },
   template: `
     <div
@@ -107,9 +108,12 @@ export type SourceMovementMode = 'RECEIPT' | 'TRANSFER' | 'BALANCE' | 'ADD_MONEY
             </label>
           }
           @if (mode() === 'RECEIPT' || mode() === 'TRANSFER') {
-            <label
-              >Date<input type="date" [value]="date()" (input)="date.set(value($event))" required
-            /></label>
+            <app-date-picker
+              label="Date"
+              [value]="date()"
+              (valueChange)="date.set($event)"
+              required
+            />
           }
           @if (mode() === 'RECEIPT' || mode() === 'TRANSFER') {
             <label

@@ -7,6 +7,15 @@ export type AppDateFormat =
 const DATE_FORMAT_KEY = 'display_date_format';
 const DEFAULT_DATE_FORMAT: AppDateFormat = 'DD-MM-YYYY';
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isCalendarDate(value: string): boolean {
+  if (!ISO_DATE.test(value) || value.startsWith('0000')) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 @Service()
 export class DateFormatService {
   private readonly database = inject(SqliteDatabase);
@@ -27,27 +36,37 @@ export class DateFormatService {
       [DATE_FORMAT_KEY],
     );
     const stored = rows[0]?.encrypted_value;
-    if (this.isDateFormat(stored)) this.formatPreference.set(stored);
+    this.formatPreference.set(this.isDateFormat(stored) ? stored : DEFAULT_DATE_FORMAT);
   }
 
   async setFormat(value: AppDateFormat): Promise<void> {
-    this.formatPreference.set(value);
-    if (!this.database.ready()) return;
+    if (!this.isDateFormat(value)) return;
+    if (!this.database.ready()) {
+      this.formatPreference.set(value);
+      return;
+    }
     await this.database.run(
       `INSERT INTO app_preferences (key, encrypted_value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET encrypted_value = excluded.encrypted_value`,
       [DATE_FORMAT_KEY, value],
     );
+    this.formatPreference.set(value);
   }
 
   format(value: string | Date | null | undefined): string {
     if (!value) return '';
-    const date = value instanceof Date ? value : new Date(`${value.slice(0, 10)}T12:00:00`);
-    if (Number.isNaN(date.getTime())) return String(value);
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = String(date.getFullYear());
-    const monthName = date.toLocaleDateString('en-IN', { month: 'short' });
+    let iso: string;
+    if (typeof value === 'string') {
+      iso = value.slice(0, 10);
+      if (!isCalendarDate(iso)) return value;
+    } else {
+      if (!Number.isFinite(value.getTime())) return '';
+      const day = String(value.getDate()).padStart(2, '0');
+      const month = String(value.getMonth() + 1).padStart(2, '0');
+      iso = [String(value.getFullYear()).padStart(4, '0'), month, day].join('-');
+    }
+    const [year, month, day] = iso.split('-');
+    const monthName = MONTHS[Number(month) - 1];
     switch (this.formatPreference()) {
       case 'DD/MM/YYYY':
         return `${day}/${month}/${year}`;
@@ -62,6 +81,46 @@ export class DateFormatService {
       default:
         return `${day}-${month}-${year}`;
     }
+  }
+
+  parse(value: string): string | null {
+    const format = this.formatPreference();
+    const parts = value.trim().split(/[-/]/);
+    const tokens = format.split(/[-/]/);
+    if (parts.length !== 3) return null;
+    const day = parts[tokens.indexOf('DD')];
+    const year = parts[tokens.indexOf('YYYY')];
+    const monthNameIndex = tokens.indexOf('MMM');
+    const month =
+      monthNameIndex === -1
+        ? parts[tokens.indexOf('MM')]
+        : String(
+            MONTHS.findIndex((name) => name.toLowerCase() === parts[monthNameIndex].toLowerCase()) +
+              1,
+          );
+    if (!/^\d{1,2}$/.test(day) || !/^\d{1,2}$/.test(month) || !/^\d{4}$/.test(year)) return null;
+    const separator = format.includes('/') ? '/' : '-';
+    if (parts.join(separator) !== value.trim()) return null;
+    const iso = [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-');
+    return isCalendarDate(iso) ? iso : null;
+  }
+
+  formatDateTime(
+    date: Date,
+    options: { locale?: string; timeZone?: string; timeStyle?: 'short' | 'medium' } = {},
+  ): string {
+    if (!Number.isFinite(date.getTime())) return '';
+    const { locale, timeZone, timeStyle = 'short' } = options;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      timeZone,
+    }).formatToParts(date);
+    const calendar = ['year', 'month', 'day']
+      .map((type) => parts.find((part) => part.type === type)?.value)
+      .join('-');
+    return this.format(calendar) + ' · ' + date.toLocaleTimeString(locale, { timeStyle, timeZone });
   }
 
   private isDateFormat(value: string | undefined): value is AppDateFormat {

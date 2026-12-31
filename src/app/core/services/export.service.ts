@@ -1,3 +1,5 @@
+import { LoadingService } from './loading.service';
+import { DateFormatService } from './date-format.service';
 import { Service, inject } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
 import { NativeExport } from './native-export';
@@ -37,6 +39,8 @@ interface ExportRange {
 
 @Service()
 export class ExportService {
+  private readonly foregroundWork = inject(LoadingService);
+  private readonly displayDates = inject(DateFormatService);
   private readonly store = inject(CardNestStore);
   private readonly consumerWallets = inject(ConsumerWalletService);
   private readonly snackbar = inject(SnackbarService);
@@ -173,7 +177,7 @@ export class ExportService {
     selectedCycle?: StatisticsCycleRange,
     selectedCycles?: readonly StatisticsCycleRange[],
   ): void {
-    const cycles = selectedCycle ? [selectedCycle] : selectedCycles ?? this.cycles(period);
+    const cycles = selectedCycle ? [selectedCycle] : (selectedCycles ?? this.cycles(period));
     const financialEntries = this.store
       .consolidatedSpending()
       .filter((entry) =>
@@ -776,7 +780,9 @@ export class ExportService {
   private async deliverPdf(document: ExportDocument, filename: string): Promise<void> {
     let pdf: Awaited<ReturnType<typeof createCardNestPdf>>;
     try {
-      pdf = await createCardNestPdf(await this.renderPdfCharts(document));
+      pdf = await this.foregroundWork.run('Preparing PDF…', async () =>
+        createCardNestPdf(await this.renderPdfCharts(document)),
+      );
     } catch {
       this.snackbar.show('Unable to create the PDF.', 'WARNING');
       return;
@@ -784,7 +790,7 @@ export class ExportService {
     if (this.isAndroid()) {
       let data: string;
       try {
-        data = await pdf.getBase64();
+        data = await this.foregroundWork.run('Preparing PDF…', () => pdf.getBase64());
       } catch {
         this.snackbar.show('Unable to create the PDF.', 'WARNING');
         return;
@@ -796,7 +802,10 @@ export class ExportService {
       return;
     }
     try {
-      this.downloadFile(await pdf.getBlob(), filename);
+      this.downloadFile(
+        await this.foregroundWork.run('Preparing PDF…', () => pdf.getBlob()),
+        filename,
+      );
       this.snackbar.show('PDF downloaded.');
     } catch {
       this.snackbar.show('Unable to create the PDF.', 'WARNING');
@@ -1018,15 +1027,11 @@ export class ExportService {
   }
 
   private displayDate(value: string): string {
-    return new Date(`${value}T12:00:00`).toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
+    return this.displayDates.format(value);
   }
 
   private shortDate(value: Date): string {
-    return value.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+    return this.displayDates.format(value);
   }
 
   private localDate(date: Date): string {
@@ -1034,7 +1039,7 @@ export class ExportService {
   }
 
   private generatedOn(): string {
-    return new Date().toLocaleString('en-IN', { dateStyle: 'long', timeStyle: 'short' });
+    return this.displayDates.formatDateTime(new Date(), { locale: 'en-IN' });
   }
 
   private csvCell(value: string): string {

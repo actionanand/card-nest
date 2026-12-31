@@ -465,7 +465,7 @@ describe('FASTag source visibility and management relocation', () => {
     expect(activity.componentInstance.sourceFilter()).toBe('ALL');
     expect(activity.componentInstance.filtered()).toHaveLength(2);
     const apply = [...filterDialog.querySelectorAll('button')].find(
-      (button) => button.textContent?.trim() === 'Apply filters',
+      (button) => button.textContent?.trim() === 'Apply',
     ) as HTMLButtonElement;
     apply.click();
     activity.detectChanges();
@@ -644,10 +644,10 @@ describe('FASTag source visibility and management relocation', () => {
       expect(
         (
           fixture.nativeElement.querySelector(
-            'app-source-movement-dialog input[type="date"]',
-          ) as HTMLInputElement
-        ).value,
-      ).toBe('2026-11-01');
+            'app-source-movement-dialog app-date-picker .date-trigger',
+          ) as HTMLButtonElement
+        ).textContent,
+      ).toContain('01-11-2026');
     } finally {
       fixture.destroy();
       timezone.mockRestore();

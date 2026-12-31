@@ -1,3 +1,4 @@
+import { LoadingService } from './core/services/loading.service';
 import { ApplicationInitStatus, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { appConfig } from './app.config';
@@ -57,6 +58,7 @@ describe('existing application initialization completion', () => {
     // TestBed runs the configured application initializers when it finalizes the injector.
     await expect(status.donePromise).resolves.toBeUndefined();
     expect(status.done).toBe(true);
+    await TestBed.inject(LoadingService).ready;
     expect(store.initialisePreferences).toHaveBeenCalledOnce();
     expect(lock.initialise).toHaveBeenCalledOnce();
     expect(notifications.initialise).toHaveBeenCalledOnce();

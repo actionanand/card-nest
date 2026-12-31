@@ -1,3 +1,6 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
+import { DateFormatService, isCalendarDate } from '../../core/services/date-format.service';
+import { AppDatePicker } from '../../shared/app-date-picker';
 import { suggestCategory, categoryCompatible } from '../../core/services/category-matcher';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { ProfileModal } from '../../shared/profile-modal';
@@ -118,6 +121,7 @@ const CANDIDATE_MENU_ITEM_HEIGHT = 44;
 @Component({
   selector: 'app-sms-sync',
   imports: [
+    AppDatePicker,
     ConfirmationDialog,
     ProfileModal,
     SmsSplitSuggestion,
@@ -136,10 +140,12 @@ const CANDIDATE_MENU_ITEM_HEIGHT = 44;
     '(document:scroll)': 'closeCandidateMenu(false)',
     '(window:focus)': 'refreshAccess()',
     '(window:resize)': 'closeCandidateMenu(false)',
+    '(window:cardnest:dataset-restored)': 'clearReviewSession()',
     '(window:cardnest:back)': 'androidBack($event)',
   },
 })
 export class SmsSyncPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly sync = inject(SmsReviewService);
   readonly store = inject(CardNestStore);
   readonly consumerWallets = inject(ConsumerWalletService);
@@ -228,7 +234,7 @@ export class SmsSyncPage {
         .map((item) => ({
           value: item.id,
           label: item.merchant ?? 'Purchase',
-          detail: `${item.transactionDate} · ${this.money(item.amountMinor)}`,
+          detail: `${this.dates.format(item.transactionDate)} · ${this.money(item.amountMinor)}`,
         })),
     ];
   }
@@ -279,10 +285,10 @@ export class SmsSyncPage {
   private entryPermissionPending = isReviewEntry(inject(Router).currentNavigation()?.extras.info);
   readonly range = signal(30);
   readonly search = signal('');
-  readonly kind = signal('ALL');
-  readonly typeMode = signal<'SINGLE' | 'MULTIPLE'>('SINGLE');
-  readonly multipleKinds = signal<string[]>([]);
-  readonly multipleInitialized = signal(false);
+  readonly kind = signal(defaultReviewFilters().kind);
+  readonly typeMode = signal(defaultReviewFilters().mode);
+  readonly multipleKinds = signal(defaultReviewFilters().kinds);
+  readonly multipleInitialized = signal(defaultReviewFilters().multipleInitialized);
   changeTypeMode(mode: 'SINGLE' | 'MULTIPLE'): void {
     if (mode === 'MULTIPLE' && !this.multipleInitialized()) {
       this.multipleKinds.set([...INITIAL_MULTIPLE_KINDS]);
@@ -311,19 +317,25 @@ export class SmsSyncPage {
   );
   readonly dialog = viewChild<ElementRef<HTMLDialogElement>>('reviewDialog');
   readonly title = merchantTitle;
+  private readonly usingDefaultTypes = computed(
+    () =>
+      this.typeMode() === 'MULTIPLE' &&
+      this.multipleKinds().length === INITIAL_MULTIPLE_KINDS.length &&
+      INITIAL_MULTIPLE_KINDS.every((kind) => this.multipleKinds().includes(kind)),
+  );
   readonly filterChips = computed(() =>
     [
       { key: 'search', label: this.search() && `Search: ${this.search()}` },
       { key: 'source', label: this.sourceFilter() && `Source: ${this.sourceFilter()}` },
       ...(this.typeMode() === 'MULTIPLE'
-        ? this.multipleKinds().map((kind) => ({
+        ? (this.usingDefaultTypes() ? [] : this.multipleKinds()).map((kind) => ({
             key: `type:${kind}`,
             label: this.label(kind),
           }))
         : [{ key: 'kind', label: this.kind() !== 'ALL' && this.label(this.kind()) }]),
       { key: 'state', label: this.state() !== 'ALL' && this.label(this.state()) },
-      { key: 'from', label: this.from() && `From ${this.from()}` },
-      { key: 'to', label: this.to() && `To ${this.to()}` },
+      { key: 'from', label: this.from() && 'From ' + this.dates.format(this.from()) },
+      { key: 'to', label: this.to() && 'To ' + this.dates.format(this.to()) },
       { key: 'read', label: this.readFilter() !== 'ALL' && this.label(this.readFilter()) },
     ].filter((chip) => chip.label),
   );
@@ -475,6 +487,7 @@ export class SmsSyncPage {
       this.updateFilterDraft('sortOrder', value as SmsReviewSortOrder);
     }
   }
+  @loadingOperation('Applying SMS filters…')
   async applyFilterDraft(): Promise<void> {
     const draft = this.filterDraft();
     if (!draft || this.filterSaving() || this.restoringFilters()) return;
@@ -522,6 +535,7 @@ export class SmsSyncPage {
     this.hideAlreadyAdded.set(filters.hideAlreadyAdded);
     this.sortOrder.set(filters.sortOrder);
   }
+  @loadingOperation('Restoring SMS filters…')
   async confirmRestoreFilters(): Promise<void> {
     if (!this.restoreFiltersConfirmation() || this.restoringFilters() || this.filterSaving())
       return;
@@ -551,6 +565,7 @@ export class SmsSyncPage {
       queueMicrotask(() => document.getElementById('restore-default-review-filters')?.focus());
     }
   }
+  @loadingOperation('Refreshing SMS Review…')
   async retryReviewInboxRefresh(): Promise<void> {
     if (
       !(
@@ -584,6 +599,10 @@ export class SmsSyncPage {
     this.applyFilters();
   }
   readonly selected = signal<SmsCandidate | null>(null);
+  readonly reviewSuspended = signal(false);
+  private reviewScroll = 0;
+  private resumeGeneration = 0;
+  private availabilityRefresh = Promise.resolve();
   readonly splitProposal = signal<SmsSplitProposal | null>(null);
   splitSource(): string {
     return (this.bankItem() ? this.bankEditor : this.editor).controls.source.value;
@@ -644,13 +663,13 @@ export class SmsSyncPage {
             : Math.round(timing.differenceMs / 60000);
         return {
           id: entry.id,
-          label: `${entry.transactionDate} · ${entry.transactionTime ? `${entry.transactionTime} IST (recorded)` : 'Time not recorded'} · ${entry.merchant ?? 'Purchase'} · ${this.money(entry.amountMinor)}`,
+          label: `${this.dates.format(entry.transactionDate)} · ${entry.transactionTime ? `${entry.transactionTime} IST (recorded)` : 'Time not recorded'} · ${entry.merchant ?? 'Purchase'} · ${this.money(entry.amountMinor)}`,
           source: this.store.sourceDetail(entry.cardId),
           reason:
             entry.amountMinor !== parseMoneyToMinor(value.amount)
               ? 'The original SMS amount matches this record. Restore the matching amount to link, or verify a separate purchase.'
               : !editedTiming && timing
-                ? `Suggested from the original SMS event date ${item.eventDate}; the edited review date ${value.transactionDate} does not independently match. ${timing.reason}`
+                ? `Suggested from the original SMS event date ${this.dates.format(item.eventDate)}; the edited review date ${this.dates.format(value.transactionDate)} does not independently match. ${timing.reason}`
                 : (timing?.reason ??
                   'The verified transaction reference matches. Timing differs; inspect the original event before linking.'),
           canMatch: entry.amountMinor === parseMoneyToMinor(value.amount),
@@ -670,10 +689,10 @@ export class SmsSyncPage {
       (bank ? this.bankEditor : this.editor).controls.transactionDate.value,
     );
     return anchor.kind === 'EXPLICIT_TRANSACTION_TIME'
-      ? `SMS transaction time: ${item.eventDate} ${item.eventTime} IST.`
+      ? `SMS transaction time: ${this.dates.format(item.eventDate)} ${item.eventTime} IST.`
       : anchor.kind === 'REVIEW_DATE_ONLY'
-        ? `Original SMS date ${item.eventDate} and edited review date ${anchor.localDate} are checked separately. No transaction time is assumed for the edited date.`
-        : `SMS received: ${anchor.timestamp === null ? 'time unavailable' : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(anchor.timestamp) + ' IST'}. This is approximate, not the purchase time. Original event date: ${item.eventDate}.${anchor.delayed ? ' Receipt was on a different local date; delivery-day purchases are excluded.' : ''}`;
+        ? `Original SMS date ${this.dates.format(item.eventDate)} and edited review date ${this.dates.format(anchor.localDate)} are checked separately. No transaction time is assumed for the edited date.`
+        : `SMS received: ${anchor.timestamp === null ? 'time unavailable' : this.formatInstant(new Date(anchor.timestamp)) + ' IST'}. This is approximate, not the purchase time. Original event date: ${this.dates.format(item.eventDate)}.${anchor.delayed ? ' Receipt was on a different local date; delivery-day purchases are excluded.' : ''}`;
   }
 
   choosePurchaseMatch(id: string, bank = false): void {
@@ -1141,7 +1160,7 @@ export class SmsSyncPage {
         value: transaction.id,
         disabled: claimedDebits.has(transaction.id),
         detail: claimedDebits.has(transaction.id) ? 'Already linked to a FASTag credit' : undefined,
-        label: `${transaction.transactionDate} · ${transaction.merchant || transaction.type} · ${this.money(transaction.amountMinor)}`,
+        label: `${this.dates.format(transaction.transactionDate)} · ${transaction.merchant || transaction.type} · ${this.money(transaction.amountMinor)}`,
       }));
   }
   fastagFundingSummary(): string {
@@ -1293,7 +1312,7 @@ export class SmsSyncPage {
       mode === 'CARD'
         ? this.editor.controls.merchant.value
         : this.bankEditor.controls.description.value;
-    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)} on ${value.transactionDate} at ${eventTime}; ${this.money(loadedMinor)} credited to ${wallet.nickname || wallet.customName || wallet.providerId} (${wallet.fastagSourceId ? 'FASTag' : 'wallet'}). Merchant: ${merchant || 'not supplied'}. Reference: ${item?.reference || 'not supplied'}.`;
+    return `${this.store.sourceDetail(sourceId)} debit ${this.money(debitMinor)} on ${this.dates.format(value.transactionDate)} at ${eventTime}; ${this.money(loadedMinor)} credited to ${wallet.nickname || wallet.customName || wallet.providerId} (${wallet.fastagSourceId ? 'FASTag' : 'wallet'}). Merchant: ${merchant || 'not supplied'}. Reference: ${item?.reference || 'not supplied'}.`;
   }
   setCardWalletLoading(enabled: boolean): void {
     this.editor.controls.walletLoading.setValue(enabled);
@@ -1451,7 +1470,7 @@ export class SmsSyncPage {
       { value: '', label: 'Create a new entry' },
       ...entries.map((entry) => ({
         value: entry.id,
-        label: `${entry.transactionDate} · ${entry.merchant ?? entry.type} · ${this.money(entry.amountMinor)}`,
+        label: `${this.dates.format(entry.transactionDate)} · ${entry.merchant ?? entry.type} · ${this.money(entry.amountMinor)}`,
         detail: this.store.sourceDetail(entry.cardId),
       })),
     ];
@@ -1940,8 +1959,7 @@ export class SmsSyncPage {
     }
     inject(DestroyRef).onDestroy(() => {
       this.sync.candidates.set([]);
-      this.selected.set(null);
-      this.related.set([]);
+      this.clearReviewSession();
       this.text.reset();
     });
     effect((cleanup) => {
@@ -1965,7 +1983,9 @@ export class SmsSyncPage {
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else dialog.setAttribute('open', '');
       queueMicrotask(() => {
-        if (dialog.isConnected) dialog.querySelector<HTMLElement>('h2')?.focus();
+        if (!dialog.isConnected) return;
+        dialog.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+        dialog.scrollTop = this.reviewScroll;
       });
       cleanup(() => {
         releaseScroll();
@@ -1976,7 +1996,7 @@ export class SmsSyncPage {
       const available = !this.sync.lock.locked() && this.sync.lock.foreground();
       if (available)
         untracked(() => {
-          void this.run(async () => {
+          this.availabilityRefresh = this.run(async () => {
             const filters = reviewFilters(await this.sync.loadReviewFilters());
             this.search.set(filters.search);
             this.sourceFilter.set(filters.source);
@@ -1994,19 +2014,110 @@ export class SmsSyncPage {
               this.entryPermissionPending = false;
               await this.sync.enterFromReview(this.range());
             }
-            await this.sync.refresh();
+            await this.foregroundWork.run(
+              'Loading SMS Review…',
+              () => this.sync.refresh(),
+              destroyRef,
+            );
           });
         });
       else {
-        this.selected.set(null);
+        untracked(() => {
+          const active = this.selected();
+          if (active && !this.reviewSuspended()) {
+            this.reviewScroll = this.dialog()?.nativeElement.scrollTop ?? 0;
+            this.reviewRevision++;
+            this.resumeGeneration++;
+            this.reviewSuspended.set(true);
+            this.confirmBalance.set(false);
+            this.walletLoadingApprovalKey.set('');
+            this.fastagFundingApprovalKey.set('');
+          }
+        });
         this.confirmReadCount.set(null);
         this.sync.candidates.set([]);
         this.text.reset();
       }
     });
+    effect(() => {
+      const available = !this.sync.lock.locked() && this.sync.lock.foreground();
+      const candidate = this.selected();
+      if (!available || !candidate || !this.reviewSuspended() || this.saving()) return;
+      untracked(() => void this.resumeReview(candidate, ++this.resumeGeneration));
+    });
   }
+  private async resumeReview(candidate: SmsCandidate, generation: number): Promise<void> {
+    const card = this.editor.getRawValue();
+    const bank = this.bankEditor.getRawValue();
+    const bankReview = isBankEvidence(candidate.item);
+    const sourceIds = [
+      ...new Set(
+        (bankReview
+          ? [bank.source, bank.card, bank.counterparty]
+          : [card.source, card.funding, card.fastagFundingSource]
+        ).filter(Boolean),
+      ),
+    ];
+    const walletIds = [bankReview ? bank.walletDestination : card.walletDestination].filter(
+      Boolean,
+    );
+    try {
+      await this.availabilityRefresh;
+      if (
+        generation !== this.resumeGeneration ||
+        this.selected() !== candidate ||
+        this.sync.lock.locked() ||
+        !this.sync.lock.foreground()
+      )
+        return;
+      const valid = await this.sync.validResumedReview(candidate, sourceIds, walletIds);
+      if (
+        generation !== this.resumeGeneration ||
+        this.selected() !== candidate ||
+        this.sync.lock.locked() ||
+        !this.sync.lock.foreground()
+      )
+        return;
+      if (!valid) {
+        this.clearReviewSession();
+        this.notice.set(
+          'The saved SMS or its selected source changed. Open the current item to review it again.',
+        );
+      } else {
+        this.reviewSuspended.set(false);
+      }
+    } catch {
+      if (
+        generation !== this.resumeGeneration ||
+        this.sync.lock.locked() ||
+        !this.sync.lock.foreground()
+      )
+        return;
+      this.clearReviewSession();
+      this.notice.set(
+        'CardNest could not verify the previous SMS review. Open the current item to try again.',
+      );
+    }
+  }
+
+  clearReviewSession(): void {
+    this.resumeGeneration++;
+    this.reviewRevision++;
+    this.selected.set(null);
+    this.reviewSuspended.set(false);
+    this.reviewScroll = 0;
+    this.related.set([]);
+    this.editor.reset();
+    this.bankEditor.reset();
+    this.evidenceTarget.reset();
+    this.confirmBalance.set(false);
+    this.walletLoadingApprovalKey.set('');
+    this.fastagFundingApprovalKey.set('');
+  }
+
   androidBack(event: Event): void {
-    if (document.querySelector('app-select-picker dialog[open]')) return;
+    if (document.querySelector('app-select-picker dialog[open], app-date-picker .date-backdrop'))
+      return;
     if (this.restoreFiltersConfirmation()) {
       event.preventDefault();
       this.cancelRestoreFilters();
@@ -2028,7 +2139,8 @@ export class SmsSyncPage {
     }
   }
   trapFocus(event: KeyboardEvent): void {
-    if (document.querySelector('app-select-picker dialog[open]')) return;
+    if (document.querySelector('app-select-picker dialog[open], app-date-picker .date-backdrop'))
+      return;
     if (event.key !== 'Tab') return;
     const dialog = this.dialog()?.nativeElement;
     if (!dialog) return;
@@ -2063,11 +2175,13 @@ export class SmsSyncPage {
     );
   }
   date(value: number): string {
-    return value ? new Date(value).toLocaleString() : 'Not completed';
+    return value
+      ? this.dates.formatDateTime(new Date(value), { timeStyle: 'medium' })
+      : 'Not completed';
   }
   dateTime(value: string): string {
     return Number.isFinite(Date.parse(value))
-      ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      ? this.dates.formatDateTime(new Date(value))
       : 'Date unavailable';
   }
   reviewTimestamp(candidate: SmsCandidate): CandidateTimestamp {
@@ -2133,23 +2247,12 @@ export class SmsSyncPage {
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date : undefined;
   }
+  private readonly dates = inject(DateFormatService);
   private calendarDateText(value: string): string {
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00Z`) : undefined;
-    return date && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
-      ? date.toLocaleDateString('en-US', {
-          month: 'short',
-          day: 'numeric',
-          year: 'numeric',
-          timeZone: 'UTC',
-        })
-      : 'Date unavailable';
+    return isCalendarDate(value) ? this.dates.format(value) : 'Date unavailable';
   }
   private formatInstant(value: Date): string {
-    return value.toLocaleString('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'Asia/Kolkata',
-    });
+    return this.dates.formatDateTime(value, { locale: 'en-US', timeZone: 'Asia/Kolkata' });
   }
   private timeFromInstant(value: Date | undefined): string | undefined {
     return value?.toLocaleTimeString('en-US', {
@@ -2168,16 +2271,19 @@ export class SmsSyncPage {
       timeZone: 'UTC',
     });
   }
+  private foregroundRequests = 0;
   async run(work: () => Promise<void>): Promise<void> {
     this.error.set('');
+    this.foregroundRequests++;
     this.loading.set(true);
     try {
-      await work();
+      if (this.saving()) await this.foregroundWork.run('Approving SMS…', work);
+      else await work();
     } catch (error: unknown) {
       this.error.set(error instanceof Error ? error.message : 'Operation failed. Retry is safe.');
       this.snackbar.show(this.error(), 'WARNING');
     } finally {
-      this.loading.set(false);
+      this.loading.set(--this.foregroundRequests > 0);
     }
   }
   enable(): void {
@@ -2220,6 +2326,8 @@ export class SmsSyncPage {
     this.confirmBalance.set(false);
     this.error.set('');
     this.notice.set('');
+    this.reviewScroll = 0;
+    this.reviewSuspended.set(false);
     this.selected.set(candidate);
     this.related.set([]);
     void this.run(async () => {
@@ -2309,11 +2417,7 @@ export class SmsSyncPage {
     const id = this.selected()?.id;
     if (!id) return;
     void this.savePurchaseChoice(!!this.bankItem());
-    this.selected.set(null);
-    this.related.set([]);
-    this.editor.reset();
-    this.bankEditor.reset();
-    this.evidenceTarget.reset();
+    this.clearReviewSession();
     queueMicrotask(() =>
       (
         document.getElementById(`review-${id}`) ?? document.getElementById('sms-inbox-title')
@@ -2348,7 +2452,7 @@ export class SmsSyncPage {
         .filter((t) => t.cardId === this.editor.controls.source.value && t.type === 'CREDIT')
         .map((t) => ({
           id: t.id,
-          label: `${t.transactionDate} · ${t.merchant ?? t.type} · ${this.money(t.amountMinor)}`,
+          label: `${this.dates.format(t.transactionDate)} · ${t.merchant ?? t.type} · ${this.money(t.amountMinor)}`,
         }));
     if (item && !this.editor.controls.source.value) {
       const ids = matchExisting(
@@ -2361,7 +2465,7 @@ export class SmsSyncPage {
         .flatMap((id) => this.store.transactions().filter((entry) => entry.id === id))
         .map((entry) => ({
           id: entry.id,
-          label: `${entry.transactionDate} · ${entry.merchant ?? entry.type} · ${this.money(entry.amountMinor)} · ${this.store.sourceDetail(entry.cardId)}`,
+          label: `${this.dates.format(entry.transactionDate)} · ${entry.merchant ?? entry.type} · ${this.money(entry.amountMinor)} · ${this.store.sourceDetail(entry.cardId)}`,
         }));
     }
     return item
@@ -2387,7 +2491,7 @@ export class SmsSyncPage {
           ).values(),
         ].map((t) => ({
           id: t.id,
-          label: `${t.transactionDate} · ${t.merchant ?? t.type} · ${this.money(t.amountMinor)}`,
+          label: `${this.dates.format(t.transactionDate)} · ${t.merchant ?? t.type} · ${this.money(t.amountMinor)}`,
         }))
       : [];
   }
@@ -2513,7 +2617,8 @@ export class SmsSyncPage {
   }
   readonly evidenceTarget = new FormControl('', { nonNullable: true });
   escape(): void {
-    if (document.querySelector('app-select-picker dialog[open]')) return;
+    if (document.querySelector('app-select-picker dialog[open], app-date-picker .date-backdrop'))
+      return;
     if (this.restoreFiltersConfirmation()) this.cancelRestoreFilters();
     else if (this.candidateMenuId()) this.closeCandidateMenu();
     else if (this.confirmReadCount() !== null) this.confirmReadCount.set(null);
@@ -2635,14 +2740,14 @@ export class SmsSyncPage {
         .filter((t) => t.type === 'PAYMENT')
         .map((t) => ({
           id: `TRANSACTION:${t.id}`,
-          label: `Existing payment · ${this.store.sourceDetail(t.cardId)} · ${t.transactionDate} · ${this.money(t.amountMinor)}`,
+          label: `Existing payment · ${this.store.sourceDetail(t.cardId)} · ${this.dates.format(t.transactionDate)} · ${this.money(t.amountMinor)}`,
         })),
       ...this.store
         .emiInstallments()
         .filter((i) => !i.paid && i.id)
         .map((i) => ({
           id: `INSTALLMENT:${i.id}`,
-          label: `EMI ${i.installmentNumber} · ${i.dueDate} · ${this.money(i.totalMinor)}`,
+          label: `EMI ${i.installmentNumber} · ${this.dates.format(i.dueDate)} · ${this.money(i.totalMinor)}`,
         })),
       ...this.store.loans().map((loan) => ({
         id: `LOAN:${loan.id}`,

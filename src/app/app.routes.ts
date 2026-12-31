@@ -1,13 +1,20 @@
+import { LoadingService } from './core/services/loading.service';
 import { EnvironmentInjector, inject, runInInjectionContext } from '@angular/core';
-import { CanDeactivateFn, Routes, UrlMatcher } from '@angular/router';
+import { CanDeactivateFn, Router, Routes, UrlMatcher } from '@angular/router';
 import { platformRoutes } from './platform-routes';
 
 interface DirtyTransactionEditor {
   canDeactivate(): boolean | Promise<boolean>;
 }
 
-const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (component) =>
-  component.canDeactivate();
+const confirmTransactionDraft: CanDeactivateFn<DirtyTransactionEditor> = (component) => {
+  const loading = inject(LoadingService);
+  const navigationId = inject(Router).currentNavigation()?.id;
+  const result = component.canDeactivate();
+  return typeof result === 'boolean' || navigationId === undefined
+    ? result
+    : loading.waitForNavigationDecision(navigationId, result);
+};
 
 // Keep Settings and the registered OAuth callback in one lazy provider scope.
 const matchBackup: UrlMatcher = (segments) => {

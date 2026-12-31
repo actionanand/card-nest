@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import {
   Component,
   computed,
@@ -459,6 +460,7 @@ function calendarDayOrdinal(value: string): number | null {
   `,
 })
 export class PaymentGroupsPanel {
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   readonly walletService = inject(ConsumerWalletService);
   readonly groupId = input('');
@@ -765,6 +767,7 @@ export class PaymentGroupsPanel {
       return next;
     });
   }
+  @loadingOperation('Saving payment group…')
   async save(): Promise<void> {
     const dateError = this.currentDateSpanError();
     if (dateError) {
@@ -825,6 +828,7 @@ export class PaymentGroupsPanel {
     this.destructiveAction.set(null);
     this.error.set('');
   }
+  @loadingOperation('Updating payment group…')
   async confirmDestructiveAction(): Promise<void> {
     const action = this.destructiveAction();
     if (!action || this.busy()) return;

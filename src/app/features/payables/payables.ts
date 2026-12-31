@@ -1,3 +1,5 @@
+import { UiPreferencesService } from '../../core/services/ui-preferences.service';
+import { DeviceCalendarClock } from '../../core/services/device-date';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CreditCard, LoanCommitment } from '../../core/models/domain';
 import {
@@ -9,7 +11,6 @@ import {
 } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { AppDatePipe } from '../../core/services/date-format.service';
-import { indiaTodayDate } from '../../core/services/india-date';
 import { formatMoney } from '../../core/services/money';
 import { AppIcon } from '../../shared/app-icon';
 
@@ -33,6 +34,8 @@ interface LoanPayable {
 })
 export class PayablesPage {
   readonly store = inject(CardNestStore);
+  private readonly preferences = inject(UiPreferencesService);
+  private readonly clock = inject(DeviceCalendarClock);
   readonly owner = signal<PayableOwner>('ALL');
   readonly cardPayables = computed<readonly CardPayable[]>(() => {
     if (this.owner() === 'FRIENDS') return [];
@@ -75,10 +78,10 @@ export class PayablesPage {
     return formatMoney(value, 'INR');
   }
   dueLabel(days: number): string {
-    return days === 0 ? 'Due today' : `Due in ${days} ${days === 1 ? 'day' : 'days'}`;
+    return this.preferences.dueLabel(days);
   }
   private cardStatementDueDate(card: CreditCard): string {
-    const reference = indiaTodayDate();
+    const reference = new Date(this.clock.indiaDate() + 'T12:00:00');
     const nextStatement = statementDateFor(reference, card.statementDay);
     const latestStatement =
       nextStatement.getTime() > reference.getTime()
@@ -87,7 +90,7 @@ export class PayablesPage {
     return toIsoDate(paymentDueDate(latestStatement, card));
   }
   private upcomingLoanPayable(loan: LoanCommitment): LoanPayable | null {
-    const today = indiaTodayDate();
+    const today = new Date(this.clock.indiaDate() + 'T12:00:00');
     for (let offset = 0; offset < 2; offset += 1) {
       const month = new Date(today.getFullYear(), today.getMonth() + offset, 1, 12);
       const due = new Date(

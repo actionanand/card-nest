@@ -1,3 +1,4 @@
+import { indiaTodayIso } from './india-date';
 import { DestroyRef, inject, Service, signal } from '@angular/core';
 
 const IST_TIME_ZONE = 'Asia/Kolkata';
@@ -138,6 +139,7 @@ export function addIsoCalendarDays(iso: string, days: number): string {
 @Service()
 export class DeviceCalendarClock {
   readonly calendar = signal(currentLocalCalendar());
+  readonly indiaDate = signal(indiaTodayIso());
   private readonly destroyRef = inject(DestroyRef);
 
   constructor() {
@@ -154,7 +156,9 @@ export class DeviceCalendarClock {
   }
 
   refresh(): void {
-    const next = currentLocalCalendar();
+    const now = new Date();
+    const next = currentLocalCalendar(now);
+    this.indiaDate.set(indiaTodayIso(now));
     const previous = this.calendar();
     if (next.dateIso !== previous.dateIso || next.timeZone !== previous.timeZone)
       this.calendar.set(next);

@@ -610,7 +610,7 @@
               placeholder="Optional note"
             ></textarea>
           </label>
-          <label>Parking date<input type="date" formControlName="date" required /></label>
+          <app-date-picker label="Parking date" formControlName="date" required />
           <label>Parking time<input type="time" formControlName="time" required /></label>
         </div>
         @if (!editingSession() && !availableVehicles().length) {
@@ -653,8 +653,9 @@
         <p><strong>Place:</strong> {{ session.placeName }}</p>
         <p><strong>Started:</strong> {{ formatTimestamp(session.startTimestamp) }}</p>
         <div class="form-grid">
-          <label>Closing date<input type="date" [formControl]="closeDate" /></label
-          ><label>Closing time<input type="time" [formControl]="closeTime" /></label>
+          <app-date-picker label="Closing date" [formControl]="closeDate" /><label
+            >Closing time<input type="time" [formControl]="closeTime"
+          /></label>
         </div>
         <p><strong>Total duration:</strong> {{ closingDuration(session) }}</p>
         @if (error()) {

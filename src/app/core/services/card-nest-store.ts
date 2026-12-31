@@ -1,3 +1,4 @@
+import { DateFormatService } from './date-format.service';
 import { Service, computed, inject, signal } from '@angular/core';
 import { CommittedSaveRefreshError } from './committed-save-refresh-error';
 import {
@@ -353,6 +354,7 @@ function defaultPaymentSources(): readonly PaymentSource[] {
 
 @Service()
 export class CardNestStore {
+  private readonly displayDates = inject(DateFormatService);
   private readonly calendarClock = inject(DeviceCalendarClock);
   private readonly legacyNonCardCutoff = new Date().toISOString().slice(0, 10);
   private readonly database = inject(SqliteDatabase);
@@ -444,7 +446,7 @@ export class CardNestStore {
     const period = this.currentIncomePeriod();
     const start = new Date(`${period.cycleStartDate}T12:00:00`);
     const end = new Date(`${period.cycleEndDate}T12:00:00`);
-    return `${start.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${end.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    return `${this.displayDates.format(start)} – ${this.displayDates.format(end)}`;
   });
   readonly activeCards = computed(() =>
     this.cards().filter((card) => !card.archived && !card.deletedAt),

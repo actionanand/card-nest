@@ -708,18 +708,16 @@
           [value]="filterDraft()?.category ?? 'ALL'"
           (valueChange)="updateFilterDraft('category', $event)"
         />
-        <label
-          >From date<input
-            type="date"
-            [value]="filterDraft()?.fromDate ?? ''"
-            (input)="updateFilterDraft('fromDate', $any($event.target).value)"
-        /></label>
-        <label
-          >To date<input
-            type="date"
-            [value]="filterDraft()?.toDate ?? ''"
-            (input)="updateFilterDraft('toDate', $any($event.target).value)"
-        /></label>
+        <app-date-picker
+          label="From date"
+          [value]="filterDraft()?.fromDate ?? ''"
+          (valueChange)="updateFilterDraft('fromDate', $event)"
+        />
+        <app-date-picker
+          label="To date"
+          [value]="filterDraft()?.toDate ?? ''"
+          (valueChange)="updateFilterDraft('toDate', $event)"
+        />
         <app-select-picker
           label="Grouping cycle"
           [options]="groupingOptions()"
@@ -747,11 +745,8 @@
         <button class="btn clear-filter-draft" type="button" (click)="clearFilterDraft()">
           Clear filters
         </button>
-        <span></span>
         <button class="btn" type="button" (click)="closeFilterPopup()">Cancel</button>
-        <button class="btn btn-primary" type="button" (click)="applyFilterDraft()">
-          Apply filters
-        </button>
+        <button class="btn btn-primary" type="button" (click)="applyFilterDraft()">Apply</button>
       </div>
     </app-profile-modal>
   }
@@ -1230,7 +1225,7 @@
   >
     <form class="wallet-form" [formGroup]="walletRefundForm" (submit)="saveWalletRefund($event)">
       <label>Refund amount<input formControlName="amount" inputmode="decimal" required /></label>
-      <label>Date<input formControlName="eventDate" type="date" required /></label>
+      <app-date-picker label="Date" formControlName="eventDate" required />
       <label>Time (optional)<input formControlName="eventTime" type="time" /></label>
       <label>Reason (optional)<input formControlName="reason" maxlength="160" /></label>
       <label>Reference (optional)<input formControlName="reference" maxlength="100" /></label>
@@ -1603,8 +1598,8 @@
           />
           @if (emiForm.controls.startMode.value === 'CUSTOM') {
             <app-select-picker
-              label="Starting month"
-              [options]="monthOptions"
+              label="Payment due month"
+              [options]="emiMonthOptions()"
               [value]="emiForm.controls.customStart.value"
               (valueChange)="setCustomStart($event)"
             />
@@ -1622,27 +1617,91 @@
               <small>Keep this EMI separate from your own commitments.</small>
             </span>
           </label>
+          <p class="muted">
+            Statement options choose a billing cycle. Month options choose when the card payment is
+            expected to be due.
+          </p>
+          @if (emiCycles().length > 1) {
+            <app-select-picker
+              label="Billing statement"
+              [options]="emiCycleOptions()"
+              formControlName="statement"
+            />
+          } @else if (
+            !emiCycles().length &&
+            (emiForm.controls.startMode.value !== 'CUSTOM' || emiForm.controls.customStart.value)
+          ) {
+            <p role="status">No eligible payment due date falls in this month for the purchase.</p>
+          }
           @if (emiPreview(); as preview) {
+            @let first = preview.schedule[0];
             <dl class="emi-preview">
               <div>
+                <dt>Purchase principal</dt>
+                <dd>{{ money(preview.plan.convertedAmountMinor, transaction.currencyCode) }}</dd>
+              </div>
+              <div>
+                <dt>Tenure</dt>
+                <dd>{{ preview.plan.tenureMonths }} months</dd>
+              </div>
+              <div>
+                <dt>First statement</dt>
+                <dd>{{ first.statementDate | appDate }}</dd>
+              </div>
+              <div>
+                <dt>First payment due</dt>
+                <dd>{{ first.dueDate | appDate }} · {{ emiMonthLabel(first.dueDate) }}</dd>
+              </div>
+              <div>
                 <dt>Monthly installment</dt>
-                <dd>{{ money(preview.monthlyMinor, preview.currencyCode) }}</dd>
+                <dd>{{ money(first.totalMinor, transaction.currencyCode) }}</dd>
+              </div>
+              <div>
+                <dt>Total interest</dt>
+                <dd>
+                  {{ money(preview.interestMinor, transaction.currencyCode) }} ({{
+                    preview.plan.annualRateBasisPoints / 100
+                  }}% annually)
+                </dd>
               </div>
               <div>
                 <dt>Total payable</dt>
-                <dd>{{ money(preview.totalMinor, preview.currencyCode) }}</dd>
+                <dd>{{ money(preview.totalMinor, transaction.currencyCode) }}</dd>
               </div>
-              @if (preview.extraMinor > 0) {
-                <div>
-                  <dt>Extra over purchase</dt>
-                  <dd>{{ money(preview.extraMinor, preview.currencyCode) }}</dd>
-                </div>
-              }
+              <div>
+                <dt>Last payment due</dt>
+                <dd>{{ preview.schedule[preview.schedule.length - 1].dueDate | appDate }}</dd>
+              </div>
             </dl>
+            <details [open]="preview.schedule.length <= 6">
+              <summary>Installment schedule</summary>
+              <ol class="emi-schedule-preview">
+                @for (installment of preview.schedule; track installment.installmentNumber) {
+                  <li>
+                    <strong>{{ money(installment.totalMinor, transaction.currencyCode) }}</strong>
+                    <span
+                      >Statement {{ installment.statementDate | appDate }} · Due
+                      {{ installment.dueDate | appDate }}
+                      @if (installment.dueDate < emiToday()) {
+                        · Overdue
+                      } @else if (installment.dueDate === emiToday()) {
+                        · Due today
+                      }
+                    </span>
+                  </li>
+                }
+              </ol>
+            </details>
+            <p class="muted">
+              Expected card payment dates depend on the issuer. CardNest records these installments
+              without making a bank payment.
+            </p>
           }
           <div class="form-actions">
             <button class="btn" type="button" (click)="showEmiForm.set(false)">Cancel</button>
-            <button class="btn btn-primary" type="submit">Create EMI plan</button>
+            <button class="btn btn-primary" type="submit" [disabled]="saving() || !emiPreview()">
+              Create EMI plan
+            </button>
           </div>
         </form>
       </section>

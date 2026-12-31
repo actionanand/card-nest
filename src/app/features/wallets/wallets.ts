@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router, RouterLink } from '@angular/router';
@@ -69,6 +70,7 @@ function daysInMonth(year: number, month: number): number {
   styleUrl: './wallets.scss',
 })
 export class WalletsPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly store = inject(CardNestStore);
   readonly wallets = inject(ConsumerWalletService);
   private readonly route = inject(ActivatedRoute);
@@ -484,6 +486,7 @@ export class WalletsPage {
     this.fastagOpen.set(true);
   }
 
+  @loadingOperation('Closing FASTag wallet…')
   async closeFastag(): Promise<void> {
     if (this.saving()) return;
     this.fastagOpen.set(false);
@@ -499,6 +502,7 @@ export class WalletsPage {
     await this.cancelMatchingSetup('FASTAG');
   }
 
+  @loadingOperation('Saving FASTag wallet…')
   async saveFastag(event: Event): Promise<void> {
     event.preventDefault();
     this.fastagForm.markAllAsTouched();
@@ -635,6 +639,7 @@ export class WalletsPage {
     if (!this.saving()) this.pendingAction.set(null);
   }
 
+  @loadingOperation('Updating wallet…')
   async confirmPendingAction(): Promise<void> {
     const action = this.pendingAction();
     if (!action || this.saving()) return;
@@ -712,6 +717,7 @@ export class WalletsPage {
     this.error.set(null);
   }
 
+  @loadingOperation('Saving FASTag pass…')
   async saveFastagPass(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -835,6 +841,7 @@ export class WalletsPage {
       : `${endOrdinal - todayOrdinal} days remaining`;
   }
 
+  @loadingOperation('Recording FASTag crossing…')
   async recordFastagCrossing(source: PaymentSource, pass: FastagPass): Promise<void> {
     if (this.saving() || source.archived || this.fastagPassStatus(pass) !== 'ACTIVE') return;
     const timestamp = new Date().toISOString();
@@ -856,6 +863,7 @@ export class WalletsPage {
     }
   }
 
+  @loadingOperation('Updating FASTag balance…')
   async toggleFastagBalance(source: PaymentSource): Promise<void> {
     if (source.archived) return;
     try {
@@ -900,6 +908,7 @@ export class WalletsPage {
     this.consumerOpen.set(true);
   }
 
+  @loadingOperation('Closing wallet…')
   async closeConsumerWallet(): Promise<void> {
     if (this.saving()) return;
     this.consumerOpen.set(false);
@@ -915,6 +924,7 @@ export class WalletsPage {
     await this.cancelMatchingSetup('CONSUMER');
   }
 
+  @loadingOperation('Saving wallet…')
   async saveConsumerWallet(event: Event): Promise<void> {
     event.preventDefault();
     this.consumerForm.markAllAsTouched();
@@ -980,6 +990,7 @@ export class WalletsPage {
     this.requestConsumerArchive(wallet);
   }
 
+  @loadingOperation('Restoring wallet…')
   async restoreConsumerWallet(wallet: ConsumerWallet): Promise<void> {
     if (!this.wallets.enabled()) return;
     this.restoreError.set(null);
@@ -997,6 +1008,7 @@ export class WalletsPage {
     this.restoreError.set(null);
   }
 
+  @loadingOperation('Restoring wallet…')
   async confirmRestoreReplacement(): Promise<void> {
     if (!this.wallets.enabled()) return;
     const targetId = this.restoreTargetId();
@@ -1133,6 +1145,7 @@ export class WalletsPage {
       this.returnForm.controls.balanceTiming.setValue(value);
   }
 
+  @loadingOperation('Returning wallet funds…')
   async confirmReturnToBank(): Promise<void> {
     const walletId = this.returnWalletId();
     const preview = this.returnPreview();
@@ -1202,6 +1215,7 @@ export class WalletsPage {
     );
   }
 
+  @loadingOperation('Saving wallet activity…')
   async saveWalletActivity(event: Event): Promise<void> {
     event.preventDefault();
     const wallet = this.walletActivityWallet();

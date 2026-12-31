@@ -2120,6 +2120,9 @@ describe('SMS approved import integrity', () => {
       to: '2026-10-31',
       read: 'UNREAD',
       sortOrder: 'TRANSACTION_DESC' as const,
+      mode: 'SINGLE' as const,
+      kinds: [],
+      multipleInitialized: false,
     };
     await service.filterReview(filters);
     expect(service.total()).toBe(1);
@@ -2130,7 +2133,7 @@ describe('SMS approved import integrity', () => {
           [SMS_REVIEW_FILTERS_KEY],
         )[0].encrypted_value,
       ),
-    ).toEqual({ ...defaultReviewFilters(), ...filters });
+    ).toEqual({ ...defaultReviewFilters(), ...filters, typeDefaultsVersion: 1 });
     const recreated = runInInjectionContext(
       TestBed.inject(EnvironmentInjector),
       () => new SmsReviewService(),
@@ -2154,7 +2157,30 @@ describe('SMS approved import integrity', () => {
       state: 'ALL',
       read: 'ALL',
       sortOrder: 'TRANSACTION_DESC',
+      mode: 'SINGLE',
+      kinds: [],
+      multipleInitialized: false,
     });
+  });
+  it('migrates legacy All once without altering saved evidence, then preserves explicit All', async () => {
+    const saved = stage(evidence());
+    const before = rows('SELECT * FROM sms_candidates WHERE id=?', [saved.id]);
+    const legacy = { mode: 'SINGLE', kind: 'ALL', read: 'READ', sortOrder: 'TRANSACTION_DESC' };
+    run('INSERT INTO app_preferences VALUES(?,?)', [
+      SMS_REVIEW_FILTERS_KEY,
+      JSON.stringify(legacy),
+    ]);
+    const filters = await service.loadReviewFilters();
+    expect(filters).toMatchObject({
+      mode: 'MULTIPLE',
+      read: 'READ',
+      sortOrder: 'TRANSACTION_DESC',
+    });
+    expect(filters.kinds).toContain('PAYMENT_INITIATED');
+    expect(filters.kinds).not.toContain('STATEMENT');
+    await service.filterReview({ ...filters, mode: 'SINGLE', kind: 'ALL' });
+    expect(await service.loadReviewFilters()).toMatchObject({ mode: 'SINGLE', kind: 'ALL' });
+    expect(rows('SELECT * FROM sms_candidates WHERE id=?', [saved.id])).toEqual(before);
   });
   it('distinguishes a saved filter preference from a subsequent inbox refresh failure', async () => {
     realRefresh();
@@ -2170,7 +2196,10 @@ describe('SMS approved import integrity', () => {
       'SELECT encrypted_value FROM app_preferences WHERE key=?',
       [SMS_REVIEW_FILTERS_KEY],
     );
-    expect(JSON.parse(saved.encrypted_value)).toEqual(defaultReviewFilters());
+    expect(JSON.parse(saved.encrypted_value)).toEqual({
+      ...defaultReviewFilters(),
+      typeDefaultsVersion: 1,
+    });
     expect(await service.loadReviewFilters()).toEqual(defaultReviewFilters());
     refresh.mockRestore();
   });

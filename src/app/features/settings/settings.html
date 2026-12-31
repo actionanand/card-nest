@@ -313,6 +313,12 @@
             [value]="dateFormats.formatPreference()"
             (valueChange)="updateDateFormat($event)"
           />
+          <app-select-picker
+            label="Payment due display"
+            [options]="uiPreferences.paymentDueDisplayOptions"
+            [value]="uiPreferences.paymentDueDisplay()"
+            (valueChange)="uiPreferences.setPaymentDueDisplay($event)"
+          />
           <label
             >Monthly income (optional)<input
               [value]="store.monthlyIncomeMinor() / 100"

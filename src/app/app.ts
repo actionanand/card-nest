@@ -1,3 +1,5 @@
+import { LoadingService } from './core/services/loading.service';
+import { AppLoader } from './shared/app-loader';
 import {
   afterNextRender,
   Component,
@@ -6,6 +8,7 @@ import {
   effect,
   ElementRef,
   inject,
+  Injector,
   signal,
   viewChild,
 } from '@angular/core';
@@ -45,7 +48,7 @@ function sanitizedMoneyInput(value: string): string {
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, AppIcon, PaymentSourcePicker],
+  imports: [AppLoader, RouterOutlet, RouterLink, RouterLinkActive, AppIcon, PaymentSourcePicker],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   host: {
@@ -58,6 +61,7 @@ function sanitizedMoneyInput(value: string): string {
 })
 export class App {
   readonly store = inject(CardNestStore);
+  readonly loading = inject(LoadingService);
   readonly consumerWallets = inject(ConsumerWalletService);
   private readonly notifications = inject(NotificationService);
   readonly database = inject(SqliteDatabase);
@@ -111,7 +115,18 @@ export class App {
   }
 
   constructor() {
+    this.loading.connectRouter(this.router, this.destroyRef, inject(Injector));
+    const win = this.document.defaultView;
+    const guardBack = (event: Event) => {
+      if (!this.appLock.locked() && this.appLock.foreground() && this.loading.blocksBack()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    win?.addEventListener('cardnest:back', guardBack, true);
+    this.destroyRef.onDestroy(() => win?.removeEventListener('cardnest:back', guardBack, true));
     effect(() => {
+      if (this.loading.starting()) return;
       this.store.paymentSources();
       const enabled = bankTrackingEnabled(this.store.bankCashTracking());
       if (this.database.ready() && enabled) {
@@ -151,6 +166,7 @@ export class App {
     }
 
     effect(() => {
+      if (this.loading.starting()) return;
       const cards = this.store.cards();
       this.store.transactions();
       this.notifications.setUtilityReminders(this.utilities.reminderTargets());
@@ -172,20 +188,25 @@ export class App {
 
     afterNextRender(() => {
       (globalThis.window as NativeLaunchWindow | undefined)?.CardNestNative?.hideSplash();
-      const startupWarning = this.store.initialisationWarning();
-      if (startupWarning) this.snackbar.show(startupWarning, 'WARNING');
-      else
-        void Promise.resolve(this.store.materializeRecurringTransactions()).catch(
-          (error: unknown) => {
-            this.snackbar.show(
-              error instanceof Error
-                ? error.message
-                : 'Recurring transactions could not be saved. Reopen CardNest to retry.',
-              'WARNING',
-            );
-          },
-        );
-      void this.openNotificationPermissionConfirmationIfNeeded();
+      void this.loading.ready.then(() => {
+        if (this.destroyRef.destroyed) return;
+        const startupWarning = this.store.initialisationWarning();
+        if (startupWarning) this.snackbar.show(startupWarning, 'WARNING');
+        else
+          void this.loading
+            .run('Loading recurring transactions…', async () => {
+              await this.store.materializeRecurringTransactions();
+            })
+            .catch((error: unknown) => {
+              this.snackbar.show(
+                error instanceof Error
+                  ? error.message
+                  : 'Recurring transactions could not be saved. Reopen CardNest to retry.',
+                'WARNING',
+              );
+            });
+        void this.openNotificationPermissionConfirmationIfNeeded();
+      });
     });
   }
 
@@ -346,7 +367,9 @@ export class App {
         createdAt: timestamp,
         updatedAt: timestamp,
       };
-      await this.store.saveManualTransaction(transaction);
+      await this.loading.run('Saving transaction…', () =>
+        this.store.saveManualTransaction(transaction),
+      );
       this.flashTransactionId = null;
       this.flashTransactionOpen.set(false);
       this.flashError.set(null);

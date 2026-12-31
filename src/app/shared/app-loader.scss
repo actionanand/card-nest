@@ -1,0 +1,84 @@
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  color: #fff;
+  background: rgb(8 25 19 / 76%);
+  outline: 0;
+}
+
+.loading-overlay::backdrop {
+  background: transparent;
+}
+
+.loading-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  outline: 0;
+}
+
+.loading-center p {
+  position: absolute;
+  top: calc(100% + 0.75rem);
+  width: min(24rem, calc(100vw - 2rem));
+  margin: 0;
+  color: #fff;
+  text-align: center;
+  font-weight: 650;
+}
+
+.loader {
+  --loader-size: 3rem;
+  --loader-width: 0.25rem;
+  --loader-color-1: #fff;
+  --loader-color-2: #8de4ac;
+
+  position: relative;
+  display: block;
+  width: var(--loader-size);
+  height: var(--loader-size);
+}
+
+.loader::before,
+.loader::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  box-sizing: border-box;
+  border: var(--loader-width) solid transparent;
+  border-radius: 50%;
+  animation: loader-rotation 1s linear infinite;
+}
+
+.loader::before {
+  border-top-color: var(--loader-color-1);
+}
+.loader::after {
+  border-left-color: var(--loader-color-2);
+  animation-direction: reverse;
+  animation-duration: 0.65s;
+}
+
+@keyframes loader-rotation {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader::before,
+  .loader::after {
+    animation: none;
+  }
+}

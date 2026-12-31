@@ -479,7 +479,8 @@
             <div class="bank-transaction-row">
               <div>
                 <strong
-                  >{{ transaction.transactionDate }} · {{ transactionDirection(transaction) }} ·
+                  >{{ transaction.transactionDate | appDate }} ·
+                  {{ transactionDirection(transaction) }} ·
                   {{ transaction.merchant || transaction.type }}</strong
                 >
                 <small>
@@ -544,7 +545,7 @@
         activity in each direction and does not change balances, purchases, or imports.
       </p>
       <div class="form-grid">
-        <label>Activity date<input type="date" formControlName="activityDate" required /></label>
+        <app-date-picker label="Activity date" formControlName="activityDate" required />
         <app-select-picker
           label="Direction"
           formControlName="direction"

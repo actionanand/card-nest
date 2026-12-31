@@ -1,3 +1,6 @@
+import { AppDatePipe } from '../../core/services/date-format.service';
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
+import { AppDatePicker } from '../../shared/app-date-picker';
 import { ProfileModal } from '../../shared/profile-modal';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { Capacitor } from '@capacitor/core';
@@ -37,6 +40,8 @@ interface BankAccountCard {
 @Component({
   selector: 'app-bank-activity-page',
   imports: [
+    AppDatePicker,
+    AppDatePipe,
     ProfileModal,
     ConfirmationDialog,
     ReactiveFormsModule,
@@ -48,6 +53,7 @@ interface BankAccountCard {
   styleUrl: './bank-activity.scss',
 })
 export class BankActivityPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly activity = inject(BankActivityService);
   readonly store = inject(CardNestStore);
   private readonly route = inject(ActivatedRoute);
@@ -550,6 +556,7 @@ export class BankActivityPage {
         'This saves account identity only. It does not record Bank Activity, approve an SMS, create a transaction, or change a balance.',
     });
   }
+  @loadingOperation('Saving account match…')
   async confirmIdentity(): Promise<void> {
     const choice = this.identityConfirmation();
     if (!choice || this.saving()) return;
@@ -687,6 +694,7 @@ export class BankActivityPage {
     }));
   }
 
+  @loadingOperation('Saving bank balances…')
   async confirmBankTrackingSetup(event: Event): Promise<void> {
     event.preventDefault();
     if (this.bankTrackingSaving()) return;
@@ -749,6 +757,7 @@ export class BankActivityPage {
     if (!this.saving()) this.editingMoneySourceId.set(null);
   }
 
+  @loadingOperation('Updating bank account…')
   async saveMoneySourceIdentity(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -811,6 +820,7 @@ export class BankActivityPage {
     return `Restore ${this.profileLabel(action.profile)} monitoring? Existing account identity and financial records remain unchanged.`;
   }
 
+  @loadingOperation('Updating account…')
   async confirmManagementAction(): Promise<void> {
     const action = this.managementConfirmation();
     if (!action || this.saving()) return;
@@ -853,6 +863,7 @@ export class BankActivityPage {
       this.primaryBankConfirmation.set(source);
   }
 
+  @loadingOperation('Updating primary bank…')
   async confirmPrimaryBankSwitch(): Promise<void> {
     const source = this.primaryBankConfirmation();
     if (!source || this.saving()) return;
@@ -935,6 +946,7 @@ export class BankActivityPage {
     this.profileFormOpen.set(true);
   }
 
+  @loadingOperation('Saving bank profile…')
   async saveProfile(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -1017,6 +1029,7 @@ export class BankActivityPage {
     });
   }
 
+  @loadingOperation('Saving bank activity…')
   async saveEvent(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -1042,6 +1055,7 @@ export class BankActivityPage {
     this.error.set(null);
     this.deletion.set(event);
   }
+  @loadingOperation('Deleting bank activity…')
   async confirmDeletion(): Promise<void> {
     const event = this.deletion();
     if (!event || this.saving()) return;
@@ -1075,6 +1089,7 @@ export class BankActivityPage {
     this.mismatchAcknowledged.update((current) => ({ ...current, [fingerprint]: false }));
   }
 
+  @loadingOperation('Approving bank activity…')
   async approveCandidate(fingerprint: string): Promise<void> {
     if (this.saving()) return;
     const profileId = this.reviewSelection()[fingerprint];
@@ -1110,6 +1125,7 @@ export class BankActivityPage {
           : ''),
     });
   }
+  @loadingOperation('Confirming bank activity…')
   async confirmActivity(): Promise<void> {
     const choice = this.confirmation();
     if (!choice || this.saving()) return;

@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { normalizedCategoryName, categoryDefinition } from '../../core/data/category-definitions';
@@ -18,6 +19,7 @@ import { ProfileModal } from '../../shared/profile-modal';
   styleUrl: './categories.scss',
 })
 export class CategoriesPage {
+  readonly foregroundWork = inject(LoadingService);
   private readonly calendarClock = inject(DeviceCalendarClock);
   readonly store = inject(CardNestStore);
   private readonly snackbar = inject(SnackbarService);
@@ -196,6 +198,7 @@ export class CategoriesPage {
     });
     this.ruleFormOpen.set(true);
   }
+  @loadingOperation('Saving category rule…')
   async saveRule(): Promise<void> {
     if (this.saving()) return;
     this.ruleForm.markAllAsTouched();
@@ -225,6 +228,7 @@ export class CategoriesPage {
       this.saving.set(false);
     }
   }
+  @loadingOperation('Removing category rule…')
   async deleteRule(): Promise<void> {
     const rule = this.deleteRuleCandidate();
     if (!rule || this.saving()) return;
@@ -241,6 +245,7 @@ export class CategoriesPage {
       this.saving.set(false);
     }
   }
+  @loadingOperation('Saving category…')
   async save(): Promise<void> {
     if (this.saving()) return;
     this.form.markAllAsTouched();
@@ -284,6 +289,7 @@ export class CategoriesPage {
     const category = this.store.categories().find((item) => item.id === categoryId);
     if (category && !this.store.categoryProtected(category.id)) this.deleteCandidate.set(category);
   }
+  @loadingOperation('Removing category…')
   async confirmDelete(): Promise<void> {
     if (this.saving()) return;
     const category = this.deleteCandidate();
@@ -304,6 +310,7 @@ export class CategoriesPage {
       this.saving.set(false);
     }
   }
+  @loadingOperation('Restoring default categories…')
   async confirmResetDefaults(): Promise<void> {
     if (this.saving() || !this.resetConfirmationOpen()) return;
     this.resetConfirmationOpen.set(false);

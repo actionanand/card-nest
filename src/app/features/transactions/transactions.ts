@@ -1,3 +1,6 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
+import { indiaTodayIso } from '../../core/services/india-date';
+import { toIsoDate } from '../../core/services/billing-cycle';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
 import { suggestCategory } from '../../core/services/category-matcher';
 import {
@@ -65,7 +68,7 @@ import { CategoriesPage } from '../categories/categories';
 import { ExportDialog, TransactionExportChoice } from '../../shared/export-dialog';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { ExportFormat } from '../../core/models/export';
-import { createEmiSchedule } from '../../core/services/emi';
+import { createEmiSchedule, eligibleEmiCycles, EmiStartMode } from '../../core/services/emi';
 import {
   excludesStatementDayTransactions,
   isTransactionIncludedInStatement,
@@ -97,7 +100,6 @@ type TransactionTypeFilter =
   | 'WALLET_ADJUSTMENT';
 type RepeatChoice = 'NONE' | 'INFINITE' | `${number}`;
 type EmiKind = 'NO_COST' | 'STANDARD';
-type EmiStartMode = 'THIS_MONTH' | 'NEXT_MONTH' | 'CUSTOM';
 type PayFromSelection =
   | { readonly kind: 'CARD'; readonly id: string }
   | { readonly kind: 'BANK_UPI' }
@@ -167,6 +169,7 @@ function sanitizedMoneyInput(value: string): string {
   },
 })
 export class TransactionsPage {
+  readonly foregroundWork = inject(LoadingService);
   private readonly calendarClock = inject(DeviceCalendarClock);
   readonly store = inject(CardNestStore);
   readonly consumerWallets = inject(ConsumerWalletService);
@@ -624,20 +627,31 @@ export class TransactionsPage {
     { value: 'STANDARD', label: 'Standard EMI with interest' },
   ];
   readonly emiStartOptions: readonly AppSelectOption[] = [
-    { value: 'THIS_MONTH', label: "This month's statement" },
-    { value: 'NEXT_MONTH', label: "Next month's statement" },
-    { value: 'CUSTOM', label: 'Custom month' },
+    { value: 'THIS_STATEMENT', label: 'This statement' },
+    { value: 'NEXT_STATEMENT', label: 'Next statement' },
+    { value: 'THIS_MONTH', label: 'This Month', detail: 'Payment due this month' },
+    { value: 'NEXT_MONTH', label: 'Next Month', detail: 'Payment due next month' },
+    { value: 'PREVIOUS_MONTH', label: 'Previous Month', detail: 'Payment due last month' },
+    { value: 'CUSTOM', label: 'Custom month', detail: 'Choose the payment due month' },
   ];
-  readonly monthOptions: readonly AppSelectOption[] = Array.from({ length: 60 }, (_, index) => {
-    const date = new Date();
-    date.setDate(1);
-    date.setMonth(date.getMonth() + index);
-    const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-    return {
-      value,
-      label: new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(date),
-    };
+  readonly emiMonthOptions = computed<readonly AppSelectOption[]>(() => {
+    const purchase = this.detailTransaction()?.transactionDate;
+    const [year, month] = (purchase ?? this.emiToday()).slice(0, 7).split('-').map(Number);
+    const limit = new Date(new Date().getFullYear(), new Date().getMonth() + 60, 1);
+    const options: AppSelectOption[] = [];
+    for (
+      const date = new Date(year, month - 1, 1);
+      date <= limit;
+      date.setMonth(date.getMonth() + 1)
+    ) {
+      options.push({
+        value: toIsoDate(date).slice(0, 7),
+        label: this.emiMonthLabel(date),
+      });
+    }
+    return options;
   });
+
   readonly paymentSourceOptions = computed<readonly AppSelectOption[]>(() => [
     ...this.store.alphabeticalActiveCards().map((card) => ({
       value: card.id,
@@ -796,8 +810,9 @@ export class TransactionsPage {
       validators: [Validators.required, Validators.min(2), Validators.max(36)],
     }),
     annualRate: new FormControl('15', { nonNullable: true }),
-    startMode: new FormControl<EmiStartMode>('THIS_MONTH', { nonNullable: true }),
+    startMode: new FormControl<EmiStartMode>('THIS_STATEMENT', { nonNullable: true }),
     customStart: new FormControl('', { nonNullable: true }),
+    statement: new FormControl('', { nonNullable: true }),
     notes: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(200)] }),
     forFriendsOrRelatives: new FormControl(false, { nonNullable: true }),
   });
@@ -805,47 +820,76 @@ export class TransactionsPage {
     parts: new FormArray([this.createSplitPart(), this.createSplitPart()]),
   });
   private readonly emiFormChanges = toSignal(this.emiForm.valueChanges);
-  readonly emiPreview = computed(() => {
+  readonly emiToday = signal(indiaTodayIso());
+  readonly emiCycles = computed(() => {
     this.emiFormChanges();
     const transaction = this.detailTransaction();
-    if (!transaction) return null;
+    const card = this.store.cards().find((item) => item.id === transaction?.cardId);
+    const { startMode, customStart } = this.emiForm.getRawValue();
+    return transaction && card
+      ? eligibleEmiCycles(
+          transaction.transactionDate,
+          this.emiToday(),
+          card,
+          startMode,
+          customStart,
+        )
+      : [];
+  });
+  readonly emiCycleOptions = computed(() =>
+    this.emiCycles().map((cycle) => ({
+      value: cycle.statementDate,
+      label: 'Statement ' + this.dates.format(cycle.statementDate),
+      detail: 'Payment due ' + this.dates.format(cycle.dueDate),
+    })),
+  );
+  emiMonthLabel(date: Date | string): string {
+    return new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(
+      typeof date === 'string' ? new Date(date + 'T12:00:00') : date,
+    );
+  }
+  readonly emiPreview = computed(() => {
+    const cycles = this.emiCycles();
+    const transaction = this.detailTransaction();
     const value = this.emiForm.getRawValue();
+    const cycle =
+      cycles.length === 1
+        ? cycles[0]
+        : cycles.find((item) => item.statementDate === value.statement);
+    const card = this.store.cards().find((item) => item.id === transaction?.cardId);
+    if (!transaction || !card || !cycle) return null;
     const months = Number(value.months);
-    if (!Number.isInteger(months) || months < 2 || months > 36) return null;
     const rate = value.kind === 'NO_COST' ? 0 : Number(value.annualRate);
-    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return null;
-    const card = this.store.cards().find((item) => item.id === transaction.cardId);
-    const startDate = this.emiStartDate(
-      transaction.transactionDate,
-      value.startMode,
-      value.customStart,
-    );
-    if (!card || !startDate) return null;
-    const schedule = createEmiSchedule(
-      {
-        id: 'preview',
-        transactionId: transaction.id,
-        cardId: transaction.cardId,
-        convertedAmountMinor: transaction.amountMinor,
-        remainingPurchaseMinor: 0,
-        tenureMonths: months,
-        annualRateBasisPoints: Math.round(rate * 100),
-        interestType: value.kind,
-        processingFeeMinor: 0,
-        taxMinor: 0,
-        startDate,
-        status: 'ACTIVE',
-      },
-      card,
-    );
-    if (!schedule.length) return null;
-    const totalMinor = schedule.reduce((sum, item) => sum + item.totalMinor, 0);
-    return {
-      monthlyMinor: schedule[0].totalMinor,
-      totalMinor,
-      extraMinor: totalMinor - transaction.amountMinor,
-      currencyCode: transaction.currencyCode,
+    if (
+      !Number.isInteger(months) ||
+      months < 2 ||
+      months > 36 ||
+      !Number.isFinite(rate) ||
+      rate < 0 ||
+      rate > 100
+    )
+      return null;
+    const plan: EmiPlan = {
+      id: 'preview',
+      transactionId: transaction.id,
+      cardId: transaction.cardId,
+      convertedAmountMinor: transaction.amountMinor,
+      remainingPurchaseMinor: 0,
+      tenureMonths: months,
+      annualRateBasisPoints: Math.round(rate * 100),
+      interestType: value.kind,
+      processingFeeMinor: 0,
+      taxMinor: 0,
+      startDate: cycle.statementDate,
+      status: 'ACTIVE',
+      originalTransactionDate: transaction.transactionDate,
+      originalMerchant: transaction.merchant,
+      notes: value.notes.trim() || undefined,
+      forFriendsOrRelatives: value.forFriendsOrRelatives,
     };
+    const schedule = createEmiSchedule(plan, card);
+    const totalMinor = schedule.reduce((sum, item) => sum + item.totalMinor, 0);
+    return { plan, schedule, totalMinor, interestMinor: totalMinor - plan.convertedAmountMinor };
   });
   private readonly formChanges = toSignal(this.form.valueChanges);
   readonly taxBreakdown = computed(() => {
@@ -1136,11 +1180,11 @@ export class TransactionsPage {
   }
 
   setEmiStart(value: string): void {
-    this.emiForm.controls.startMode.setValue(value as EmiStartMode);
+    this.emiForm.patchValue({ startMode: value as EmiStartMode, statement: '' });
   }
 
   setCustomStart(value: string): void {
-    this.emiForm.controls.customStart.setValue(value);
+    this.emiForm.patchValue({ customStart: value, statement: '' });
   }
 
   setSplitSource(index: number, value: string): void {
@@ -1404,6 +1448,7 @@ export class TransactionsPage {
       preview && (event.target as HTMLInputElement).checked ? preview.confirmationKey : '',
     );
   }
+  @loadingOperation('Reviewing refund…')
   async saveWalletRefund(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving() || !this.consumerWallets.enabled()) return;
@@ -1460,6 +1505,7 @@ export class TransactionsPage {
       return;
     this.walletCancellationCandidate.set(purchase);
   }
+  @loadingOperation('Cancelling wallet purchase…')
   async confirmWalletCancellation(): Promise<void> {
     const purchase = this.walletCancellationCandidate();
     if (!purchase || this.saving() || !this.consumerWallets.enabled()) return;
@@ -1852,7 +1898,7 @@ export class TransactionsPage {
       const paths = selection.photos
         .map((photo) => photo.webPath)
         .filter((path): path is string => Boolean(path));
-      const processed = await this.prepareReceiptImages(paths);
+      const processed = await this.processReceipts(paths);
       if (processed.length) {
         this.receiptPreviews.update((current) => [...current, ...processed]);
         this.receiptDraftDirty.set(true);
@@ -1873,7 +1919,7 @@ export class TransactionsPage {
         quality: 70,
       });
       if (photo.webPath) {
-        const processed = await this.prepareReceiptImages([photo.webPath]);
+        const processed = await this.processReceipts([photo.webPath]);
         if (processed.length) {
           this.receiptPreviews.update((current) => [...current, ...processed]);
           this.receiptDraftDirty.set(true);
@@ -1894,7 +1940,7 @@ export class TransactionsPage {
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
     canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const processed = await this.prepareReceiptImages([canvas.toDataURL('image/jpeg', 0.82)]);
+    const processed = await this.processReceipts([canvas.toDataURL('image/jpeg', 0.82)]);
     if (processed.length) {
       this.receiptPreviews.update((current) => [...current, ...processed]);
       this.receiptDraftDirty.set(true);
@@ -2446,11 +2492,13 @@ export class TransactionsPage {
 
   openEmi(transaction: CardTransaction): void {
     if (!this.canConvertToEmi(transaction)) return;
+    this.emiToday.set(indiaTodayIso());
     this.emiForm.reset({
       kind: 'NO_COST',
       months: 3,
       annualRate: '15',
-      startMode: 'THIS_MONTH',
+      startMode: 'THIS_STATEMENT',
+      statement: '',
       customStart: transaction.transactionDate.slice(0, 7),
       notes: '',
       forFriendsOrRelatives: false,
@@ -2458,49 +2506,18 @@ export class TransactionsPage {
     this.showEmiForm.set(true);
   }
 
+  @loadingOperation('Creating EMI plan…')
   async saveEmi(transaction: CardTransaction): Promise<void> {
     if (this.saving()) return;
     this.emiForm.markAllAsTouched();
     if (this.emiForm.invalid) return;
-    const card = this.store.cards().find((item) => item.id === transaction.cardId);
-    if (!card) return;
-    const value = this.emiForm.getRawValue();
-    const rate = value.kind === 'NO_COST' ? 0 : Number(value.annualRate);
-    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
-      this.emiForm.controls.annualRate.setErrors({ rate: true });
-      return;
-    }
-    const startDate = this.emiStartDate(
-      transaction.transactionDate,
-      value.startMode,
-      value.customStart,
-    );
-    if (!startDate) {
-      this.emiForm.controls.customStart.setErrors({ required: true });
-      return;
-    }
-    const plan: EmiPlan = {
-      id: crypto.randomUUID(),
-      transactionId: transaction.id,
-      cardId: transaction.cardId,
-      convertedAmountMinor: transaction.amountMinor,
-      remainingPurchaseMinor: 0,
-      tenureMonths: value.months,
-      annualRateBasisPoints: Math.round(rate * 100),
-      interestType: value.kind,
-      processingFeeMinor: 0,
-      taxMinor: 0,
-      startDate,
-      status: 'ACTIVE',
-      originalTransactionDate: transaction.transactionDate,
-      originalMerchant: transaction.merchant,
-      notes: value.notes.trim() || undefined,
-      forFriendsOrRelatives: value.forFriendsOrRelatives,
-    };
+    const preview = this.emiPreview();
+    if (!preview || preview.plan.transactionId !== transaction.id) return;
+    const plan = { ...preview.plan, id: crypto.randomUUID() };
     this.saving.set(true);
     let refreshWarning: string | null = null;
     try {
-      await this.store.saveEmiPlan(plan, createEmiSchedule(plan, card));
+      await this.store.saveEmiPlan(plan, preview.schedule);
     } catch (error: unknown) {
       if (error instanceof CommittedSaveRefreshError) refreshWarning = error.message;
       else {
@@ -2515,7 +2532,7 @@ export class TransactionsPage {
     }
     this.showEmiForm.set(false);
     this.snackbar.show(
-      refreshWarning ?? `Converted into ${value.months} EMI installments.`,
+      refreshWarning ?? `Converted into ${plan.tenureMonths} EMI installments.`,
       refreshWarning ? 'WARNING' : 'SUCCESS',
     );
   }
@@ -2541,6 +2558,7 @@ export class TransactionsPage {
     if (this.splitForm.controls.parts.length > 2) this.splitForm.controls.parts.removeAt(index);
   }
 
+  @loadingOperation('Saving split payment…')
   async saveSplit(transaction: CardTransaction): Promise<void> {
     if (this.saving()) return;
     const parts = this.splitForm.controls.parts.controls.map((part) => ({
@@ -2784,6 +2802,7 @@ export class TransactionsPage {
       ? `Remove the ${formatMoney(transfer.amountMinor, 'INR')} bank deduction? The card payment itself is kept.`
       : `Delete this ${transferLabel(transfer.kind).toLowerCase()}? Both account balances are reversed together.`;
   }
+  @loadingOperation('Deleting transfer…')
   async confirmDeleteTransfer(): Promise<void> {
     const transfer = this.deleteTransferCandidate();
     if (!transfer) return;
@@ -2819,6 +2838,7 @@ export class TransactionsPage {
     const label = transaction.merchant || transactionLabel(transaction);
     return transaction.bankName ? `${transaction.bankName} · ${label}` : label;
   }
+  @loadingOperation('Deleting transaction…')
   async confirmDelete(): Promise<void> {
     const transaction = this.deleteCandidate();
     if (!transaction) return;
@@ -2863,6 +2883,7 @@ export class TransactionsPage {
     if (this.detailTransactionId() === transactionId) this.closeDetails();
     this.deleteCandidate.set(null);
   }
+  @loadingOperation('Refreshing transactions…')
   async retryCommittedDeleteRefresh(): Promise<void> {
     if (!this.committedDeleteRefreshPending() || this.refreshingCommittedDelete()) return;
     this.refreshingCommittedDelete.set(true);
@@ -2882,6 +2903,7 @@ export class TransactionsPage {
       this.refreshingCommittedDelete.set(false);
     }
   }
+  @loadingOperation('Duplicating transaction…')
   async duplicate(transaction: CardTransaction): Promise<void> {
     if (!this.canDuplicate(transaction) || this.saving()) return;
     this.saving.set(true);
@@ -2939,6 +2961,10 @@ export class TransactionsPage {
     this.toDate.set('');
     this.resetVisibleTransactions();
     this.closeMenus();
+  }
+
+  private processReceipts(paths: readonly string[]): Promise<readonly string[]> {
+    return this.foregroundWork.run('Processing receipt…', () => this.prepareReceiptImages(paths));
   }
 
   private async prepareReceiptImages(paths: readonly string[]): Promise<readonly string[]> {
@@ -3010,6 +3036,9 @@ export class TransactionsPage {
     this.visibleLimit.set(TRANSACTION_PAGE_SIZE);
   }
 
+  @loadingOperation<TransactionsPage>((page) =>
+    page.editingId() ? 'Updating transaction…' : 'Saving transaction…',
+  )
   async save(): Promise<void> {
     if (this.saving()) return;
     const selection = this.payFromSelection();
@@ -3390,7 +3419,7 @@ export class TransactionsPage {
     const end = new Date(start.getFullYear(), start.getMonth() + 1, startDay - 1);
     return {
       key: start.toISOString().slice(0, 10),
-      label: `${start.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${end.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`,
+      label: `${this.dates.format(start)} – ${this.dates.format(end)}`,
     };
   }
 
@@ -3465,18 +3494,6 @@ export class TransactionsPage {
       }),
       balanceTiming: new FormControl<BalanceTiming | ''>('', { nonNullable: true }),
     });
-  }
-
-  private emiStartDate(
-    transactionDate: string,
-    mode: EmiStartMode,
-    customStart: string,
-  ): string | null {
-    if (mode === 'CUSTOM') return /^\d{4}-\d{2}$/.test(customStart) ? `${customStart}-01` : null;
-    const date = new Date(`${transactionDate}T12:00:00Z`);
-    date.setUTCDate(1);
-    if (mode === 'NEXT_MONTH') date.setUTCMonth(date.getUTCMonth() + 1);
-    return date.toISOString().slice(0, 10);
   }
 
   private nextMonthlyOccurrence(dateValue: string, legacyNonCard = false): string {

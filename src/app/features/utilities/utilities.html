@@ -101,7 +101,7 @@
                 inputmode="decimal"
                 placeholder="0.00"
             /></label>
-            <label>Start date<input type="date" formControlName="startDate" required /></label>
+            <app-date-picker label="Start date" formControlName="startDate" required />
             <div class="validity-mode" role="group" aria-label="TV recharge validity mode">
               <button
                 type="button"
@@ -128,7 +128,7 @@
                   required
               /></label>
             } @else {
-              <label>End date<input type="date" formControlName="endDate" required /></label>
+              <app-date-picker label="End date" formControlName="endDate" required />
             }
             <label
               >Notes (optional)<textarea formControlName="notes" maxlength="300"></textarea>
@@ -659,9 +659,7 @@
                       inputmode="decimal"
                       placeholder="0.00"
                   /></label>
-                  <label
-                    >Start date<input type="date" formControlName="startDate" required
-                  /></label>
+                  <app-date-picker label="Start date" formControlName="startDate" required />
                 </div>
                 <div class="segmented-control" aria-label="Set recharge validity">
                   <button
@@ -691,9 +689,7 @@
                     Last active date: {{ rechargeEndDatePreview() }}. The end date is inclusive.
                   </p>
                 } @else {
-                  <label
-                    >Last active date<input type="date" formControlName="endDate" required
-                  /></label>
+                  <app-date-picker label="Last active date" formControlName="endDate" required />
                 }
                 <label
                   >Comment (optional)<textarea
@@ -1073,7 +1069,7 @@
                     formControlName="eventType"
                     [options]="lpgEventOptions()"
                   />
-                  <label>Date<input type="date" formControlName="eventDate" required /></label>
+                  <app-date-picker label="Date" formControlName="eventDate" required />
                   @if (lpgEventForm.controls.eventType.value === 'REFILL_RECEIVED') {
                     <label
                       >Amount paid (INR, optional)<input
@@ -1247,7 +1243,7 @@
               <div>
                 <strong>{{ lpgEventLabel(entry.eventType) }}</strong>
                 <small
-                  >{{ entry.eventDate }} ·
+                  >{{ entry.eventDate | appDate }} ·
                   {{ cylinderSizeLabel(entry.cylinderSize ?? profile.cylinderSize) }}</small
                 >
                 @if (entry.amountMinor !== undefined) {

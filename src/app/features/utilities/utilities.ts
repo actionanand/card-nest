@@ -1,3 +1,5 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
+import { AppDatePicker } from '../../shared/app-date-picker';
 import { ProfileModal } from '../../shared/profile-modal';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { IndianPhoneInput } from '../../shared/indian-phone-input';
@@ -45,6 +47,7 @@ type UtilitySection = 'MOBILE' | 'GAS' | 'ELECTRICITY' | 'BROADBAND' | 'TV';
 @Component({
   selector: 'app-utilities-page',
   imports: [
+    AppDatePicker,
     ProfileModal,
     ConfirmationDialog,
     IndianPhoneInput,
@@ -59,6 +62,7 @@ type UtilitySection = 'MOBILE' | 'GAS' | 'ELECTRICITY' | 'BROADBAND' | 'TV';
   styleUrl: './utilities.scss',
 })
 export class UtilitiesPage {
+  readonly foregroundWork = inject(LoadingService);
   readonly utilities = inject(UtilitiesService);
   private readonly whatsApp = inject(WhatsAppService);
   private readonly snackbar = inject(SnackbarService);
@@ -314,6 +318,7 @@ export class UtilitiesPage {
     this.mobileFormOpen.set(true);
   }
 
+  @loadingOperation('Saving mobile profile…')
   async saveMobile(event: Event): Promise<void> {
     event.preventDefault();
     this.mobileForm.markAllAsTouched();
@@ -457,6 +462,7 @@ export class UtilitiesPage {
     });
   }
 
+  @loadingOperation('Saving recharge…')
   async saveRecharge(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -557,6 +563,7 @@ export class UtilitiesPage {
     this.lpgFormOpen.set(true);
   }
 
+  @loadingOperation('Saving LPG connection…')
   async saveLpg(event: Event): Promise<void> {
     event.preventDefault();
     this.lpgForm.markAllAsTouched();
@@ -624,6 +631,7 @@ export class UtilitiesPage {
     });
   }
 
+  @loadingOperation('Saving LPG activity…')
   async saveLpgEvent(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving()) return;
@@ -763,6 +771,7 @@ export class UtilitiesPage {
       : '';
   }
 
+  @loadingOperation('Deleting utility record…')
   async confirmDeletion(): Promise<void> {
     const choice = this.deletion();
     if (!choice || this.saving()) return;
@@ -1120,6 +1129,7 @@ export class UtilitiesPage {
     });
   }
 
+  @loadingOperation('Saving TV profile…')
   async saveTvProfile(event: Event): Promise<void> {
     event.preventDefault();
     this.tvForm.markAllAsTouched();
@@ -1163,6 +1173,7 @@ export class UtilitiesPage {
     });
   }
 
+  @loadingOperation('Archiving TV profile…')
   async archiveTvProfile(profile: TvProfile): Promise<void> {
     try {
       await this.utilities.setTvArchived(profile.id, true);
@@ -1175,6 +1186,7 @@ export class UtilitiesPage {
     }
   }
 
+  @loadingOperation('Restoring TV profile…')
   async restoreTvProfile(profile: TvProfile): Promise<void> {
     try {
       await this.utilities.setTvArchived(profile.id, false);
@@ -1260,6 +1272,7 @@ export class UtilitiesPage {
     this.tvValidityMode.set('DAYS');
   }
 
+  @loadingOperation('Saving TV recharge…')
   async saveTvRecharge(event: Event): Promise<void> {
     event.preventDefault();
     this.tvRechargeForm.markAllAsTouched();

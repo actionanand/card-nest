@@ -1,3 +1,4 @@
+import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import {
   Component,
   afterNextRender,
@@ -68,6 +69,7 @@ type ProtectedDataAction = 'DELETE_ALL' | 'RETENTION';
   host: { '(document:keydown.escape)': 'closeDialogs()' },
 })
 export class SettingsPage {
+  readonly foregroundWork = inject(LoadingService);
   private readonly router = inject(Router);
   private readonly budgetInput = viewChild<ElementRef<HTMLInputElement>>('monthlyBudgetInput');
   private readonly route = inject(ActivatedRoute, { optional: true });
@@ -301,6 +303,7 @@ export class SettingsPage {
       .then(() => this.snackbar.show('Cash balance tracking turned off. Saved history kept.'))
       .catch(() => this.snackbar.show('Tracking could not be updated. Please retry.', 'WARNING'));
   }
+  @loadingOperation('Saving cash tracking…')
   async confirmCashTracking(event: Event): Promise<void> {
     event.preventDefault();
     if (this.trackingSaving()) return;
@@ -468,6 +471,7 @@ export class SettingsPage {
     return formatMoney(value, 'INR');
   }
 
+  @loadingOperation('Saving budget settings…')
   async updateMoney(event: Event, target: 'income' | 'budget'): Promise<void> {
     const value = parseMoneyToMinor((event.target as HTMLInputElement).value);
     if (value === null) return;
@@ -486,6 +490,7 @@ export class SettingsPage {
     }
   }
 
+  @loadingOperation('Updating budget cycle…')
   async updateCycleDay(event: Event): Promise<void> {
     const value = Number((event.target as HTMLInputElement).value);
     await this.store.setBudgetCycleStartDay(value);
@@ -535,6 +540,7 @@ export class SettingsPage {
     this.preferenceMessage.set('Display currency updated.');
   }
 
+  @loadingOperation('Saving date format…')
   async updateDateFormat(value: string): Promise<void> {
     await this.dateFormats.setFormat(value as AppDateFormat);
     this.preferenceMessage.set('Date format updated.');
@@ -703,6 +709,7 @@ export class SettingsPage {
     );
   }
 
+  @loadingOperation('Updating card expiry settings…')
   async updateExpiryCalculation(useFirstDay: boolean): Promise<void> {
     await this.cardExpiry.setUseFirstDay(useFirstDay);
     await this.notifications.reschedule(this.store.cards(), (cardId) =>
@@ -772,6 +779,7 @@ export class SettingsPage {
     this.destructiveAuthError.set(null);
   }
 
+  @loadingOperation('Updating CardNest storage…')
   private async executeProtectedAction(): Promise<void> {
     const action = this.protectedAction();
     if (!action || this.processingProtectedAction()) return;
