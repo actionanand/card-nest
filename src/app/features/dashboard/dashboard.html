@@ -229,7 +229,7 @@
           <small class="breakdown-total__due">
             Nearest due {{ due | appDate }} ·
             <span class="due-chip" [class]="dueTone(dueDays(due))">{{
-              dueDaysLabel(dueDays(due))
+              preferences.dueLabel(dueDays(due))
             }}</span>
           </small>
         }
@@ -275,7 +275,7 @@
                     ><app-icon name="schedule" /> Due {{ group.dueDate | appDate }}</small
                   >
                   <span class="due-chip" [class]="dueTone(dueDays(group.dueDate))">{{
-                    dueDaysLabel(dueDays(group.dueDate))
+                    group.subtotal > 0 ? preferences.dueLabel(dueDays(group.dueDate)) : 'No due'
                   }}</span>
                 }
               </div>

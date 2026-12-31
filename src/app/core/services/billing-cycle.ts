@@ -26,6 +26,13 @@ export function previousStatementDate(statementDate: Date, statementDay: number)
   return offsetStatementDate(statementDate, statementDay, -1);
 }
 
+export function latestStatementDateFor(reference: Date, statementDay: number): Date {
+  const statement = offsetStatementDate(reference, statementDay, 0);
+  return toIsoDate(statement) > toIsoDate(reference)
+    ? previousStatementDate(statement, statementDay)
+    : statement;
+}
+
 /** Whether transactions dated on the statement generation day start the next billing cycle. */
 export function excludesStatementDayTransactions(
   card: Pick<CreditCard, 'excludeStatementDayTransactions'>,
@@ -33,16 +40,32 @@ export function excludesStatementDayTransactions(
   return card.excludeStatementDayTransactions !== false;
 }
 
-/** Whether an ISO transaction date belongs to the statement ending on the supplied date. */
+/** Whether a ledger entry has been billed by the supplied statement cycle. */
 export function isTransactionIncludedInStatement(
   transactionDate: string,
   statementDate: Date,
   card: Pick<CreditCard, 'excludeStatementDayTransactions'>,
+  assignedStatementDate?: string,
 ): boolean {
   const statementIso = toIsoDate(statementDate);
+  // An explicit installment belongs to its statement month even if the issuer's cutoff changes.
+  if (assignedStatementDate) return assignedStatementDate.slice(0, 7) <= statementIso.slice(0, 7);
   return excludesStatementDayTransactions(card)
     ? transactionDate < statementIso
     : transactionDate <= statementIso;
+}
+
+/** Statement for a ledger entry, including a previously assigned installment cycle. */
+export function transactionStatementDate(
+  transactionDate: string,
+  card: Pick<CreditCard, 'statementDay' | 'excludeStatementDayTransactions'>,
+  assignedStatementDate?: string,
+): Date {
+  const [year, month] = (assignedStatementDate ?? transactionDate).split('-').map(Number);
+  const statement = localDate(year, month - 1, card.statementDay);
+  return isTransactionIncludedInStatement(transactionDate, statement, card, assignedStatementDate)
+    ? statement
+    : offsetStatementDate(statement, card.statementDay, 1);
 }
 
 export function statementPeriod(reference: Date, statementDay: number): { start: Date; end: Date } {

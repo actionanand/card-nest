@@ -5,6 +5,12 @@ const calendarProbe = String.raw`
 const fs = require('node:fs');
 const ts = require('typescript');
 const vm = require('node:vm');
+require.extensions['.ts'] = (module, file) => {
+  const source = fs.readFileSync(file, 'utf8');
+  const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS };
+  module._compile(ts.transpileModule(source, { compilerOptions: options }).outputText, file);
+};
+const { eligibleEmiCycles, createEmiSchedule } = require('./src/app/core/services/emi.ts');
 function methods(file, names) {
   const text = fs.readFileSync(file, 'utf8');
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -13,13 +19,20 @@ function methods(file, names) {
     .map(member => member.getText(ast)).join('\n');
 }
 const source = 'class StoreCalendar {' + methods('src/app/core/services/card-nest-store.ts', ['nextRecurringDate', 'nextLegacyNonCardRecurringDate']) +
-  '} class EditorCalendar {' + methods('src/app/features/transactions/transactions.ts', ['nextMonthlyOccurrence', 'nextNonCardMonthlyOccurrence', 'emiStartDate']) +
+  '} class EditorCalendar {' + methods('src/app/features/transactions/transactions.ts', ['nextMonthlyOccurrence', 'nextNonCardMonthlyOccurrence']) +
   '} globalThis.store = new StoreCalendar(); globalThis.editor = new EditorCalendar();';
 const context = {};
 vm.createContext(context);
 vm.runInContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
 function probe() {
   const next = (startDate, occurrence, frequency = 'MONTHLY', interval) => context.store.nextRecurringDate({ startDate, frequency, interval }, occurrence);
+  const card = { statementDay: 7, dueDateMode: 'DAYS_AFTER_STATEMENT', daysAfterStatement: 13, excludeStatementDayTransactions: false };
+  const schedule = (purchase, today, mode, month, rule = card) => {
+    const [cycle] = eligibleEmiCycles(purchase, today, rule, mode, month);
+    return createEmiSchedule({ startDate: cycle.statementDate, convertedAmountMinor: 300000, annualRateBasisPoints: 0, tenureMonths: 3 }, rule);
+  };
+  const yearEnd = schedule('2026-12-17', '2026-12-17', 'THIS_STATEMENT', '', { ...card, statementDay: 20, daysAfterStatement: 15, excludeStatementDayTransactions: true });
+  const leapSchedule = schedule('2028-01-30', '2028-01-30', 'THIS_STATEMENT', '', { ...card, statementDay: 31 });
   const results = [
     next('2026-01-31', '2026-01-31'),
     next('2028-01-31', '2028-01-31'),
@@ -37,9 +50,11 @@ function probe() {
     next('2026-01-31', '2026-01-31', 'MONTHLY', 2),
     context.editor.nextMonthlyOccurrence('2026-01-31'),
     context.editor.nextMonthlyOccurrence('2028-01-31'),
-    context.editor.emiStartDate('2026-08-07', 'THIS_MONTH', ''),
-    context.editor.emiStartDate('2026-12-31', 'NEXT_MONTH', ''),
-    context.editor.emiStartDate('2026-08-07', 'CUSTOM', '2027-02'),
+    schedule('2026-08-07', '2026-08-07', 'THIS_MONTH', '')[0].dueDate,
+    schedule('2026-12-31', '2026-12-31', 'NEXT_MONTH', '')[0].dueDate,
+    schedule('2026-08-07', '2026-08-07', 'CUSTOM', '2027-02')[0].dueDate,
+    ...yearEnd.flatMap(({ statementDate, dueDate }) => [statementDate, dueDate]),
+    ...leapSchedule.map(({ statementDate }) => statementDate),
   ];
   const legacy = new Date('2026-01-31T12:00:00');
   legacy.setDate(1); legacy.setMonth(legacy.getMonth()+1);
@@ -78,9 +93,18 @@ const expected = [
   '2026-03-31',
   '2026-02-28',
   '2028-02-29',
-  '2026-08-01',
-  '2027-01-01',
-  '2027-02-01',
+  '2026-08-20',
+  '2027-01-20',
+  '2027-02-20',
+  '2026-12-20',
+  '2027-01-04',
+  '2027-01-20',
+  '2027-02-04',
+  '2027-02-20',
+  '2027-03-07',
+  '2028-01-31',
+  '2028-02-29',
+  '2028-03-31',
 ];
 
 describe('recurrence and EMI date-only arithmetic in actual process timezones', () => {

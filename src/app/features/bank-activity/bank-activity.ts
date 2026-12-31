@@ -434,6 +434,7 @@ export class BankActivityPage {
   closeProfile(): void {
     if (!this.saving()) this.profileFormOpen.set(false);
   }
+  @loadingOperation('Finding bank accounts…')
   async findAccounts(candidateFingerprint?: string): Promise<void> {
     if (this.activity.discovering()) return;
     this.error.set(null);

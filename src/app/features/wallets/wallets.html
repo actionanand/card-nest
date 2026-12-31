@@ -140,8 +140,8 @@
                       <div>
                         <strong>{{ pass.name }}</strong>
                         <small
-                          >{{ money(pass.amountMinor) }} · {{ pass.startDate }} to
-                          {{ pass.endDate }}</small
+                          >{{ money(pass.amountMinor) }} · {{ pass.startDate | appDate }} to
+                          {{ pass.endDate | appDate }}</small
                         >
                         <small>Validity: {{ fastagPassValidity(pass) }}</small>
                         <small>

@@ -3,6 +3,8 @@ import { Component, ElementRef, effect, inject, input, signal, viewChild } from 
 import { DOCUMENT } from '@angular/common';
 import { LoadingService } from '../core/services/loading.service';
 
+const DISPLAY_THRESHOLD_MS = 75;
+
 @Component({
   selector: 'app-loader',
   template: `
@@ -38,8 +40,8 @@ export class AppLoader {
         this.drawn.set(false);
         return;
       }
-      const frame = win.requestAnimationFrame(() => this.drawn.set(true));
-      cleanup(() => win.cancelAnimationFrame(frame));
+      const timer = win.setTimeout(() => this.drawn.set(true), DISPLAY_THRESHOLD_MS);
+      cleanup(() => win.clearTimeout(timer));
     });
 
     effect((cleanup) => {

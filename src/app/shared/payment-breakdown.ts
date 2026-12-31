@@ -1,3 +1,4 @@
+import { AppDatePipe } from '../core/services/date-format.service';
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { CardTransaction } from '../core/models/domain';
 import { CardNestStore } from '../core/services/card-nest-store';
@@ -5,13 +6,14 @@ import { formatMoney } from '../core/services/money';
 
 @Component({
   selector: 'app-payment-breakdown',
+  imports: [AppDatePipe],
   template: `
     <section aria-label="Payment breakdown">
       <strong>{{ payments().length }} payments · {{ money(total()) }} paid</strong>
       <ul>
         @for (entry of displayEntries().slice(0, limit()); track entry.id) {
           <li>
-            <span>{{ entry.date }} · {{ entry.label }}<br />{{ entry.source }}</span>
+            <span>{{ entry.date | appDate }} · {{ entry.label }}<br />{{ entry.source }}</span>
             <strong>{{ money(entry.amountMinor) }}</strong>
           </li>
         }

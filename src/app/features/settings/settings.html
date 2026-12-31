@@ -394,7 +394,9 @@
             <ul>
               @for (income of store.incomeHistory(); track income.periodKey) {
                 <li>
-                  <span>{{ income.cycleStartDate }} – {{ income.cycleEndDate }}</span
+                  <span
+                    >{{ income.cycleStartDate | appDate }} –
+                    {{ income.cycleEndDate | appDate }}</span
                   ><strong>{{ money(income.amountMinor) }}</strong>
                 </li>
               }

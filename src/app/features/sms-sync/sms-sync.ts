@@ -1,5 +1,9 @@
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
-import { DateFormatService, isCalendarDate } from '../../core/services/date-format.service';
+import {
+  AppDatePipe,
+  DateFormatService,
+  isCalendarDate,
+} from '../../core/services/date-format.service';
 import { AppDatePicker } from '../../shared/app-date-picker';
 import { suggestCategory, categoryCompatible } from '../../core/services/category-matcher';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
@@ -38,7 +42,12 @@ import { ConsumerWalletService } from '../../core/services/consumer-wallet.servi
 import { eligibleWalletLoadingDestinations } from '../../core/services/wallet-loading';
 import { indiaTodayIso } from '../../core/services/india-date';
 import { parseMoneyToMinor, matchesTransactionType } from '../../core/services/money';
-import { SmsReviewFilterRefreshError, SmsReviewService } from './sms-review.service';
+import {
+  reviewSourceIdentity,
+  SmsReviewFilterRefreshError,
+  SmsReviewReference,
+  SmsReviewService,
+} from './sms-review.service';
 import { SmsTypePicker } from './sms-type-picker';
 import { matchExisting, walletComparison } from './sms-matching';
 import { SmsSplitProposal } from './sms-split-continuity';
@@ -121,6 +130,7 @@ const CANDIDATE_MENU_ITEM_HEIGHT = 44;
 @Component({
   selector: 'app-sms-sync',
   imports: [
+    AppDatePipe,
     AppDatePicker,
     ConfirmationDialog,
     ProfileModal,
@@ -602,6 +612,27 @@ export class SmsSyncPage {
   readonly reviewSuspended = signal(false);
   private reviewScroll = 0;
   private resumeGeneration = 0;
+  private suspendedReferences: readonly SmsReviewReference[] = [];
+  readonly invalidatedReviewFields = signal<readonly string[]>([]);
+  readonly reviewAvailable = computed(
+    () => this.sync.lock.foreground() && !this.sync.lock.locked() && !this.reviewSuspended(),
+  );
+
+  acceptChangedReviewTargets(): void {
+    if (this.reviewAvailable()) this.invalidatedReviewFields.set([]);
+  }
+
+  private ownsReview(candidate: SmsCandidate, generation: number): boolean {
+    return (
+      this.selected() === candidate &&
+      this.resumeGeneration === generation &&
+      this.reviewAvailable()
+    );
+  }
+
+  private canSubmitReview(): boolean {
+    return this.reviewAvailable() && !this.saving() && !this.invalidatedReviewFields().length;
+  }
   private availabilityRefresh = Promise.resolve();
   readonly splitProposal = signal<SmsSplitProposal | null>(null);
   splitSource(): string {
@@ -714,7 +745,8 @@ export class SmsSyncPage {
 
   private async savePurchaseChoice(bank = false): Promise<boolean> {
     const candidate = this.selected();
-    if (!candidate || this.hydratingReview) return false;
+    if (!candidate || this.hydratingReview || !this.reviewAvailable()) return false;
+    const generation = this.resumeGeneration;
     const value = (bank ? this.bankEditor : this.editor).getRawValue();
     if (!candidate.item || !['PENDING', 'DEFERRED'].includes(candidate.state)) return false;
     const draft: PurchaseReviewDraft = {
@@ -740,9 +772,10 @@ export class SmsSyncPage {
       await this.sync.savePurchaseReview(candidate.id, draft);
       return true;
     } catch {
-      this.error.set(
-        'Review choice could not be saved. Keep this review open and retry before leaving.',
-      );
+      if (this.ownsReview(candidate, generation))
+        this.error.set(
+          'Review choice could not be saved. Keep this review open and retry before leaving.',
+        );
       return false;
     }
   }
@@ -750,7 +783,12 @@ export class SmsSyncPage {
   private async restorePurchaseReview(candidate: SmsCandidate, revision: number): Promise<void> {
     try {
       const draft = await this.sync.loadPurchaseReview(candidate.id);
-      if (!draft || this.selected()?.id !== candidate.id || this.reviewRevision !== revision)
+      if (
+        !draft ||
+        this.selected() !== candidate ||
+        !this.reviewAvailable() ||
+        this.reviewRevision !== revision
+      )
         return;
       const bank = draft.mode === 'BANK';
       if (bank !== isBankEvidence(candidate.item)) return;
@@ -758,7 +796,12 @@ export class SmsSyncPage {
       let verifiedSplit = '';
       if (draft.splitTargetId) {
         const proposal = await this.sync.splitSuggestion(candidate, draft.source);
-        if (this.selected()?.id !== candidate.id || this.reviewRevision !== revision) return;
+        if (
+          this.selected() !== candidate ||
+          !this.reviewAvailable() ||
+          this.reviewRevision !== revision
+        )
+          return;
         if (
           proposal?.targetId === draft.splitTargetId &&
           draft.transactionDate === candidate.item?.eventDate &&
@@ -1605,7 +1648,7 @@ export class SmsSyncPage {
   approveBankEvent(event: Event): void {
     event.preventDefault();
     const candidate = this.selected();
-    if (!candidate || this.saving()) return;
+    if (!candidate || !this.canSubmitReview()) return;
     const value = this.bankEditor.getRawValue();
     const amount = parseMoneyToMinor(value.amount);
     if (!value.purpose) {
@@ -1870,28 +1913,19 @@ export class SmsSyncPage {
       restoredRequestedReview = true;
       this.open(candidate);
     });
-    let splitKey = '';
-    let splitLedger: readonly unknown[] = [];
-    effect(() => {
+    effect((cleanup) => {
       this.editorChanges();
       this.bankEditorChanges();
       const candidate = this.selected();
       const item = candidate?.item;
-      const ledger = this.store.transactions();
+      this.store.transactions();
+      const available = this.reviewAvailable();
       const bank = !!this.bankItem();
-      const value = (bank ? this.bankEditor : this.editor).getRawValue();
-      const key = [
-        candidate?.id,
-        value.source,
-        value.amount,
-        value.transactionDate,
-        bank ? this.bankPurpose() : 'CARD',
-      ].join('|');
-      if (key === splitKey && ledger === splitLedger) return;
-      splitKey = key;
-      splitLedger = ledger;
+      const form = bank ? this.bankEditor : this.editor;
+      const value = form.getRawValue();
       this.splitProposal.set(null);
       if (
+        !available ||
         !candidate ||
         !item ||
         !['PENDING', 'DEFERRED'].includes(candidate.state) ||
@@ -1903,21 +1937,26 @@ export class SmsSyncPage {
           : !['PURCHASE', 'PLUXEE_PURCHASE'].includes(item.kind))
       )
         return;
+      let retired = false;
+      cleanup(() => {
+        retired = true;
+      });
+      const generation = this.resumeGeneration;
+      const current = () =>
+        !retired &&
+        this.ownsReview(candidate, generation) &&
+        form.controls.source.value === value.source &&
+        form.controls.amount.value === value.amount &&
+        form.controls.transactionDate.value === value.transactionDate &&
+        (!bank || this.bankEditor.controls.purpose.value === 'PURCHASE');
       void this.sync
         .splitSuggestion(candidate, value.source)
         .then((proposal) => {
-          if (splitKey === key && this.selected()?.id === candidate.id) {
-            this.splitProposal.set(proposal);
-            const control = (bank ? this.bankEditor : this.editor).controls.splitTarget;
-            if (control.value && control.value !== proposal?.targetId) {
-              control.setValue('');
-              this.notice.set(
-                'Split continuity changed. Review the grouping choice again before approval.',
-              );
-            }
-          }
+          if (current()) this.splitProposal.set(proposal);
         })
-        .catch(() => this.splitProposal.set(null));
+        .catch(() => {
+          if (current()) this.splitProposal.set(null);
+        });
     });
     for (const [mode, form] of [
       ['CARD', this.editor],
@@ -2028,6 +2067,7 @@ export class SmsSyncPage {
             this.reviewScroll = this.dialog()?.nativeElement.scrollTop ?? 0;
             this.reviewRevision++;
             this.resumeGeneration++;
+            this.suspendedReferences = this.reviewReferences(active);
             this.reviewSuspended.set(true);
             this.confirmBalance.set(false);
             this.walletLoadingApprovalKey.set('');
@@ -2046,58 +2086,169 @@ export class SmsSyncPage {
       untracked(() => void this.resumeReview(candidate, ++this.resumeGeneration));
     });
   }
-  private async resumeReview(candidate: SmsCandidate, generation: number): Promise<void> {
+  private reviewReferences(candidate: SmsCandidate): readonly SmsReviewReference[] {
     const card = this.editor.getRawValue();
     const bank = this.bankEditor.getRawValue();
     const bankReview = isBankEvidence(candidate.item);
-    const sourceIds = [
-      ...new Set(
-        (bankReview
-          ? [bank.source, bank.card, bank.counterparty]
-          : [card.source, card.funding, card.fastagFundingSource]
-        ).filter(Boolean),
-      ),
-    ];
-    const walletIds = [bankReview ? bank.walletDestination : card.walletDestination].filter(
-      Boolean,
-    );
+    const sources = bankReview
+      ? { source: bank.source, card: bank.card, counterparty: bank.counterparty }
+      : {
+          source: card.source,
+          funding: card.funding,
+          fastagFundingSource: card.fastagFundingSource,
+        };
+    const references: SmsReviewReference[] = [];
+    for (const [field, id] of Object.entries(sources)) {
+      if (!id) continue;
+      const card = this.store.cards().find((row) => row.id === id);
+      const source = this.store.paymentSources().find((row) => row.id === id);
+      references.push({
+        field,
+        id,
+        kind: 'source',
+        version: card?.updatedAt ?? (source ? reviewSourceIdentity(source) : undefined),
+      });
+    }
+
+    const { walletDestination, splitTarget, source, existing } = bankReview ? bank : card;
+    if (walletDestination)
+      references.push({ field: 'walletDestination', id: walletDestination, kind: 'wallet' });
+    if (splitTarget)
+      references.push({ field: 'splitTarget', id: splitTarget, kind: 'split', sourceId: source });
+    if (existing) {
+      const settlement = bankReview && bank.purpose === 'CARD_SETTLEMENT';
+      references.push({
+        field: 'existing',
+        id: existing,
+        kind: 'transaction',
+        sourceId: settlement ? bank.card || undefined : source,
+        version: this.store.transactions().find((row) => row.id === existing)?.updatedAt,
+        ...(settlement
+          ? { transactionType: 'PAYMENT', unlinked: 'BANK_PAYMENT' }
+          : bankReview
+            ? { unlinked: 'BANK' }
+            : {}),
+      });
+    }
+    if (bankReview && bank.existingTransfer) {
+      const transfer = this.store.transfers().find((row) => row.id === bank.existingTransfer);
+      references.push({
+        field: 'existingTransfer',
+        id: bank.existingTransfer,
+        kind: 'transfer',
+        version: transfer?.updatedAt,
+        amountMinor: parseMoneyToMinor(bank.amount) ?? undefined,
+      });
+    }
+    if (!bankReview && card.relatedPurchase) {
+      references.push({
+        field: 'relatedPurchase',
+        id: card.relatedPurchase,
+        kind: 'transaction',
+        sourceId: source,
+        transactionType: 'PURCHASE',
+        version: this.store.transactions().find((row) => row.id === card.relatedPurchase)
+          ?.updatedAt,
+      });
+    }
+    if (!bankReview && card.fastagExistingFunding) {
+      references.push({
+        field: 'fastagExistingFunding',
+        id: card.fastagExistingFunding,
+        kind: 'transaction',
+        sourceId: card.fastagFundingSource,
+        transactionType: 'PURCHASE',
+        unlinked: 'FASTAG',
+        amountMinor: parseMoneyToMinor(card.fastagDebitAmount) ?? undefined,
+        transactionDate: candidate.item?.eventDate,
+      });
+    }
+    const [evidenceKind, ...parts] = this.evidenceTarget.value.split(':');
+    const evidenceId = parts.join(':');
+    const amountMinor = candidate.item?.amountMinor;
+    if (evidenceKind === 'TRANSACTION') {
+      references.push({
+        field: 'evidenceTarget',
+        id: evidenceId,
+        kind: 'transaction',
+        transactionType: 'PAYMENT',
+        amountMinor,
+      });
+    } else if (evidenceKind === 'INSTALLMENT') {
+      const installment = this.store.emiInstallments().find((row) => row.id === evidenceId);
+      references.push({
+        field: 'evidenceTarget',
+        id: evidenceId,
+        kind: 'installment',
+        version: installment?.dueDate,
+        amountMinor,
+      });
+    } else if (evidenceKind === 'LOAN') {
+      const loan = this.store.loans().find((row) => row.id === evidenceId);
+      references.push({
+        field: 'evidenceTarget',
+        id: evidenceId,
+        kind: 'loan',
+        version: loan?.status,
+        amountMinor,
+      });
+    }
+    return references;
+  }
+
+  private async resumeReview(candidate: SmsCandidate, generation: number): Promise<void> {
+    const ownsResume = () =>
+      this.resumeGeneration === generation &&
+      this.selected() === candidate &&
+      !this.sync.lock.locked() &&
+      this.sync.lock.foreground();
     try {
       await this.availabilityRefresh;
-      if (
-        generation !== this.resumeGeneration ||
-        this.selected() !== candidate ||
-        this.sync.lock.locked() ||
-        !this.sync.lock.foreground()
-      )
-        return;
-      const valid = await this.sync.validResumedReview(candidate, sourceIds, walletIds);
-      if (
-        generation !== this.resumeGeneration ||
-        this.selected() !== candidate ||
-        this.sync.lock.locked() ||
-        !this.sync.lock.foreground()
-      )
-        return;
-      if (!valid) {
+      if (!ownsResume()) return;
+      const invalid = await this.sync.validateResumedReview(candidate, this.suspendedReferences);
+      if (!ownsResume()) return;
+      if (invalid === null) {
         this.clearReviewSession();
-        this.notice.set(
-          'The saved SMS or its selected source changed. Open the current item to review it again.',
-        );
-      } else {
-        this.reviewSuspended.set(false);
-      }
-    } catch {
-      if (
-        generation !== this.resumeGeneration ||
-        this.sync.lock.locked() ||
-        !this.sync.lock.foreground()
-      )
+        this.notice.set('The saved SMS changed. Open the current item to review it again.');
         return;
+      }
+      if (invalid.length) {
+        const getControl = (field: string) =>
+          isBankEvidence(candidate.item) ? this.bankEditor.get(field) : this.editor.get(field);
+        this.hydratingReview = true;
+        try {
+          for (const field of invalid) {
+            const control = field === 'evidenceTarget' ? this.evidenceTarget : getControl(field);
+            control?.setValue('');
+          }
+        } finally {
+          this.hydratingReview = false;
+        }
+        this.invalidatedReviewFields.set([
+          ...new Set([...this.invalidatedReviewFields(), ...invalid]),
+        ]);
+      }
+      this.reviewSuspended.set(false);
+      this.loadRelated(candidate);
+    } catch {
+      if (!ownsResume()) return;
       this.clearReviewSession();
       this.notice.set(
         'CardNest could not verify the previous SMS review. Open the current item to try again.',
       );
     }
+  }
+
+  private loadRelated(candidate: SmsCandidate): void {
+    const generation = this.resumeGeneration;
+    void this.sync
+      .relatedFor(candidate)
+      .then((related) => {
+        if (this.ownsReview(candidate, generation)) this.related.set(related);
+      })
+      .catch(() => {
+        if (this.ownsReview(candidate, generation)) this.related.set([]);
+      });
   }
 
   clearReviewSession(): void {
@@ -2106,6 +2257,8 @@ export class SmsSyncPage {
     this.selected.set(null);
     this.reviewSuspended.set(false);
     this.reviewScroll = 0;
+    this.suspendedReferences = [];
+    this.invalidatedReviewFields.set([]);
     this.related.set([]);
     this.editor.reset();
     this.bankEditor.reset();
@@ -2320,6 +2473,9 @@ export class SmsSyncPage {
     });
   }
   open(candidate: SmsCandidate): void {
+    this.resumeGeneration++;
+    this.reviewRevision++;
+    this.invalidatedReviewFields.set([]);
     this.hydratingReview = true;
     this.cardCategoryOverridden.set(false);
     this.bankCategoryOverridden.set(false);
@@ -2330,10 +2486,7 @@ export class SmsSyncPage {
     this.reviewSuspended.set(false);
     this.selected.set(candidate);
     this.related.set([]);
-    void this.run(async () => {
-      const related = await this.sync.relatedFor(candidate);
-      if (this.selected()?.id === candidate.id) this.related.set(related);
-    });
+    this.loadRelated(candidate);
     this.evidenceTarget.reset();
     if (isBankEvidence(candidate.item)) {
       const item = candidate.item;
@@ -2515,7 +2668,7 @@ export class SmsSyncPage {
   approve(event: Event): void {
     event.preventDefault();
     const candidate = this.selected();
-    if (!candidate || this.saving()) return;
+    if (!candidate || !this.canSubmitReview()) return;
     const value = this.editor.getRawValue();
     if (candidate.kind === 'FASTAG_TOPUP') {
       const debitAmountMinor = parseMoneyToMinor(value.fastagDebitAmount);
@@ -2758,15 +2911,26 @@ export class SmsSyncPage {
   confirmEvidence(): void {
     const candidate = this.selected();
     const [kind, ...ids] = this.evidenceTarget.value.split(':');
-    if (!candidate || !['TRANSACTION', 'INSTALLMENT', 'LOAN'].includes(kind)) return;
+    if (
+      !candidate ||
+      !this.canSubmitReview() ||
+      !['TRANSACTION', 'INSTALLMENT', 'LOAN'].includes(kind)
+    )
+      return;
+    this.saving.set(true);
     void this.run(async () => {
-      await this.sync.reconcileEvidence(
-        candidate,
-        ids.join(':'),
-        kind as 'TRANSACTION' | 'INSTALLMENT' | 'LOAN',
-      );
-      this.closeEditor();
-      this.snackbar.show('Existing payment or EMI match confirmed.');
+      try {
+        await this.sync.reconcileEvidence(
+          candidate,
+          ids.join(':'),
+          kind as 'TRANSACTION' | 'INSTALLMENT' | 'LOAN',
+        );
+        this.saving.set(false);
+        this.closeEditor();
+        this.snackbar.show('Existing payment or EMI match confirmed.');
+      } finally {
+        this.saving.set(false);
+      }
     });
   }
 }

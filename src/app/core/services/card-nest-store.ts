@@ -1,3 +1,4 @@
+import { createEmiSchedule, eligibleEmiCycles } from './emi';
 import { DateFormatService } from './date-format.service';
 import { Service, computed, inject, signal } from '@angular/core';
 import { CommittedSaveRefreshError } from './committed-save-refresh-error';
@@ -62,11 +63,10 @@ import {
   validTransferDate,
 } from './source-balance';
 import {
-  excludesStatementDayTransactions,
   isTransactionIncludedInStatement,
+  latestStatementDateFor,
   normalizeCardDueDateRule,
   previousStatementDate,
-  statementDateFor,
   toIsoDate,
 } from './billing-cycle';
 import { calculateOutstanding, transactionEffect } from './money';
@@ -377,6 +377,31 @@ export class CardNestStore {
   readonly loans = signal<readonly LoanCommitment[]>([]);
   readonly emiPlans = signal<readonly EmiPlan[]>([]);
   readonly emiInstallments = signal<readonly EmiInstallment[]>([]);
+  private readonly installmentStatementDates = computed(
+    () =>
+      new Map(
+        this.emiInstallments().map(
+          (item) => [item.emiPlanId + ':' + item.installmentNumber, item.statementDate] as const,
+        ),
+      ),
+  );
+
+  installmentStatementDate(transaction: CardTransaction): string | undefined {
+    if (!transaction.emiPlanId || !transaction.emiInstallmentNumber) return undefined;
+    return this.installmentStatementDates().get(
+      transaction.emiPlanId + ':' + transaction.emiInstallmentNumber,
+    );
+  }
+
+  private isBilled(transaction: CardTransaction, statement: Date, card: CreditCard): boolean {
+    return isTransactionIncludedInStatement(
+      transaction.transactionDate,
+      statement,
+      card,
+      this.installmentStatementDate(transaction),
+    );
+  }
+
   readonly reconciledStatements = signal<readonly CardStatement[]>([]);
   readonly monthlyBudgetMinor = signal(0);
   readonly monthlyIncomeMinor = signal(0);
@@ -696,8 +721,18 @@ export class CardNestStore {
   async setMonthlyIncome(amountMinor: number): Promise<void> {
     if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
     const period = this.currentIncomePeriod();
+    await this.writeIncome(this.database, period, amountMinor);
+    this.monthlyIncomeMinor.set(amountMinor);
+    await this.refreshIncomeHistory();
+  }
+
+  private async writeIncome(
+    session: Pick<DatabaseSession, 'run'>,
+    period: Pick<MonthlyIncomeRecord, 'periodKey' | 'cycleStartDate' | 'cycleEndDate'>,
+    amountMinor: number,
+  ): Promise<void> {
     const updatedAt = new Date().toISOString();
-    await this.database.run(
+    await session.run(
       `INSERT INTO monthly_income
        (period_key, cycle_start_date, cycle_end_date, amount_minor, updated_at)
        VALUES (?, ?, ?, ?, ?)
@@ -708,78 +743,80 @@ export class CardNestStore {
          updated_at = excluded.updated_at`,
       [period.periodKey, period.cycleStartDate, period.cycleEndDate, amountMinor, updatedAt],
     );
-    this.monthlyIncomeMinor.set(amountMinor);
-    await this.refreshIncomeHistory();
   }
 
   async setDisplayCountry(countryCode: string): Promise<void> {
     const option = countryOption(countryCode);
     if (!option) return;
-    this.displayCountryCode.set(option.countryCode);
-    this.displayCurrencyCode.set(option.currencyCode);
-    configureMoneyDisplay(option.countryCode, option.currencyCode);
-    await Promise.all([
-      this.upsertPreference('default_country_code', option.countryCode),
-      this.upsertPreference('default_currency_code', option.currencyCode),
-    ]);
+    await this.persistDisplayPreferences(option.countryCode, option.currencyCode);
   }
 
   async setDisplayCurrency(currencyCode: string): Promise<void> {
     if (!isSupportedDisplayCurrency(currencyCode)) return;
     const country = countryOptionForCurrency(currencyCode, this.displayCountryCode());
     if (!country) return;
-    this.displayCountryCode.set(country.countryCode);
+    await this.persistDisplayPreferences(country.countryCode, currencyCode);
+  }
+
+  private async persistDisplayPreferences(
+    countryCode: string,
+    currencyCode: string,
+  ): Promise<void> {
+    if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
+    await this.database.atomic(async (tx) => {
+      await this.upsertPreference('default_country_code', countryCode, tx);
+      await this.upsertPreference('default_currency_code', currencyCode, tx);
+    });
+    this.displayCountryCode.set(countryCode);
     this.displayCurrencyCode.set(currencyCode);
-    configureMoneyDisplay(country.countryCode, currencyCode);
-    await Promise.all([
-      this.upsertPreference('default_country_code', country.countryCode),
-      this.upsertPreference('default_currency_code', currencyCode),
-    ]);
+    configureMoneyDisplay(countryCode, currencyCode);
   }
 
   async setMonthlyBudget(amountMinor: number): Promise<void> {
-    this.monthlyBudgetMinor.set(amountMinor);
     await this.upsertPreference('monthly_budget_minor', String(amountMinor));
+    this.monthlyBudgetMinor.set(amountMinor);
   }
 
   async setBudgetCycleStartDay(day: number): Promise<void> {
+    if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
     const safeDay = Math.min(28, Math.max(1, Math.round(day)));
     const currentIncome = this.monthlyIncomeMinor();
+    const period = this.incomePeriodFor(this.localFinancialDate(new Date()), safeDay);
+    const amount = await this.database.atomic(async (tx) => {
+      const existing = await this.findIncome(period.periodKey, tx);
+      await this.upsertPreference('budget_cycle_start_day', String(safeDay), tx);
+      if (!existing) await this.writeIncome(tx, period, currentIncome);
+      return existing?.amountMinor ?? currentIncome;
+    });
     this.budgetCycleStartDay.set(safeDay);
-    await this.upsertPreference('budget_cycle_start_day', String(safeDay));
-    const existing = await this.findIncome(this.currentIncomePeriod().periodKey);
-    if (existing) {
-      this.monthlyIncomeMinor.set(existing.amountMinor);
-      await this.refreshIncomeHistory();
-      return;
-    }
-    await this.setMonthlyIncome(currentIncome);
+    this.monthlyIncomeMinor.set(amount);
+    await this.refreshIncomeHistory();
   }
 
   async setProfileTitle(title: string): Promise<void> {
-    this.profileTitle.set(title);
     await this.upsertPreference('profile_title', title);
+    this.profileTitle.set(title);
   }
 
   async setProfileName(name: string): Promise<void> {
     const cleanName = name.trim().slice(0, 60);
-    this.profileName.set(cleanName);
     await this.upsertPreference('profile_name', cleanName);
+    this.profileName.set(cleanName);
   }
 
   async setEmiMinimum(amountMinor: number): Promise<void> {
-    this.emiMinimumMinor.set(amountMinor);
     await this.upsertPreference('emi_minimum_minor', String(amountMinor));
+    this.emiMinimumMinor.set(amountMinor);
   }
 
   async setSpendHighlightThreshold(amountMinor: number): Promise<void> {
-    this.spendHighlightThresholdMinor.set(amountMinor);
     await this.upsertPreference('spend_highlight_threshold_minor', String(amountMinor));
+    this.spendHighlightThresholdMinor.set(amountMinor);
   }
 
   async setHighlightDashboardSpending(enabled: boolean): Promise<void> {
-    this.highlightDashboardSpending.set(enabled);
     await this.upsertPreference('highlight_dashboard_spending', enabled ? '1' : '0');
+    this.highlightDashboardSpending.set(enabled);
   }
 
   async setFlashTransactionSource(id: string): Promise<void> {
@@ -850,13 +887,12 @@ export class CardNestStore {
       )
     )
       return 0;
-    const excludesStatementDay = excludesStatementDayTransactions(card);
     const dueAtStatement = this.transactions()
       .filter(
         (item) =>
           item.cardId === cardId &&
           !item.emiCancelled &&
-          isTransactionIncludedInStatement(item.transactionDate, latestStatement, card),
+          this.isBilled(item, latestStatement, card),
       )
       .reduce((total, item) => total + transactionEffect(item), card.openingBalanceMinor);
     const creditsAfterStatement = this.transactions()
@@ -865,9 +901,7 @@ export class CardNestStore {
           item.cardId === cardId &&
           !item.emiCancelled &&
           item.transactionDate.slice(0, 7) <= currentMonth &&
-          (excludesStatementDay
-            ? item.transactionDate >= statementIso
-            : item.transactionDate > statementIso) &&
+          !this.isBilled(item, latestStatement, card) &&
           transactionEffect(item) < 0,
       )
       .reduce((total, item) => total + transactionEffect(item), 0);
@@ -875,11 +909,7 @@ export class CardNestStore {
   }
 
   private latestStatementFor(card: CreditCard, reference: Date): Date {
-    const localReference = this.localFinancialDate(reference);
-    const nextStatement = statementDateFor(localReference, card.statementDay);
-    return nextStatement.getTime() > localReference.getTime()
-      ? previousStatementDate(nextStatement, card.statementDay)
-      : nextStatement;
+    return latestStatementDateFor(this.localFinancialDate(reference), card.statementDay);
   }
 
   /** The balance carried into the latest statement, i.e. everything billed before this cycle. */
@@ -895,7 +925,7 @@ export class CardNestStore {
         (item) =>
           item.cardId === cardId &&
           !item.emiCancelled &&
-          isTransactionIncludedInStatement(item.transactionDate, previousStatement, card),
+          this.isBilled(item, previousStatement, card),
       )
       .reduce((total, item) => total + transactionEffect(item), card.openingBalanceMinor);
   }
@@ -913,7 +943,7 @@ export class CardNestStore {
         item.cardId === cardId &&
         !item.emiCancelled &&
         item.transactionDate.slice(0, 7) <= currentMonth &&
-        !isTransactionIncludedInStatement(item.transactionDate, previousStatement, card),
+        !this.isBilled(item, previousStatement, card),
     );
   }
 
@@ -922,8 +952,6 @@ export class CardNestStore {
     if (!card) return [];
     const latestStatement = this.latestStatementFor(card, reference);
     const previousStatement = previousStatementDate(latestStatement, card.statementDay);
-    const statementIso = toIsoDate(latestStatement);
-    const excludesStatementDay = excludesStatementDayTransactions(card);
     const currentMonth = this.currentFinancialCalendar(reference).monthIso;
     return this.transactions().filter(
       (item) =>
@@ -931,13 +959,10 @@ export class CardNestStore {
         !item.emiCancelled &&
         item.transactionDate.slice(0, 7) <= currentMonth &&
         // Transactions billed in the latest statement cycle only.
-        ((isTransactionIncludedInStatement(item.transactionDate, latestStatement, card) &&
-          !isTransactionIncludedInStatement(item.transactionDate, previousStatement, card)) ||
+        ((this.isBilled(item, latestStatement, card) &&
+          !this.isBilled(item, previousStatement, card)) ||
           // Payments and refunds made after the statement that reduce this due.
-          ((excludesStatementDay
-            ? item.transactionDate >= statementIso
-            : item.transactionDate > statementIso) &&
-            transactionEffect(item) < 0)),
+          (!this.isBilled(item, latestStatement, card) && transactionEffect(item) < 0)),
     );
   }
 
@@ -945,20 +970,14 @@ export class CardNestStore {
     const card = this.cards().find((item) => item.id === cardId);
     if (!card) return [];
     const latestStatement = this.latestStatementFor(card, reference);
-    const statementIso = toIsoDate(latestStatement);
-    const excludesStatementDay = excludesStatementDayTransactions(card);
     const currentMonth = this.currentFinancialCalendar(reference).monthIso;
     return this.transactions().filter(
       (item) =>
         item.cardId === cardId &&
         !item.emiCancelled &&
         item.transactionDate.slice(0, 7) <= currentMonth &&
-        !isTransactionIncludedInStatement(item.transactionDate, latestStatement, card) &&
-        !(
-          (excludesStatementDay
-            ? item.transactionDate >= statementIso
-            : item.transactionDate > statementIso) && transactionEffect(item) < 0
-        ),
+        !this.isBilled(item, latestStatement, card) &&
+        !(!this.isBilled(item, latestStatement, card) && transactionEffect(item) < 0),
     );
   }
 
@@ -979,14 +998,28 @@ export class CardNestStore {
     this.cards.update((cards) => cards.map((card) => (card.id === updated.id ? updated : card)));
     void this.persistCard(updated);
   }
-  async updateCardAndWait(updated: CreditCard): Promise<void> {
+  async updateCardAndWait(updated: CreditCard, linkedCard?: CreditCard): Promise<void> {
     const previous = this.cards().find((card) => card.id === updated.id);
     const enabled =
       updated.addOnCardsEnabled ?? previous?.addOnCardsEnabled ?? !!previous?.addOnProfiles?.length;
     assertValidAddOnProfiles(updated.addOnProfiles, previous?.addOnProfiles, enabled);
-    await this.persistCard(updated);
-    this.cards.update((cards) => cards.map((card) => (card.id === updated.id ? updated : card)));
+    if (!this.database.ready()) throw new Error('Database is not ready.');
+    await this.database.atomic(async (tx) => {
+      if (linkedCard) await this.writeCard(tx, linkedCard);
+      await this.writeCard(tx, updated);
+    });
+    this.cards.update((cards) => {
+      const next = cards.map((card) =>
+        card.id === updated.id
+          ? updated
+          : linkedCard && card.id === linkedCard.id
+            ? linkedCard
+            : card,
+      );
+      return next.some((card) => card.id === updated.id) ? next : [...next, updated];
+    });
   }
+
   async setAddOnProfileArchived(
     cardId: string,
     profileId: string,
@@ -1568,9 +1601,80 @@ export class CardNestStore {
     await this.saveNewTransactionDraft(key, duplicate);
     return duplicate;
   }
-  async saveEmiPlan(plan: EmiPlan, installments: readonly EmiInstallment[]): Promise<void> {
+  async saveEmiPlan(
+    plan: EmiPlan,
+    installments: readonly EmiInstallment[],
+    review?: { purchase: CardTransaction; previousPlan?: EmiPlan },
+  ): Promise<void> {
     const result = await this.database.atomic(async (tx) => {
       const ledger = await this.readTransactionRows(tx);
+      const transaction = ledger.find((item) => item.id === plan.transactionId);
+      const [row] = await tx.query<{ payload: string }>(
+        'SELECT payload FROM emi_plans WHERE id=?',
+        [plan.id],
+      );
+      const expectedPlan = review?.previousPlan;
+      const previous = row ? (JSON.parse(row.payload) as EmiPlan) : null;
+      if (
+        !transaction ||
+        transaction.cardId !== plan.cardId ||
+        transaction.type !== 'PURCHASE' ||
+        (transaction.emiPlanId && transaction.emiPlanId !== plan.id) ||
+        (previous &&
+          (previous.cardId !== plan.cardId || previous.transactionId !== plan.transactionId))
+      )
+        throw new Error('This purchase no longer belongs to the selected EMI plan.');
+      if (expectedPlan && (!previous || JSON.stringify(previous) !== JSON.stringify(expectedPlan)))
+        throw new Error('The EMI plan changed. Reopen it before editing the schedule.');
+      if (
+        previous &&
+        (review || transaction.emiInstallmentNumber) &&
+        (previous.status === 'CANCELLED' || previous.status === 'COMPLETED')
+      )
+        throw new Error('This EMI schedule has already ended.');
+      if (previous && (transaction.emiInstallmentNumber || expectedPlan)) {
+        const [paid] = await tx.query<{ id: string }>(
+          'SELECT id FROM emi_installments WHERE emi_plan_id=? AND paid<>0 LIMIT 1',
+          [plan.id],
+        );
+        if (paid) throw new Error('A started EMI schedule cannot be moved.');
+      }
+      if (review) {
+        if (
+          transaction.id !== review.purchase.id ||
+          transaction.updatedAt !== review.purchase.updatedAt
+        )
+          throw new Error('The purchase changed. Open it again before saving an EMI plan.');
+        const [cardRow] = await tx.query<{ payload: string }>(
+          'SELECT payload FROM credit_cards WHERE id=?',
+          [plan.cardId],
+        );
+        const card = cardRow ? (JSON.parse(cardRow.payload) as CreditCard) : null;
+        if (!card || card.deletedAt || card.archived)
+          throw new Error('The card is no longer active.');
+        const purchaseDate =
+          plan.originalTransactionDate ?? (previous ? undefined : transaction.transactionDate);
+        const earliestStatement = purchaseDate
+          ? eligibleEmiCycles(purchaseDate, purchaseDate, card, 'THIS_STATEMENT', '')[0]
+              ?.statementDate
+          : previous?.startDate;
+        const currentSchedule = createEmiSchedule(plan, card);
+        if (
+          !earliestStatement ||
+          !installments.length ||
+          installments[0].statementDate < earliestStatement ||
+          currentSchedule.length !== installments.length ||
+          currentSchedule.some(
+            (item, index) =>
+              item.statementDate !== installments[index].statementDate ||
+              item.dueDate !== installments[index].dueDate ||
+              item.totalMinor !== installments[index].totalMinor,
+          )
+        )
+          throw new Error(
+            'Card billing dates changed. Open the editor and review the updated schedule.',
+          );
+      }
       // A rescheduled plan replaces, rather than duplicates, its future generated transactions.
       for (const existing of ledger.filter(
         (item) => item.emiPlanId === plan.id && item.id !== plan.transactionId,
@@ -1582,8 +1686,7 @@ export class CardNestStore {
         id: installment.id ?? crypto.randomUUID(),
         emiPlanId: plan.id,
       }));
-      const transaction = ledger.find((item) => item.id === plan.transactionId);
-      if (transaction && storedInstallments.length) {
+      if (storedInstallments.length) {
         const merchant = transaction.merchant?.replace(/ · EMI \d+\/\d+$/, '') || 'Purchase';
         const [firstInstallment, ...futureInstallments] = storedInstallments;
         await this.writeTransaction(tx, {
@@ -2150,21 +2253,41 @@ export class CardNestStore {
     await this.persistLoan(loan);
     this.loans.update((loans) => [loan, ...loans]);
   }
-  updateLoan(updated: LoanCommitment): void {
-    this.loans.update((loans) => loans.map((loan) => (loan.id === updated.id ? updated : loan)));
-    void this.persistLoan(updated);
+  async updateLoan(updated: LoanCommitment): Promise<void> {
+    await this.changeActiveLoan(updated.id, (stored) => ({
+      ...stored,
+      startDate: updated.startDate,
+      endDate: updated.endDate,
+    }));
   }
-  cancelLoan(loanId: string): void {
-    this.loans.update((loans) =>
-      loans.map((loan) => (loan.id === loanId ? { ...loan, status: 'CANCELLED' } : loan)),
-    );
-    const loan = this.loans().find((item) => item.id === loanId);
-    if (loan) void this.persistLoan(loan);
+
+  async cancelLoan(loanId: string): Promise<void> {
+    await this.changeActiveLoan(loanId, (stored) => ({ ...stored, status: 'CANCELLED' }));
   }
-  deleteCard(cardId: string): void {
+
+  private async changeActiveLoan(
+    loanId: string,
+    change: (stored: LoanCommitment) => LoanCommitment,
+  ): Promise<void> {
+    if (!this.database.ready()) throw new Error('Database is not ready.');
+    const updated = await this.database.atomic(async (tx) => {
+      const [row] = await tx.query<{ payload: string }>(
+        'SELECT payload FROM loan_commitments WHERE id=?',
+        [loanId],
+      );
+      const stored = row ? (JSON.parse(row.payload) as LoanCommitment) : null;
+      if (!stored || stored.status !== 'ACTIVE') throw new Error('This loan is no longer active.');
+      const next = change(stored);
+      await this.persistLoan(next, tx);
+      return next;
+    });
+    this.loans.update((loans) => loans.map((loan) => (loan.id === loanId ? updated : loan)));
+  }
+
+  async deleteCard(cardId: string): Promise<void> {
     const card = this.cards().find((item) => item.id === cardId);
     if (!card) return;
-    this.updateCard({
+    await this.updateCardAndWait({
       ...card,
       archived: true,
       deletedAt: new Date().toISOString(),
@@ -2865,18 +2988,23 @@ export class CardNestStore {
       }),
     );
   }
-  archiveCard(cardId: string): void {
+  async archiveCard(cardId: string): Promise<void> {
     const card = this.cards().find((item) => item.id === cardId);
     if (card) {
       const timestamp = new Date().toISOString();
-      this.updateCard({ ...card, archived: true, archivedAt: timestamp, updatedAt: timestamp });
+      await this.updateCardAndWait({
+        ...card,
+        archived: true,
+        archivedAt: timestamp,
+        updatedAt: timestamp,
+      });
     }
   }
 
-  restoreCard(cardId: string): void {
+  async restoreCard(cardId: string): Promise<void> {
     const card = this.cards().find((item) => item.id === cardId);
     if (card)
-      this.updateCard({
+      await this.updateCardAndWait({
         ...card,
         archived: false,
         archivedAt: undefined,
@@ -4366,9 +4494,11 @@ export class CardNestStore {
     );
   }
 
-  private async persistLoan(loan: LoanCommitment): Promise<void> {
-    if (!this.database.ready()) return;
-    await this.database.run(
+  private async persistLoan(
+    loan: LoanCommitment,
+    session: Pick<DatabaseSession, 'run'> = this.database,
+  ): Promise<void> {
+    await session.run(
       `INSERT INTO loan_commitments (id, status, payload, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
@@ -4436,7 +4566,11 @@ export class CardNestStore {
 
   private async persistCard(card: CreditCard): Promise<void> {
     if (!this.database.ready()) return;
-    await this.database.run(
+    await this.database.atomic((tx) => this.writeCard(tx, card));
+  }
+
+  private async writeCard(tx: DatabaseSession, card: CreditCard): Promise<void> {
+    await tx.run(
       `INSERT INTO credit_cards
        (id, nickname, issuer_name, last_digits, encrypted_full_number, network, payload, archived, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -4462,35 +4596,35 @@ export class CardNestStore {
         card.updatedAt,
       ],
     );
-    await this.database.run('DELETE FROM card_benefits WHERE card_id = ?', [card.id]);
+    await tx.run('DELETE FROM card_benefits WHERE card_id = ?', [card.id]);
     for (const benefit of card.benefits ?? []) {
-      await this.database.run(
+      await tx.run(
         `INSERT INTO card_benefits (id, card_id, name, note, updated_at)
          VALUES (?, ?, ?, ?, ?)`,
         [benefit.id, card.id, benefit.name, benefit.note ?? null, card.updatedAt],
       );
     }
-    await this.database.run('DELETE FROM card_important_links WHERE card_id = ?', [card.id]);
+    await tx.run('DELETE FROM card_important_links WHERE card_id = ?', [card.id]);
     for (const link of card.importantLinks ?? []) {
-      await this.database.run(
+      await tx.run(
         `INSERT INTO card_important_links (id, card_id, label, url, updated_at)
          VALUES (?, ?, ?, ?, ?)`,
         [link.id, card.id, link.label, link.url, card.updatedAt],
       );
     }
-    await this.database.run('DELETE FROM card_relationship_members WHERE card_id = ?', [card.id]);
+    await tx.run('DELETE FROM card_relationship_members WHERE card_id = ?', [card.id]);
     if (card.relationshipGroupId) {
-      await this.database.run(
+      await tx.run(
         `INSERT INTO card_relationship_groups (id, name, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
         [card.relationshipGroupId, card.relationshipGroupId, card.updatedAt],
       );
-      await this.database.run(
-        'INSERT INTO card_relationship_members (group_id, card_id) VALUES (?, ?)',
-        [card.relationshipGroupId, card.id],
-      );
+      await tx.run('INSERT INTO card_relationship_members (group_id, card_id) VALUES (?, ?)', [
+        card.relationshipGroupId,
+        card.id,
+      ]);
     }
-    await this.database.run(
+    await tx.run(
       `INSERT INTO card_secrets (card_id, encrypted_number, encrypted_cvv, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(card_id) DO UPDATE SET
@@ -4501,8 +4635,11 @@ export class CardNestStore {
     );
   }
 
-  private async findIncome(periodKey: string): Promise<MonthlyIncomeRecord | null> {
-    const rows = await this.database.query<MonthlyIncomeRecord & Record<string, unknown>>(
+  private async findIncome(
+    periodKey: string,
+    session: Pick<DatabaseSession, 'query'> = this.database,
+  ): Promise<MonthlyIncomeRecord | null> {
+    const rows = await session.query<MonthlyIncomeRecord & Record<string, unknown>>(
       `SELECT period_key AS periodKey,
               cycle_start_date AS cycleStartDate,
               cycle_end_date AS cycleEndDate,
@@ -4526,9 +4663,13 @@ export class CardNestStore {
     this.incomeHistory.set(rows);
   }
 
-  private async upsertPreference(key: string, value: string): Promise<void> {
+  private async upsertPreference(
+    key: string,
+    value: string,
+    session: Pick<DatabaseSession, 'run'> = this.database,
+  ): Promise<void> {
     if (!this.database.ready()) throw new Error('SQLite storage is unavailable.');
-    await this.database.run(
+    await session.run(
       `INSERT INTO app_preferences (key, encrypted_value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET encrypted_value = excluded.encrypted_value`,
       [key, value],

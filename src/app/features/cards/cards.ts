@@ -20,7 +20,7 @@ import {
   gracePeriodBreakdown,
   paymentDueDate,
   paymentWindowDays,
-  previousStatementDate,
+  latestStatementDateFor,
   statementDateFor,
   toIsoDate,
 } from '../../core/services/billing-cycle';
@@ -544,18 +544,15 @@ export class CardsPage {
     if (days <= 8) return 'soon';
     return 'comfortable';
   }
-  dueDaysLabel(days: number): string {
-    if (days < 0) return `${-days} ${-days === 1 ? 'day' : 'days'} overdue`;
-    if (days === 0) return 'Due today';
-    return `${days} ${days === 1 ? 'day' : 'days'} left`;
-  }
   /** Contextual chip for the active card-view filter (due countdown, grace days, or expiry). */
   filterChip(card: CreditCard): { label: string; tone: string } | null {
     if (card.archived) return null;
     const filter = this.cardFilter();
     if (filter === 'DUE') {
-      const days = daysBetween(new Date(), this.dueDate(card));
-      return { label: this.dueDaysLabel(days), tone: this.dueTone(days) };
+      const days = daysBetween(this.calendarDate(), this.dueDate(card));
+      return this.billIsDue(card)
+        ? { label: this.uiPreferences.dueLabel(days), tone: this.dueTone(days) }
+        : { label: 'No due', tone: 'comfortable' };
     }
     if (filter === 'GRACE') {
       const grace = this.grace(card);
@@ -593,21 +590,22 @@ export class CardsPage {
       ? `${String(card.expiryMonth).padStart(2, '0')}/${String(card.expiryYear).slice(-2)}`
       : 'Not set';
   }
+  private calendarDate(): Date {
+    return new Date(this.calendarClock.calendar().dateIso + 'T00:00:00');
+  }
   nextStatement(card: CreditCard): Date {
-    return statementDateFor(new Date(), card.statementDay);
+    return statementDateFor(this.calendarDate(), card.statementDay);
   }
   currentStatement(card: CreditCard): Date {
-    const nextStatement = this.nextStatement(card);
     return this.billIsDue(card)
-      ? previousStatementDate(nextStatement, card.statementDay)
-      : nextStatement;
+      ? latestStatementDateFor(this.calendarDate(), card.statementDay)
+      : this.nextStatement(card);
   }
   billIsDue(card: CreditCard): boolean {
     return this.dueAmount(card) > 0;
   }
   dueStatusLabel(card: CreditCard): string {
-    const today = new Date(this.calendarClock.calendar().dateIso + 'T12:00:00');
-    return this.uiPreferences.dueLabel(daysBetween(today, this.dueDate(card)));
+    return this.uiPreferences.dueLabel(daysBetween(this.calendarDate(), this.dueDate(card)));
   }
 
   dueDate(card: CreditCard): Date {
@@ -719,11 +717,25 @@ export class CardsPage {
   primaryCardExpiryPassed(card: CreditCard): boolean {
     return !!card.expiryMonth && !!card.expiryYear && !this.primaryExpiryCurrentOrLater(card);
   }
-  setAddOnCardsEnabled(card: CreditCard, event: Event): void {
+  @loadingOperation('Saving Add-On card preference…')
+  async setAddOnCardsEnabled(card: CreditCard, event: Event): Promise<void> {
     if (card.archived || card.deletedAt) return;
     const enabled = (event.target as HTMLInputElement).checked;
     const timestamp = new Date().toISOString();
-    this.store.updateCard({ ...card, addOnCardsEnabled: enabled, updatedAt: timestamp });
+    try {
+      await this.store.updateCardAndWait({
+        ...card,
+        addOnCardsEnabled: enabled,
+        updatedAt: timestamp,
+      });
+    } catch (error: unknown) {
+      (event.target as HTMLInputElement).checked = this.addOnCardsEnabled(card);
+      this.snackbar.show(
+        error instanceof Error ? error.message : 'Unable to update the card.',
+        'WARNING',
+      );
+      return;
+    }
     if (!enabled && this.editingAddOnCardId() === card.id) this.cancelAddOnProfileEdit();
   }
   addOnRelationship(profile: AddOnCardProfile): string {
@@ -773,7 +785,8 @@ export class CardsPage {
     this.addOnProfileNetwork.set('VISA');
     this.addOnProfileError.set(null);
   }
-  saveAddOnProfile(card: CreditCard): void {
+  @loadingOperation('Saving Add-On card…')
+  async saveAddOnProfile(card: CreditCard): Promise<void> {
     const name = this.addOnProfileName().trim();
     const enteredDigits = this.addOnProfileDigits().trim();
     const lastDigits = enteredDigits.replace(/\D/g, '');
@@ -829,13 +842,20 @@ export class CardsPage {
           createdAt: timestamp,
           updatedAt: timestamp,
         };
-    this.store.updateCard({
-      ...card,
-      addOnProfiles: existing
-        ? profiles.map((item) => (item.id === profile.id ? profile : item))
-        : [...profiles, profile],
-      updatedAt: timestamp,
-    });
+    try {
+      await this.store.updateCardAndWait({
+        ...card,
+        addOnProfiles: existing
+          ? profiles.map((item) => (item.id === profile.id ? profile : item))
+          : [...profiles, profile],
+        updatedAt: timestamp,
+      });
+    } catch (error: unknown) {
+      this.addOnProfileError.set(
+        error instanceof Error ? error.message : 'Unable to save the Add-On card.',
+      );
+      return;
+    }
     this.cancelAddOnProfileEdit();
     this.snackbar.show(existing ? 'Add-On profile updated.' : 'Add-On profile added.');
   }
@@ -1234,13 +1254,10 @@ export class CardsPage {
       createdAt: existing?.createdAt ?? timestamp,
       updatedAt: timestamp,
     };
-    if (linkedCard && linkedCard.relationshipGroupId !== relationshipGroupId) {
-      this.store.updateCard({
-        ...linkedCard,
-        relationshipGroupId,
-        updatedAt: timestamp,
-      });
-    }
+    const updatedLinkedCard =
+      linkedCard && linkedCard.relationshipGroupId !== relationshipGroupId
+        ? { ...linkedCard, relationshipGroupId, updatedAt: timestamp }
+        : undefined;
     const pendingRestore = this.pendingAddOnRestore();
     if (pendingRestore?.cardId === card.id) {
       if (!this.primaryExpiryCurrentOrLater(card)) {
@@ -1250,7 +1267,7 @@ export class CardsPage {
         return;
       }
       try {
-        await this.store.updateCardAndWait(card);
+        await this.store.updateCardAndWait(card, updatedLinkedCard);
       } catch (error: unknown) {
         this.formError.set(
           error instanceof Error ? error.message : 'Primary card expiry could not be saved.',
@@ -1267,8 +1284,12 @@ export class CardsPage {
       this.snackbar.show('Primary card expiry updated. Confirm Add-On restoration separately.');
       return;
     }
-    if (existing) this.store.updateCard(card);
-    else this.store.addCard(card);
+    try {
+      await this.store.updateCardAndWait(card, updatedLinkedCard);
+    } catch (error: unknown) {
+      this.formError.set(error instanceof Error ? error.message : 'The card could not be saved.');
+      return;
+    }
     this.snackbar.show(existing ? `${card.nickname} updated.` : `${card.nickname} added.`);
     this.selectedCardId.set(card.id);
     this.closeForm();
@@ -1374,10 +1395,19 @@ export class CardsPage {
     this.deleteCandidate.set(card);
     this.actionMenuId.set(null);
   }
-  confirmDelete(): void {
+  @loadingOperation('Deleting card…')
+  async confirmDelete(): Promise<void> {
     const card = this.deleteCandidate();
     if (!card) return;
-    this.store.deleteCard(card.id);
+    try {
+      await this.store.deleteCard(card.id);
+    } catch (error: unknown) {
+      this.snackbar.show(
+        error instanceof Error ? error.message : 'Unable to delete the card.',
+        'WARNING',
+      );
+      return;
+    }
     this.deleteCandidate.set(null);
     this.actionMenuId.set(null);
     this.selectedCardId.set(null);
@@ -1415,15 +1445,24 @@ export class CardsPage {
     this.archiveCandidate.set({ card, action: card.archived ? 'RESTORE' : 'ARCHIVE' });
     this.actionMenuId.set(null);
   }
-  confirmArchive(): void {
+  @loadingOperation('Updating card status…')
+  async confirmArchive(): Promise<void> {
     const candidate = this.archiveCandidate();
     if (!candidate) return;
-    if (candidate.action === 'RESTORE') {
-      this.store.restoreCard(candidate.card.id);
-      this.snackbar.show(`${candidate.card.nickname} restored.`);
-    } else {
-      this.store.archiveCard(candidate.card.id);
-      this.snackbar.show(`${candidate.card.nickname} archived.`, 'INFO');
+    try {
+      if (candidate.action === 'RESTORE') {
+        await this.store.restoreCard(candidate.card.id);
+        this.snackbar.show(`${candidate.card.nickname} restored.`);
+      } else {
+        await this.store.archiveCard(candidate.card.id);
+        this.snackbar.show(`${candidate.card.nickname} archived.`, 'INFO');
+      }
+    } catch (error: unknown) {
+      this.snackbar.show(
+        error instanceof Error ? error.message : 'Unable to update the card status.',
+        'WARNING',
+      );
+      return;
     }
     this.archiveCandidate.set(null);
   }

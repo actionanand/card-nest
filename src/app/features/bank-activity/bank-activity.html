@@ -120,7 +120,7 @@
                     : ''
                 }}</strong
               ><small
-                >{{ candidate.activityDate }} ·
+                >{{ candidate.activityDate | appDate }} ·
                 {{ candidate.direction === 'CREDIT' ? 'Credit' : 'Debit' }} · Reference
                 {{ maskedReference(candidate.reference) || 'unavailable' }}</small
               >
@@ -381,7 +381,7 @@
           <header>
             <strong>{{ evidenceAccount(candidate) }}</strong>
             <small
-              >{{ candidate.activityDate }} {{ candidate.activityTime || '' }} ·
+              >{{ candidate.activityDate | appDate }} {{ candidate.activityTime || '' }} ·
               {{ candidate.direction }} · {{ evidenceAmount(candidate) }}</small
             >
             <small>Ref {{ maskedReference(candidate.reference) || 'unavailable' }}</small>
@@ -437,7 +437,7 @@
                 <li>
                   <div>
                     <strong
-                      >{{ event.activityDate }} ·
+                      >{{ event.activityDate | appDate }} ·
                       {{ event.direction === 'CREDIT' ? 'Credit' : 'Debit' }}</strong
                     ><small
                       >{{
@@ -503,7 +503,7 @@
               <div class="bank-transaction-row">
                 <div>
                   <strong
-                    >{{ transfer.transferDate }} {{ transfer.transferTime || '' }} ·
+                    >{{ transfer.transferDate | appDate }} {{ transfer.transferTime || '' }} ·
                     {{
                       transfer.fromSourceId === profile.paymentSourceId ? 'DEBIT' : 'CREDIT'
                     }}</strong

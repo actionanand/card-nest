@@ -1,6 +1,5 @@
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
-import { indiaTodayIso } from '../../core/services/india-date';
-import { toIsoDate } from '../../core/services/billing-cycle';
+import { toIsoDate, transactionStatementDate } from '../../core/services/billing-cycle';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
 import { suggestCategory } from '../../core/services/category-matcher';
 import {
@@ -11,6 +10,7 @@ import {
   DestroyRef,
   ElementRef,
   inject,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
@@ -69,10 +69,6 @@ import { ExportDialog, TransactionExportChoice } from '../../shared/export-dialo
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
 import { ExportFormat } from '../../core/models/export';
 import { createEmiSchedule, eligibleEmiCycles, EmiStartMode } from '../../core/services/emi';
-import {
-  excludesStatementDayTransactions,
-  isTransactionIncludedInStatement,
-} from '../../core/services/billing-cycle';
 import { AppDatePipe, DateFormatService } from '../../core/services/date-format.service';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { AppDatePicker } from '../../shared/app-date-picker';
@@ -820,7 +816,7 @@ export class TransactionsPage {
     parts: new FormArray([this.createSplitPart(), this.createSplitPart()]),
   });
   private readonly emiFormChanges = toSignal(this.emiForm.valueChanges);
-  readonly emiToday = signal(indiaTodayIso());
+  readonly emiToday = this.calendarClock.indiaDate.asReadonly();
   readonly emiCycles = computed(() => {
     this.emiFormChanges();
     const transaction = this.detailTransaction();
@@ -891,6 +887,28 @@ export class TransactionsPage {
     const totalMinor = schedule.reduce((sum, item) => sum + item.totalMinor, 0);
     return { plan, schedule, totalMinor, interestMinor: totalMinor - plan.convertedAmountMinor };
   });
+  private readonly visibleEmiDates = computed(
+    () =>
+      this.emiPreview()
+        ?.schedule.map(({ statementDate, dueDate }) => statementDate + '/' + dueDate)
+        .join(',') ?? '',
+  );
+  private readonly reviewedEmiDates = linkedSignal({
+    source: () => {
+      this.emiFormChanges();
+      const { startMode, customStart, statement, months } = this.emiForm.getRawValue();
+      return JSON.stringify([
+        this.detailTransactionId(),
+        startMode,
+        customStart,
+        statement,
+        months,
+      ]);
+    },
+    computation: () => untracked(this.visibleEmiDates),
+  });
+  readonly emiNeedsDateReview = computed(() => this.visibleEmiDates() !== this.reviewedEmiDates());
+
   private readonly formChanges = toSignal(this.form.valueChanges);
   readonly taxBreakdown = computed(() => {
     this.formChanges();
@@ -2492,7 +2510,7 @@ export class TransactionsPage {
 
   openEmi(transaction: CardTransaction): void {
     if (!this.canConvertToEmi(transaction)) return;
-    this.emiToday.set(indiaTodayIso());
+    this.calendarClock.refresh();
     this.emiForm.reset({
       kind: 'NO_COST',
       months: 3,
@@ -2503,6 +2521,7 @@ export class TransactionsPage {
       notes: '',
       forFriendsOrRelatives: false,
     });
+    this.reviewedEmiDates.set(this.visibleEmiDates());
     this.showEmiForm.set(true);
   }
 
@@ -2511,13 +2530,18 @@ export class TransactionsPage {
     if (this.saving()) return;
     this.emiForm.markAllAsTouched();
     if (this.emiForm.invalid) return;
+    this.calendarClock.refresh();
     const preview = this.emiPreview();
     if (!preview || preview.plan.transactionId !== transaction.id) return;
+    if (this.emiNeedsDateReview()) {
+      this.reviewedEmiDates.set(this.visibleEmiDates());
+      return;
+    }
     const plan = { ...preview.plan, id: crypto.randomUUID() };
     this.saving.set(true);
     let refreshWarning: string | null = null;
     try {
-      await this.store.saveEmiPlan(plan, preview.schedule);
+      await this.store.saveEmiPlan(plan, preview.schedule, { purchase: transaction });
     } catch (error: unknown) {
       if (error instanceof CommittedSaveRefreshError) refreshWarning = error.message;
       else {
@@ -3355,19 +3379,13 @@ export class TransactionsPage {
   private statementMonthFor(transaction: CardTransaction): string | null {
     const card = this.store.cards().find((item) => item.id === transaction.cardId);
     if (!card) return null;
-    const date = new Date(`${transaction.transactionDate}T12:00:00`);
-    const statementFor = (year: number, month: number) =>
-      new Date(year, month, Math.min(card.statementDay, new Date(year, month + 1, 0).getDate()));
-    const currentStatement = statementFor(date.getFullYear(), date.getMonth());
-    const belongsToCurrentStatement = isTransactionIncludedInStatement(
-      transaction.transactionDate,
-      currentStatement,
-      card,
-    );
-    const statementEnd = belongsToCurrentStatement
-      ? currentStatement
-      : statementFor(date.getFullYear(), date.getMonth() + 1);
-    return `${statementEnd.getFullYear()}-${String(statementEnd.getMonth() + 1).padStart(2, '0')}`;
+    return toIsoDate(
+      transactionStatementDate(
+        transaction.transactionDate,
+        card,
+        this.store.installmentStatementDate(transaction),
+      ),
+    ).slice(0, 7);
   }
 
   private periodForMode(
@@ -3383,35 +3401,12 @@ export class TransactionsPage {
     }
     const selectedCard = this.store.cards().find((card) => card.id === this.sourceFilter());
     if (grouping === 'STATEMENT' && selectedCard) {
-      const statementFor = (year: number, month: number) =>
-        new Date(
-          year,
-          month,
-          Math.min(selectedCard.statementDay, new Date(year, month + 1, 0).getDate()),
-        );
-      const currentStatement = statementFor(date.getFullYear(), date.getMonth());
-      const closesBeforeStatementDay = excludesStatementDayTransactions(selectedCard);
-      const belongsToCurrentStatement = isTransactionIncludedInStatement(
+      const end = transactionStatementDate(
         transaction.transactionDate,
-        currentStatement,
         selectedCard,
+        this.store.installmentStatementDate(transaction),
       );
-      let start: Date;
-      let end: Date;
-      if (belongsToCurrentStatement) {
-        const previousStatement = statementFor(date.getFullYear(), date.getMonth() - 1);
-        start = new Date(previousStatement);
-        if (!closesBeforeStatementDay) start.setDate(start.getDate() + 1);
-        end = currentStatement;
-      } else {
-        start = new Date(currentStatement);
-        if (!closesBeforeStatementDay) start.setDate(start.getDate() + 1);
-        end = statementFor(date.getFullYear(), date.getMonth() + 1);
-      }
-      return {
-        key: start.toISOString().slice(0, 10),
-        label: this.dates.format(end),
-      };
+      return { key: toIsoDate(end), label: this.dates.format(end) };
     }
     const startDay = this.store.budgetCycleStartDay();
     const start = new Date(date.getFullYear(), date.getMonth(), startDay);

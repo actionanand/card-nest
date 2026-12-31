@@ -1,3 +1,5 @@
+import { UiPreferencesService } from '../../core/services/ui-preferences.service';
+import { DeviceCalendarClock } from '../../core/services/device-date';
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
@@ -8,8 +10,7 @@ import {
   gracePeriodEndDate,
   gracePeriodBreakdown,
   paymentDueDate,
-  previousStatementDate,
-  statementDateFor,
+  latestStatementDateFor,
 } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { DateFormatService } from '../../core/services/date-format.service';
@@ -65,6 +66,8 @@ export class RemindersPage {
   readonly notifications = inject(NotificationService);
   private readonly snackbar = inject(SnackbarService);
   private readonly dates = inject(DateFormatService);
+  private readonly preferences = inject(UiPreferencesService);
+  private readonly calendar = inject(DeviceCalendarClock);
   private readonly cardExpiry = inject(CardExpiryService);
   readonly filter = signal<ReminderFilter>('DUE');
   readonly filterOptions: readonly AppSelectOption[] = [
@@ -286,13 +289,6 @@ export class RemindersPage {
     return 'comfortable';
   }
 
-  timingLabel(item: PaymentReminder): string {
-    if (item.days < 0)
-      return `${Math.abs(item.days)} ${Math.abs(item.days) === 1 ? 'day' : 'days'} overdue`;
-    if (item.days === 0) return 'Due today';
-    return `${item.days} ${item.days === 1 ? 'day' : 'days'} left`;
-  }
-
   reminderTitle(item: PaymentReminder): string {
     return item.card.nickname;
   }
@@ -360,7 +356,7 @@ export class RemindersPage {
       return `${this.money(Math.abs(item.outstanding), item.card.currencyCode)} extra`;
     }
     if (item.amount <= 0) return 'No due';
-    return this.timingLabel(item);
+    return this.preferences.dueLabel(item.days);
   }
 
   pillTone(item: PaymentReminder): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
@@ -552,12 +548,8 @@ export class RemindersPage {
   }
 
   private toReminder(card: CreditCard): PaymentReminder {
-    const now = new Date();
-    const nextStatement = statementDateFor(now, card.statementDay);
-    const latestStatement =
-      nextStatement.getTime() > now.getTime()
-        ? previousStatementDate(nextStatement, card.statementDay)
-        : nextStatement;
+    const now = new Date(this.calendar.calendar().dateIso + 'T00:00:00');
+    const latestStatement = latestStatementDateFor(now, card.statementDay);
     const due = paymentDueDate(latestStatement, card);
     const expiry =
       card.expiryMonth && card.expiryYear
@@ -570,7 +562,7 @@ export class RemindersPage {
       card,
       due,
       days: daysBetween(now, due),
-      amount: this.store.cardDueAmount(card.id, now),
+      amount: this.store.cardDueAmount(card.id),
       outstanding: this.store.cardOutstanding(card.id),
       grace: grace.totalDays,
       graceStatementDays: grace.statementDays,

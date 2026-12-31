@@ -8,7 +8,7 @@ import { ConfirmationDialog } from '../../../shared/confirmation-dialog';
 import { AppIcon } from '../../../shared/app-icon';
 import { AppSelectOption, AppSelectPicker } from '../../../shared/app-select-picker';
 import { SnackbarService } from '../../../core/services/snackbar.service';
-import { DateFormatService } from '../../../core/services/date-format.service';
+import { AppDatePipe, DateFormatService } from '../../../core/services/date-format.service';
 import {
   calendarDayDifference,
   currentLocalCalendar,
@@ -27,6 +27,7 @@ import {
 @Component({
   selector: 'app-parking-memo',
   imports: [
+    AppDatePipe,
     AppDatePicker,
     ReactiveFormsModule,
     DecimalPipe,

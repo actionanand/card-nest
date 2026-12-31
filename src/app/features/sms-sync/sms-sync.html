@@ -710,7 +710,7 @@
         </div>
       </dialog>
     }
-    @if (!reviewSuspended() ? selected() : null; as candidate) {
+    @if (reviewAvailable() ? selected() : null; as candidate) {
       <dialog
         #reviewDialog
         class="panel review-dialog"
@@ -737,6 +737,17 @@
         </header>
         @if (error() || sync.error()) {
           <p class="feedback" role="alert">{{ error() || sync.error() }}</p>
+        }
+        @if (invalidatedReviewFields().length) {
+          <div class="review-notice">
+            <p role="alert">
+              One or more selected accounts or records changed and were cleared. Check the
+              selections before continuing.
+            </p>
+            <button type="button" class="btn" (click)="acceptChangedReviewTargets()">
+              Confirm selections
+            </button>
+          </div>
         }
         @if (candidate.item; as item) {
           @if (candidate.state === 'MATCHED_EXISTING' || candidate.state === 'IMPORTED') {
@@ -1658,7 +1669,8 @@
               <dd>{{ item.confidence || 'Verify manually' }}</dd>
               <dt>Statement / due dates</dt>
               <dd>
-                {{ item.statementDate || 'Not provided' }} / {{ item.dueDate || 'Not provided' }}
+                {{ item.statementDate ? (item.statementDate | appDate) : 'Not provided' }} /\n
+                {{ item.dueDate ? (item.dueDate | appDate) : 'Not provided' }}
               </dd>
               <dt>Reference</dt>
               <dd>{{ item.reference || 'Not provided' }}</dd>

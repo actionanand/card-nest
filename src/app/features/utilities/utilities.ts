@@ -12,7 +12,7 @@ import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker
 import { AppIcon } from '../../shared/app-icon';
 import { parseMoneyToMinor, formatMoney } from '../../core/services/money';
 import { IndiaTodayClock } from '../../core/services/india-date';
-import { AppDatePipe } from '../../core/services/date-format.service';
+import { AppDatePipe, DateFormatService } from '../../core/services/date-format.service';
 import { SnackbarService } from '../../core/services/snackbar.service';
 import { WhatsAppAppChooser } from '../../shared/whatsapp-app-chooser';
 import { WhatsAppPackage, WhatsAppService } from './whatsapp.service';
@@ -63,6 +63,7 @@ type UtilitySection = 'MOBILE' | 'GAS' | 'ELECTRICITY' | 'BROADBAND' | 'TV';
 })
 export class UtilitiesPage {
   readonly foregroundWork = inject(LoadingService);
+  private readonly dates = inject(DateFormatService);
   readonly utilities = inject(UtilitiesService);
   private readonly whatsApp = inject(WhatsAppService);
   private readonly snackbar = inject(SnackbarService);
@@ -510,7 +511,7 @@ export class UtilitiesPage {
       id: recharge.id,
       kind: 'RECHARGE',
       title: 'Delete recharge record?',
-      message: `Remove the recharge starting ${recharge.startDate} from saved history?`,
+      message: `Remove the recharge starting ${this.dates.format(recharge.startDate)} from saved history?`,
     });
   }
 
@@ -689,7 +690,7 @@ export class UtilitiesPage {
       id: event.id,
       kind: 'LPG',
       title: 'Delete cylinder event?',
-      message: `Remove the cylinder event on ${event.eventDate} from Utilities history?`,
+      message: `Remove the cylinder event on ${this.dates.format(event.eventDate)} from Utilities history?`,
     });
   }
 
@@ -1252,7 +1253,7 @@ export class UtilitiesPage {
       id: recharge.id,
       kind: 'TV_RECHARGE',
       title: 'Delete TV recharge?',
-      message: `Delete the ${recharge.startDate} to ${recharge.endDate} recharge from ${profile.displayName}? Only the informational TV tracker record is deleted; no financial transaction is changed.`,
+      message: `Delete the ${this.dates.format(recharge.startDate)} to ${recharge.endDate} recharge from ${profile.displayName}? Only the informational TV tracker record is deleted; no financial transaction is changed.`,
       confirmLabel: 'Delete recharge',
     });
   }

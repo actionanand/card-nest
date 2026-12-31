@@ -1635,10 +1635,29 @@
           }
           @if (emiPreview(); as preview) {
             @let first = preview.schedule[0];
+            @if (emiNeedsDateReview()) {
+              <p role="status">
+                The billing dates changed. Review the updated schedule before saving.
+              </p>
+            }
             <dl class="emi-preview">
               <div>
                 <dt>Purchase principal</dt>
                 <dd>{{ money(preview.plan.convertedAmountMinor, transaction.currencyCode) }}</dd>
+              </div>
+              <div>
+                <dt>EMI type</dt>
+                <dd>
+                  {{
+                    emiForm.controls.kind.value === 'NO_COST'
+                      ? 'No-cost'
+                      : emiForm.controls.kind.value === 'STANDARD'
+                        ? 'Standard'
+                        : emiForm.controls.kind.value === 'LOW_INTEREST'
+                          ? 'Low interest'
+                          : 'Custom'
+                  }}
+                </dd>
               </div>
               <div>
                 <dt>Tenure</dt>
@@ -1649,7 +1668,7 @@
                 <dd>{{ first.statementDate | appDate }}</dd>
               </div>
               <div>
-                <dt>First payment due</dt>
+                <dt>First installment due</dt>
                 <dd>{{ first.dueDate | appDate }} · {{ emiMonthLabel(first.dueDate) }}</dd>
               </div>
               <div>
@@ -1669,7 +1688,7 @@
                 <dd>{{ money(preview.totalMinor, transaction.currencyCode) }}</dd>
               </div>
               <div>
-                <dt>Last payment due</dt>
+                <dt>Last installment due</dt>
                 <dd>{{ preview.schedule[preview.schedule.length - 1].dueDate | appDate }}</dd>
               </div>
             </dl>
@@ -1700,7 +1719,7 @@
           <div class="form-actions">
             <button class="btn" type="button" (click)="showEmiForm.set(false)">Cancel</button>
             <button class="btn btn-primary" type="submit" [disabled]="saving() || !emiPreview()">
-              Create EMI plan
+              {{ emiNeedsDateReview() ? 'Confirm updated dates' : 'Create EMI plan' }}
             </button>
           </div>
         </form>

@@ -33,7 +33,11 @@ import { AppIcon } from '../../shared/app-icon';
 import { SnackbarService } from '../../core/services/snackbar.service';
 import { ExportService } from '../../core/services/export.service';
 import { ConfirmationDialog } from '../../shared/confirmation-dialog';
-import { AppDateFormat, DateFormatService } from '../../core/services/date-format.service';
+import {
+  AppDateFormat,
+  AppDatePipe,
+  DateFormatService,
+} from '../../core/services/date-format.service';
 import { APP_VERSION } from '../../core/app-version';
 import { Capacitor } from '@capacitor/core';
 import { PaymentSourcePicker } from '../../shared/payment-source-picker';
@@ -55,6 +59,7 @@ type ProtectedDataAction = 'DELETE_ALL' | 'RETENTION';
 @Component({
   selector: 'app-settings-page',
   imports: [
+    AppDatePipe,
     ReactiveFormsModule,
     AppIcon,
     ConfirmationDialog,
@@ -264,7 +269,8 @@ export class SettingsPage {
       ? this.money(source.balanceMinor ?? 0)
       : 'Not set';
   }
-  toggleBankTracking(event: Event): void {
+  @loadingOperation('Saving bank tracking…')
+  async toggleBankTracking(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const enabled = input.checked;
     input.checked = bankTrackingEnabled(this.store.bankCashTracking());
@@ -273,7 +279,7 @@ export class SettingsPage {
       this.bankTrackingConfirmationOpen.set(true);
       return;
     }
-    void this.store
+    await this.store
       .disableBankTracking()
       .then(() =>
         this.snackbar.show(
@@ -288,7 +294,8 @@ export class SettingsPage {
       queryParams: { initializeBankTracking: '1' },
     });
   }
-  toggleCashTracking(event: Event): void {
+  @loadingOperation('Saving cash tracking…')
+  async toggleCashTracking(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const enabled = input.checked;
     input.checked = cashTrackingEnabled(this.store.bankCashTracking());
@@ -298,7 +305,7 @@ export class SettingsPage {
       this.cashTrackingSetupOpen.set(true);
       return;
     }
-    void this.store
+    await this.store
       .disableCashTracking()
       .then(() => this.snackbar.show('Cash balance tracking turned off. Saved history kept.'))
       .catch(() => this.snackbar.show('Tracking could not be updated. Please retry.', 'WARNING'));
@@ -325,13 +332,14 @@ export class SettingsPage {
       this.trackingSaving.set(false);
     }
   }
-  toggleCardSettlementFunding(event: Event): void {
+  @loadingOperation('Saving card settlement preference…')
+  async toggleCardSettlementFunding(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const enabled = input.checked;
     input.checked =
       bankTrackingEnabled(this.store.bankCashTracking()) &&
       this.store.bankCashTracking().askCardSettlementFunding;
-    void this.store
+    await this.store
       .setCardSettlementFunding(enabled)
       .catch((error: unknown) =>
         this.snackbar.show(
@@ -493,62 +501,95 @@ export class SettingsPage {
   @loadingOperation('Updating budget cycle…')
   async updateCycleDay(event: Event): Promise<void> {
     const value = Number((event.target as HTMLInputElement).value);
-    await this.store.setBudgetCycleStartDay(value);
-    this.preferenceMessage.set(
-      `Budget cycle updated. Current income period: ${this.store.currentIncomePeriodLabel()}.`,
+    await this.savePreference(
+      () => this.store.setBudgetCycleStartDay(value),
+      () =>
+        `Budget cycle updated. Current income period: ${this.store.currentIncomePeriodLabel()}.`,
     );
   }
 
+  @loadingOperation('Saving EMI preference…')
   async updateEmiMinimum(event: Event): Promise<void> {
     const amount = parseMoneyToMinor((event.target as HTMLInputElement).value);
     if (amount === null || amount <= 0) {
       this.preferenceMessage.set('Enter a valid minimum amount for EMI conversion.');
       return;
     }
-    await this.store.setEmiMinimum(amount);
-    this.preferenceMessage.set('Minimum amount for EMI conversion updated.');
+    await this.savePreference(
+      () => this.store.setEmiMinimum(amount),
+      () => 'Minimum amount for EMI conversion updated.',
+    );
   }
 
+  @loadingOperation('Saving highlight preference…')
   async updateSpendHighlightThreshold(event: Event): Promise<void> {
     const amount = parseMoneyToMinor((event.target as HTMLInputElement).value);
     if (amount === null || amount <= 0) {
       this.preferenceMessage.set('Enter a valid minimum amount to highlight transactions.');
       return;
     }
-    await this.store.setSpendHighlightThreshold(amount);
-    this.preferenceMessage.set('Minimum amount to highlight transactions updated.');
-  }
-
-  async updateProfileTitle(value: string): Promise<void> {
-    await this.store.setProfileTitle(value);
-  }
-
-  async updateProfileName(event: Event): Promise<void> {
-    await this.store.setProfileName((event.target as HTMLInputElement).value);
-    this.preferenceMessage.set(
-      this.store.profileName() ? 'Greeting name saved.' : 'Greeting name removed.',
+    await this.savePreference(
+      () => this.store.setSpendHighlightThreshold(amount),
+      () => 'Minimum amount to highlight transactions updated.',
     );
   }
 
-  async updateDisplayCountry(countryCode: string): Promise<void> {
-    await this.store.setDisplayCountry(countryCode);
-    this.preferenceMessage.set('Country and display currency updated.');
+  @loadingOperation('Saving profile…')
+  async updateProfileTitle(value: string): Promise<void> {
+    await this.savePreference(() => this.store.setProfileTitle(value));
   }
 
+  @loadingOperation('Saving profile…')
+  async updateProfileName(event: Event): Promise<void> {
+    const name = (event.target as HTMLInputElement).value;
+    await this.savePreference(
+      () => this.store.setProfileName(name),
+      () => (this.store.profileName() ? 'Greeting name saved.' : 'Greeting name removed.'),
+    );
+  }
+
+  @loadingOperation('Saving display preferences…')
+  async updateDisplayCountry(countryCode: string): Promise<void> {
+    await this.savePreference(
+      () => this.store.setDisplayCountry(countryCode),
+      () => 'Country and display currency updated.',
+    );
+  }
+
+  @loadingOperation('Saving display preferences…')
   async updateDisplayCurrency(currencyCode: string): Promise<void> {
-    await this.store.setDisplayCurrency(currencyCode);
-    this.preferenceMessage.set('Display currency updated.');
+    await this.savePreference(
+      () => this.store.setDisplayCurrency(currencyCode),
+      () => 'Display currency updated.',
+    );
   }
 
   @loadingOperation('Saving date format…')
   async updateDateFormat(value: string): Promise<void> {
-    await this.dateFormats.setFormat(value as AppDateFormat);
-    this.preferenceMessage.set('Date format updated.');
+    await this.savePreference(
+      () => this.dateFormats.setFormat(value as AppDateFormat),
+      () => 'Date format updated.',
+    );
   }
 
+  @loadingOperation('Saving transaction source…')
   async updateFlashSource(sourceId: string): Promise<void> {
-    await this.store.setFlashTransactionSource(sourceId);
-    this.preferenceMessage.set('Flash transaction source updated.');
+    await this.savePreference(
+      () => this.store.setFlashTransactionSource(sourceId),
+      () => 'Flash transaction source updated.',
+    );
+  }
+
+  private async savePreference(write: () => Promise<void>, message?: () => string): Promise<void> {
+    this.preferenceMessage.set('');
+    try {
+      await write();
+      if (message) this.preferenceMessage.set(message());
+    } catch (error: unknown) {
+      this.preferenceMessage.set(
+        error instanceof Error ? error.message : 'The preference could not be saved.',
+      );
+    }
   }
 
   async toggleIndianUtilities(event: Event): Promise<void> {

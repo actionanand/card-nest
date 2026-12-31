@@ -448,7 +448,8 @@
                         {{ activity.currencyCode }}</strong
                       >
                       <p>
-                        {{ activity.merchant }} · {{ activity.method }} · {{ activity.date }}
+                        {{ activity.merchant }} · {{ activity.method }} ·
+                        {{ activity.date | appDate }}
                         {{ activity.time }}
                       </p>
                     </div>

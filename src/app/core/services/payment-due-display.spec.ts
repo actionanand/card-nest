@@ -6,7 +6,7 @@ describe('Payment due display', () => {
     [0, 'Due today', 'Due today'],
     [1, '1 day left', 'Due tomorrow'],
     [7, '7 days left', 'Due in 7 days'],
-    [-1, '1 day overdue', 'Overdue by 1 day'],
+    [-1, '1 day overdue', 'Due yesterday'],
     [-2, '2 days overdue', 'Overdue by 2 days'],
   ] as const)('formats %d calendar days', (days, normal, relative) => {
     expect(paymentDueLabel(days, 'DAYS_LEFT')).toBe(normal);

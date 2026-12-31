@@ -5,8 +5,7 @@ import { CreditCard, LoanCommitment } from '../../core/models/domain';
 import {
   daysBetween,
   paymentDueDate,
-  previousStatementDate,
-  statementDateFor,
+  latestStatementDateFor,
   toIsoDate,
 } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
@@ -82,12 +81,7 @@ export class PayablesPage {
   }
   private cardStatementDueDate(card: CreditCard): string {
     const reference = new Date(this.clock.indiaDate() + 'T12:00:00');
-    const nextStatement = statementDateFor(reference, card.statementDay);
-    const latestStatement =
-      nextStatement.getTime() > reference.getTime()
-        ? previousStatementDate(nextStatement, card.statementDay)
-        : nextStatement;
-    return toIsoDate(paymentDueDate(latestStatement, card));
+    return toIsoDate(paymentDueDate(latestStatementDateFor(reference, card.statementDay), card));
   }
   private upcomingLoanPayable(loan: LoanCommitment): LoanPayable | null {
     const today = new Date(this.clock.indiaDate() + 'T12:00:00');

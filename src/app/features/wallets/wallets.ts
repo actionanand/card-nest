@@ -13,7 +13,7 @@ import {
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { formatMoney, parseMoneyToMinor } from '../../core/services/money';
 import { indiaTodayIso } from '../../core/services/india-date';
-import { AppDatePipe } from '../../core/services/date-format.service';
+import { AppDatePipe, DateFormatService } from '../../core/services/date-format.service';
 import { AppIcon } from '../../shared/app-icon';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { ProfileModal } from '../../shared/profile-modal';
@@ -71,6 +71,7 @@ function daysInMonth(year: number, month: number): number {
 })
 export class WalletsPage {
   readonly foregroundWork = inject(LoadingService);
+  private readonly dates = inject(DateFormatService);
   readonly store = inject(CardNestStore);
   readonly wallets = inject(ConsumerWalletService);
   private readonly route = inject(ActivatedRoute);
@@ -1086,7 +1087,7 @@ export class WalletsPage {
     if (!matching.length) return [];
     return matching.map((transaction) => ({
       value: transaction.id,
-      label: `${transaction.merchant || 'Bank credit'} · ${transaction.transactionDate}`,
+      label: `${transaction.merchant || 'Bank credit'} · ${this.dates.format(transaction.transactionDate)}`,
       detail: `${this.money(transaction.amountMinor)}${transaction.reference ? ` · Ref ${transaction.reference}` : ''}`,
     }));
   }
@@ -1110,6 +1111,7 @@ export class WalletsPage {
     } as const;
   }
 
+  @loadingOperation('Checking wallet return…')
   async previewReturnToBank(): Promise<void> {
     const walletId = this.returnWalletId();
     if (!walletId || !this.wallets.enabled() || this.saving()) return;

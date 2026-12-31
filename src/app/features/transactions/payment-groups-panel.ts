@@ -1,3 +1,4 @@
+import { AppDatePipe } from '../../core/services/date-format.service';
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import {
   Component,
@@ -46,6 +47,7 @@ function calendarDayOrdinal(value: string): number | null {
 @Component({
   selector: 'app-payment-groups-panel',
   imports: [
+    AppDatePipe,
     ReactiveFormsModule,
     AppSelectPicker,
     PaymentBreakdown,
@@ -132,7 +134,7 @@ function calendarDayOrdinal(value: string): number | null {
                     />
                     <span
                       >{{ entry.kind === 'WALLET' ? 'Wallet purchase' : entry.label }} ·
-                      {{ entry.date }}<br />{{ entry.source }} ·
+                      {{ entry.date | appDate }}<br />{{ entry.source }} ·
                       {{ money(entry.amountMinor) }}
                       @if (dateSpanError(entry); as warning) {
                         <small class="member-warning">{{ warning }}</small>

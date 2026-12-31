@@ -686,7 +686,8 @@
                       required
                   /></label>
                   <p class="form-note">
-                    Last active date: {{ rechargeEndDatePreview() }}. The end date is inclusive.
+                    Last active date: {{ rechargeEndDatePreview() | appDate }}. The end date is
+                    inclusive.
                   </p>
                 } @else {
                   <app-date-picker label="Last active date" formControlName="endDate" required />
@@ -723,7 +724,8 @@
                   <div>
                     <strong>{{ planTypeLabel(plan.planType) }}</strong
                     ><small
-                      >{{ plan.startDate }} – {{ plan.endDate }} · {{ planPeriodText(plan) }}</small
+                      >{{ plan.startDate | appDate }} – {{ plan.endDate | appDate }} ·
+                      {{ planPeriodText(plan) }}</small
                     >
                     @if (plan.amountMinor !== undefined) {
                       <small>{{ money(plan.amountMinor) }}</small>
@@ -751,7 +753,8 @@
                   <div>
                     <strong>{{ planTypeLabel(plan.planType) }}</strong>
                     <small
-                      >{{ plan.startDate }} – {{ plan.endDate }} · {{ planPeriodText(plan) }}</small
+                      >{{ plan.startDate | appDate }} – {{ plan.endDate | appDate }} ·
+                      {{ planPeriodText(plan) }}</small
                     >
                     @if (plan.amountMinor !== undefined) {
                       <small>{{ money(plan.amountMinor) }}</small>
@@ -974,7 +977,7 @@
               <div>
                 <span>Estimated refill check</span><strong>{{ lpgCheckLabel(profile) }}</strong>
                 @if (utilities.lpgSummary(profile, today).estimatedCheckDate; as checkDate) {
-                  <small>{{ checkDate }}</small>
+                  <small>{{ checkDate | appDate }}</small>
                 }
               </div>
               <div>
@@ -1181,7 +1184,7 @@
             <li>
               <div>
                 <strong>{{ planTypeLabel(plan.planType) }}</strong>
-                <small>{{ plan.startDate }} – {{ plan.endDate }}</small>
+                <small>{{ plan.startDate | appDate }} – {{ plan.endDate | appDate }}</small>
                 <small>{{ planStatus(plan) }} · {{ planPeriodText(plan) }}</small>
                 @if (plan.amountMinor !== undefined) {
                   <small>{{ money(plan.amountMinor) }}</small>

@@ -1,8 +1,9 @@
+import { DateFormatService } from './date-format.service';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { inject, Service, signal } from '@angular/core';
 import { CreditCard } from '../models/domain';
-import { paymentDueDate, previousStatementDate, statementDateFor } from './billing-cycle';
+import { latestStatementDateFor, paymentDueDate } from './billing-cycle';
 import { formatMoney } from './money';
 import { SqliteDatabase } from '../data/sqlite-database';
 import { CardExpiryService } from './card-expiry.service';
@@ -355,20 +356,18 @@ export class NotificationService {
     await this.reschedule(cards, this.lastOutstandingFor);
   }
 
+  private readonly dates = inject(DateFormatService);
+
   private targetsForCard(
     card: CreditCard,
     outstandingMinor: number,
     now: Date,
   ): readonly ReminderTarget[] {
-    const nextStatement = statementDateFor(now, card.statementDay);
-    const statement =
-      outstandingMinor > 0 && nextStatement.getTime() > now.getTime()
-        ? previousStatementDate(nextStatement, card.statementDay)
-        : nextStatement;
+    const statement = latestStatementDateFor(now, card.statementDay);
     const due = paymentDueDate(statement, card);
     const cardLabel = `${card.nickname} ${card.lastDigits}`;
     const amount = formatMoney(Math.max(0, outstandingMinor), card.currencyCode);
-    const dueDisplay = due.toLocaleDateString('en-IN', { day: 'numeric', month: 'long' });
+    const dueDisplay = this.dates.format(due);
     const baseId = this.baseId(card.id);
     const paymentOffsets = paymentReminderOffsets(this.reminderDaysBefore());
     const paymentTargets =
@@ -402,7 +401,7 @@ export class NotificationService {
       targets.push({
         id: baseId + 6,
         title: this.countdownTitle('Annual fee due', daysUntilFee),
-        body: `${formatMoney(card.annualFee.amountMinor, card.currencyCode)} annual fee is due for ${cardLabel} on ${annualFeeDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })}.`,
+        body: `${formatMoney(card.annualFee.amountMinor, card.currencyCode)} annual fee is due for ${cardLabel} on ${this.dates.format(annualFeeDate)}.`,
         at,
         eventDate: annualFeeDate,
         cardId: card.id,
@@ -429,11 +428,7 @@ export class NotificationService {
       }
       if (expires <= now) {
         const expiredReminder = expiredCardReminderDate(expires, now);
-        const expiryLabel = expires.toLocaleDateString('en-US', {
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric',
-        });
+        const expiryLabel = this.dates.format(expires);
         targets.push({
           id: baseId + 8,
           title: 'Card expired',

@@ -33,7 +33,13 @@ export function eligibleEmiCycles(
 ): readonly EmiBillingCycle[] {
   const purchase = new Date(purchaseDate + 'T00:00:00');
   const reference = new Date(today + 'T00:00:00');
-  if (!Number.isFinite(purchase.getTime()) || !Number.isFinite(reference.getTime())) return [];
+  if (
+    !Number.isFinite(purchase.getTime()) ||
+    toIsoDate(purchase) !== purchaseDate ||
+    !Number.isFinite(reference.getTime()) ||
+    toIsoDate(reference) !== today
+  )
+    return [];
   let earliest = statementDateFor(purchase, card.statementDay);
   if (!isTransactionIncludedInStatement(purchaseDate, earliest, card))
     earliest = offsetStatementDate(earliest, card.statementDay, 1);
@@ -85,10 +91,10 @@ export function createEmiSchedule(plan: EmiPlan, card: EmiCard): readonly EmiIns
   );
   const monthlyRate = plan.annualRateBasisPoints / 10_000 / 12;
   let remaining = plan.convertedAmountMinor;
-  const firstStatement = statementDateFor(
-    new Date(`${plan.startDate}T00:00:00`),
-    card.statementDay,
-  );
+  const start = new Date(plan.startDate + 'T00:00:00');
+  if (!Number.isFinite(start.getTime()) || toIsoDate(start) !== plan.startDate)
+    throw new Error('Choose a valid EMI start date.');
+  const firstStatement = statementDateFor(start, card.statementDay);
   return Array.from({ length: plan.tenureMonths }, (_, index) => {
     const statement = offsetStatementDate(firstStatement, card.statementDay, index);
     const interest = Math.round(remaining * monthlyRate);

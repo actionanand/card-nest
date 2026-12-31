@@ -15,7 +15,7 @@ import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker
 import { AppDatePicker } from '../../shared/app-date-picker';
 import { ProfileModal } from '../../shared/profile-modal';
 import { indiaCurrentMonth, indiaTodayIso } from '../../core/services/india-date';
-import { createEmiSchedule, eligibleEmiCycles } from '../../core/services/emi';
+import { createEmiSchedule } from '../../core/services/emi';
 
 type CommitmentFilter = 'ACTIVE' | 'INACTIVE' | 'ALL';
 type CommitmentOwner = 'ALL' | 'ME' | 'FRIENDS';
@@ -213,7 +213,8 @@ export class LoansPage {
   setLoanScheduleEndDate(value: string): void {
     this.loanScheduleForm.controls.endDate.setValue(value);
   }
-  saveLoanSchedule(event: SubmitEvent, loan: LoanCommitment): void {
+  @loadingOperation('Updating loan schedule…')
+  async saveLoanSchedule(event: SubmitEvent, loan: LoanCommitment): Promise<void> {
     event.preventDefault();
     this.loanScheduleForm.markAllAsTouched();
     const value = this.loanScheduleForm.getRawValue();
@@ -222,7 +223,15 @@ export class LoansPage {
         this.loanScheduleForm.controls.endDate.setErrors({ range: true });
       return;
     }
-    this.store.updateLoan({ ...loan, startDate: value.startDate, endDate: value.endDate });
+    try {
+      await this.store.updateLoan({ ...loan, startDate: value.startDate, endDate: value.endDate });
+    } catch (error: unknown) {
+      this.snackbar.show(
+        error instanceof Error ? error.message : 'Unable to update the loan schedule.',
+        'WARNING',
+      );
+      return;
+    }
     this.editingLoanId.set(null);
     this.snackbar.show('Loan schedule updated.');
   }
@@ -253,25 +262,20 @@ export class LoansPage {
     const card = this.store.cards().find((item) => item.id === plan.cardId);
     if (!card) return;
     const updated = { ...plan, startDate: this.emiStartForm.controls.startDate.value };
-    const schedule = createEmiSchedule(updated, card);
-    const purchaseDate =
-      plan.originalTransactionDate ??
-      this.store.transactions().find((transaction) => transaction.id === plan.transactionId)
-        ?.transactionDate;
-    if (purchaseDate) {
-      const [earliest] = eligibleEmiCycles(purchaseDate, purchaseDate, card, 'THIS_STATEMENT', '');
-      if (!earliest || schedule[0].statementDate < earliest.statementDate) {
-        this.snackbar.show(
-          'Choose a statement eligible for the original purchase date.',
-          'WARNING',
-        );
-        return;
-      }
+    const purchase = this.store
+      .transactions()
+      .find((transaction) => transaction.id === plan.transactionId);
+    if (!purchase) {
+      this.snackbar.show('The purchase is no longer available.', 'WARNING');
+      return;
     }
     this.emiSaving.set(true);
     let refreshWarning: string | null = null;
     try {
-      await this.store.saveEmiPlan(updated, schedule);
+      await this.store.saveEmiPlan(updated, createEmiSchedule(updated, card), {
+        purchase,
+        previousPlan: plan,
+      });
     } catch (error: unknown) {
       if (error instanceof CommittedSaveRefreshError) refreshWarning = error.message;
       else {
@@ -407,10 +411,19 @@ export class LoansPage {
   requestCancelLoan(loan: LoanCommitment): void {
     this.cancelLoanCandidate.set(loan);
   }
-  confirmCancelLoan(): void {
+  @loadingOperation('Cancelling loan…')
+  async confirmCancelLoan(): Promise<void> {
     const loan = this.cancelLoanCandidate();
     if (!loan) return;
-    this.store.cancelLoan(loan.id);
+    try {
+      await this.store.cancelLoan(loan.id);
+    } catch (error: unknown) {
+      this.snackbar.show(
+        error instanceof Error ? error.message : 'Unable to cancel the loan.',
+        'WARNING',
+      );
+      return;
+    }
     this.cancelLoanCandidate.set(null);
     this.snackbar.show('Upcoming loan installments were stopped.', 'INFO');
   }

@@ -4,6 +4,8 @@ import {
   gracePeriodEndDate,
   gracePeriodBreakdown,
   isTransactionIncludedInStatement,
+  latestStatementDateFor,
+  transactionStatementDate,
   normalizeCardDueDateRule,
   paymentDueDate,
   statementPeriod,
@@ -129,4 +131,25 @@ describe('billing cycle calculations', () => {
       }),
     ).toBe(true);
   });
+
+  it.each([true, false])(
+    'bills an assigned installment with ordinary cutoff exclusion %s',
+    (excludeStatementDayTransactions) => {
+      const card = { statementDay: 20, excludeStatementDayTransactions };
+      const december = new Date(2026, 11, 20, 13);
+      expect(toIsoDate(latestStatementDateFor(december, card.statementDay))).toBe('2026-12-20');
+      expect(isTransactionIncludedInStatement('2026-12-20', december, card, '2026-12-20')).toBe(
+        true,
+      );
+      expect(isTransactionIncludedInStatement('2027-01-20', december, card, '2027-01-20')).toBe(
+        false,
+      );
+      expect(toIsoDate(transactionStatementDate('2026-12-20', card, '2026-12-20'))).toBe(
+        '2026-12-20',
+      );
+      expect(toIsoDate(transactionStatementDate('2026-12-20', card))).toBe(
+        excludeStatementDayTransactions ? '2027-01-20' : '2026-12-20',
+      );
+    },
+  );
 });

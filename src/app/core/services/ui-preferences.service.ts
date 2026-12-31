@@ -24,7 +24,7 @@ export function paymentDueLabel(days: number, style: PaymentDueDisplay): string 
   const count = Math.abs(days);
   const duration = count + (count === 1 ? ' day' : ' days');
   if (style === 'DAYS_LEFT') return duration + (days < 0 ? ' overdue' : ' left');
-  if (days < 0) return 'Overdue by ' + duration;
+  if (days < 0) return days === -1 ? 'Due yesterday' : 'Overdue by ' + duration;
   return days === 1 ? 'Due tomorrow' : 'Due in ' + duration;
 }
 

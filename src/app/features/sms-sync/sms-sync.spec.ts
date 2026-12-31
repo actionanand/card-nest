@@ -752,7 +752,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     refresh: vi.fn().mockResolvedValue(undefined),
     approve: vi.fn(),
     relatedFor: vi.fn().mockResolvedValue([]),
-    validResumedReview: vi.fn().mockResolvedValue(true),
+    validateResumedReview: vi.fn().mockResolvedValue([]),
     enable: vi.fn(),
     refreshAccess: vi.fn().mockResolvedValue(undefined),
     openSettings: vi.fn().mockResolvedValue(undefined),
@@ -1836,7 +1836,7 @@ describe('SMS review privacy and explicit approval UI', () => {
       await fixture.whenStable();
       fixture.detectChanges();
       await vi.waitFor(() =>
-        expect(sync.validResumedReview).toHaveBeenCalledWith(candidate, expect.any(Array), []),
+        expect(sync.validateResumedReview).toHaveBeenCalledWith(candidate, expect.any(Array)),
       );
       await vi.waitFor(() => expect(page.reviewSuspended()).toBe(false));
       fixture.detectChanges();
@@ -1849,8 +1849,68 @@ describe('SMS review privacy and explicit approval UI', () => {
       fixture.destroy();
     },
   );
+  it('retires suggestions from an earlier foreground session and retains edited values', async () => {
+    let resolveRelated!: (candidates: SmsCandidate[]) => void;
+    let resolveSplit!: (proposal: null) => void;
+    const lateRelated = new Promise<SmsCandidate[]>((resolve) => {
+      resolveRelated = resolve;
+    });
+    const lateSplit = new Promise<null>((resolve) => {
+      resolveSplit = resolve;
+    });
+    const latest = { ...demoCandidate(), id: 'latest-related' };
+    sync.relatedFor.mockResolvedValue([latest]).mockReturnValueOnce(lateRelated);
+    sync.splitSuggestion.mockReturnValueOnce(lateSplit);
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    const page = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const candidate = demoCandidate();
+    page.open(candidate);
+    page.editor.controls.source.setValue('synthetic-card');
+    fixture.detectChanges();
+    expect(sync.splitSuggestion).toHaveBeenCalled();
+    page.editor.controls.splitTarget.setValue('reviewed-split-target');
+    page.editor.controls.merchant.setValue('Synthetic edited merchant');
+    foreground.set(false);
+    fixture.detectChanges();
+    foreground.set(true);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(page.related()).toEqual([latest]));
+    resolveRelated([{ ...candidate, id: 'retired-related' }]);
+    resolveSplit(null);
+    await fixture.whenStable();
+    expect(page.related()).toEqual([latest]);
+    expect(page.editor.controls.splitTarget.value).toBe('reviewed-split-target');
+    expect(page.editor.controls.merchant.value).toBe('Synthetic edited merchant');
+    sync.relatedFor.mockResolvedValue([]);
+    fixture.destroy();
+  });
+
+  it('blocks direct approval after a target is invalidated while preserving unaffected draft values', async () => {
+    sync.validateResumedReview.mockResolvedValueOnce(['existing']);
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    page.open(demoCandidate());
+    page.editor.controls.merchant.setValue('Keep this edited merchant');
+    page.editor.controls.existing.setValue('synthetic-removed-transaction');
+    fixture.detectChanges();
+    foreground.set(false);
+    fixture.detectChanges();
+    foreground.set(true);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(page.invalidatedReviewFields()).toEqual(['existing']));
+    expect(page.editor.controls.existing.value).toBe('');
+    expect(page.editor.controls.merchant.value).toBe('Keep this edited merchant');
+    page.approve(new SubmitEvent('submit', { cancelable: true }));
+    expect(sync.approve).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
   it('discards an invalidated candidate instead of restoring stale review details', async () => {
-    sync.validResumedReview.mockResolvedValueOnce(false);
+    sync.validateResumedReview.mockResolvedValueOnce(null);
     const fixture = TestBed.createComponent(SmsSyncPage);
     const page = fixture.componentInstance;
     fixture.detectChanges();
@@ -1865,7 +1925,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     fixture.detectChanges();
     await vi.waitFor(() => expect(page.selected()).toBeNull());
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('saved SMS or its selected source changed');
+    expect(fixture.nativeElement.textContent).toContain('saved SMS changed');
     fixture.destroy();
   });
   it('does not reopen or resubmit an approval that completes while backgrounded', async () => {
@@ -1894,7 +1954,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     expect(page.selected()).toBeNull();
-    expect(sync.validResumedReview).not.toHaveBeenCalled();
+    expect(sync.validateResumedReview).not.toHaveBeenCalled();
     expect(sync.approve).toHaveBeenCalledOnce();
     fixture.destroy();
   });

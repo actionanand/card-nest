@@ -5,8 +5,7 @@ import { CardNestStore } from '../../core/services/card-nest-store';
 import {
   daysBetween,
   paymentDueDate,
-  previousStatementDate,
-  statementDateFor,
+  latestStatementDateFor,
   toIsoDate,
 } from '../../core/services/billing-cycle';
 import {
@@ -157,12 +156,7 @@ export class DashboardPage {
 
   private cardStatementDueDate(card: CreditCard): string {
     const reference = this.localCalendarReference();
-    const nextStatement = statementDateFor(reference, card.statementDay);
-    const latestStatement =
-      nextStatement.getTime() > reference.getTime()
-        ? previousStatementDate(nextStatement, card.statementDay)
-        : nextStatement;
-    return toIsoDate(paymentDueDate(latestStatement, card));
+    return toIsoDate(paymentDueDate(latestStatementDateFor(reference, card.statementDay), card));
   }
 
   /** Whether a row lowers what is owed (payments, refunds, cashbacks). */
@@ -265,13 +259,7 @@ export class DashboardPage {
   daysUntilDue(cardId: string): number {
     const card = this.store.cards().find((item) => item.id === cardId);
     if (!card) return 0;
-    const reference = this.localCalendarReference();
-    const nextStatement = statementDateFor(reference, card.statementDay);
-    const statement =
-      this.store.cardDueAmount(card.id) > 0
-        ? previousStatementDate(nextStatement, card.statementDay)
-        : nextStatement;
-    return daysBetween(reference, paymentDueDate(statement, card));
+    return this.dueDays(this.cardStatementDueDate(card));
   }
   dueTone(days: number): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
     if (days < 0) return 'overdue';
@@ -285,10 +273,5 @@ export class DashboardPage {
   private localCalendarReference(): Date {
     this.calendarClock.calendar();
     return new Date(`${currentLocalCalendar().dateIso}T12:00:00`);
-  }
-  dueDaysLabel(days: number): string {
-    if (days < 0) return `${-days} ${-days === 1 ? 'day' : 'days'} overdue`;
-    if (days === 0) return 'Due today';
-    return `${days} ${days === 1 ? 'day' : 'days'} left`;
   }
 }

@@ -21,6 +21,7 @@ import {
   ConsumerWallet,
   ConsumerWalletEvent,
   EmiInstallment,
+  LoanCommitment,
   PaymentSource,
   SmsPaymentMethod,
   SmsPaymentMethodDetail,
@@ -101,6 +102,32 @@ interface SmsReconciliation {
   decision: string;
   amountMinor: number;
   at: string;
+}
+
+export function reviewSourceIdentity(source: PaymentSource): string {
+  return JSON.stringify([
+    source.kind,
+    source.institution,
+    source.lastDigits,
+    source.accountFingerprint,
+    source.ifscCode,
+    source.vehicleNumber,
+    source.fastagId,
+    source.balanceCutoverAt,
+  ]);
+}
+
+export interface SmsReviewReference {
+  readonly field: string;
+  readonly id: string;
+  readonly kind:
+    'source' | 'wallet' | 'transaction' | 'transfer' | 'split' | 'installment' | 'loan';
+  readonly sourceId?: string;
+  readonly version?: string;
+  readonly amountMinor?: number;
+  readonly transactionType?: CardTransaction['type'];
+  readonly transactionDate?: string;
+  readonly unlinked?: 'FASTAG' | 'BANK_PAYMENT' | 'BANK';
 }
 
 export interface BankApproval {
@@ -305,13 +332,12 @@ export class SmsReviewService {
     return { ...this.filters };
   }
 
-  async validResumedReview(
+  async validateResumedReview(
     candidate: SmsCandidate,
-    sourceIds: readonly string[],
-    walletIds: readonly string[],
-  ): Promise<boolean> {
+    references: readonly SmsReviewReference[],
+  ): Promise<readonly string[] | null> {
     this.assertUnlocked();
-    return this.database.atomic(async (tx) => {
+    const result = await this.database.atomic(async (tx) => {
       const [row] = await tx.query<{
         state: ReviewState;
         transaction_id: string | null;
@@ -328,35 +354,150 @@ export class SmsReviewService {
         JSON.stringify(row.payload ? JSON.parse(row.payload) : null) !==
           JSON.stringify(candidate.item)
       )
-        return false;
-      if (sourceIds.length) {
-        const sources = await this.readStoredSources(tx);
-        const selectedCards = await tx.query<{ id: string; payload: string }>(
-          'SELECT id,payload FROM credit_cards WHERE id IN (' +
-            sourceIds.map(() => '?').join(',') +
-            ')',
-          sourceIds,
-        );
-        const activeIds = new Set([
-          ...sources.filter((source) => !source.archived).map((source) => source.id),
-          ...selectedCards
-            .filter(({ payload }) => {
-              const card = JSON.parse(payload) as { archived?: boolean; deletedAt?: string };
-              return !card.archived && !card.deletedAt;
-            })
-            .map(({ id }) => id),
-        ]);
-        if (sourceIds.some((id) => !activeIds.has(id))) return false;
+        return null;
+
+      const sources = references.some(({ kind }) => kind === 'source')
+        ? await this.readStoredSources(tx)
+        : [];
+      const invalid: string[] = [];
+      for (const reference of references) {
+        const valid =
+          reference.kind === 'source'
+            ? await this.validResumedSource(tx, sources, reference)
+            : await this.validResumedTarget(tx, candidate, reference);
+        if (!valid) invalid.push(reference.field);
       }
-      for (const wallet of walletIds) {
-        const [match] = await tx.query<{ id: string }>(
-          'SELECT id FROM consumer_wallets WHERE id=? AND archived=0',
-          [wallet],
-        );
-        if (!match) return false;
-      }
-      return true;
+      return invalid;
     });
+    this.assertUnlocked();
+    return result;
+  }
+
+  private async validResumedSource(
+    tx: DatabaseSession,
+    sources: readonly PaymentSource[],
+    reference: SmsReviewReference,
+  ): Promise<boolean> {
+    const source = sources.find(({ id }) => id === reference.id);
+    if (source)
+      return (
+        !source.archived &&
+        (!reference.version || reviewSourceIdentity(source) === reference.version)
+      );
+    const [card] = await tx.query<{ payload: string }>(
+      'SELECT payload FROM credit_cards WHERE id=?',
+      [reference.id],
+    );
+    if (!card) return false;
+    const stored = JSON.parse(card.payload) as {
+      archived?: boolean;
+      deletedAt?: string;
+      updatedAt?: string;
+    };
+    return (
+      !stored.archived &&
+      !stored.deletedAt &&
+      (!reference.version || stored.updatedAt === reference.version)
+    );
+  }
+
+  private async validResumedTarget(
+    tx: DatabaseSession,
+    candidate: SmsCandidate,
+    reference: SmsReviewReference,
+  ): Promise<boolean> {
+    const { id, kind, version, sourceId, amountMinor, transactionType, transactionDate } =
+      reference;
+    switch (kind) {
+      case 'wallet': {
+        const [row] = await tx.query<{ id: string }>(
+          'SELECT id FROM consumer_wallets WHERE id=? AND archived=0',
+          [id],
+        );
+        return !!row;
+      }
+      case 'split': {
+        if (!sourceId) return false;
+        const rows = await tx.query<{ payload: string }>('SELECT payload FROM card_transactions');
+        const ledger = rows.map(({ payload }) => JSON.parse(payload) as CardTransaction);
+        return this.matchesSplitTarget(tx, candidate.id, sourceId, ledger, id);
+      }
+      case 'transaction': {
+        const [row] = await tx.query<{ payload: string }>(
+          'SELECT payload FROM card_transactions WHERE id=?',
+          [id],
+        );
+        if (!row) return false;
+        const transaction = JSON.parse(row.payload) as CardTransaction;
+        if (
+          transaction.emiCancelled ||
+          (version && transaction.updatedAt !== version) ||
+          (sourceId && transaction.cardId !== sourceId) ||
+          (transactionType && transaction.type !== transactionType) ||
+          (amountMinor !== undefined && transaction.amountMinor !== amountMinor) ||
+          (transactionDate && transaction.transactionDate !== transactionDate)
+        )
+          return false;
+        if (reference.unlinked === 'FASTAG') {
+          const [claim] = await tx.query<{ id: string }>(
+            'SELECT id FROM sms_reconciliation WHERE target_id=? AND decision LIKE ? LIMIT 1',
+            [id, FASTAG_FUNDING_DECISION + '%'],
+          );
+          return !claim;
+        }
+        if (reference.unlinked === 'BANK' || reference.unlinked === 'BANK_PAYMENT') {
+          const claimed = await this.bankTransactionClaimed(
+            tx,
+            candidate.id,
+            id,
+            transaction.paymentMethod === 'WALLET_LOADING',
+          );
+          if (claimed || reference.unlinked === 'BANK') return !claimed;
+          const [funding] = await tx.query<{ id: string }>(
+            'SELECT id FROM source_transfers WHERE payment_transaction_id=? LIMIT 1',
+            [id],
+          );
+          return !funding;
+        }
+        return true;
+      }
+      case 'transfer': {
+        const [row] = await tx.query<{ payload: string }>(
+          'SELECT payload FROM source_transfers WHERE id=?',
+          [id],
+        );
+        if (!row) return false;
+        const transfer = JSON.parse(row.payload) as SourceTransfer;
+        return (
+          (!version || transfer.updatedAt === version) &&
+          (amountMinor === undefined || transfer.amountMinor === amountMinor)
+        );
+      }
+      case 'installment': {
+        const [row] = await tx.query<{ payload: string }>(
+          'SELECT payload FROM emi_installments WHERE id=? AND paid=0',
+          [id],
+        );
+        if (!row) return false;
+        const installment = JSON.parse(row.payload) as EmiInstallment;
+        return (
+          !installment.paid &&
+          installment.totalMinor === amountMinor &&
+          (!version || installment.dueDate === version)
+        );
+      }
+      case 'loan': {
+        const [row] = await tx.query<{ payload: string }>(
+          'SELECT payload FROM loan_commitments WHERE id=?',
+          [id],
+        );
+        if (!row) return false;
+        const loan = JSON.parse(row.payload) as LoanCommitment;
+        return loan.installmentMinor === amountMinor && (!version || loan.status === version);
+      }
+      case 'source':
+        return false;
+    }
   }
 
   async filterReview(
@@ -1457,14 +1598,24 @@ export class SmsReviewService {
     ledger: readonly CardTransaction[],
     target: string,
   ): Promise<void> {
+    if (!(await this.matchesSplitTarget(tx, id, sourceId, ledger, target)))
+      throw new Error(
+        'Financial SMS continuity changed or could not be verified. Approve normally and combine payments manually in Transactions.',
+      );
+  }
+
+  private async matchesSplitTarget(
+    tx: DatabaseSession,
+    id: string,
+    sourceId: string,
+    ledger: readonly CardTransaction[],
+    target: string,
+  ): Promise<boolean> {
     const proposal = continuousSmsSplit(await this.sequenceAlerts(tx, id), id, sourceId, ledger);
     const groups = await readPaymentGroups(tx);
     const resolved =
       groups.find((group) => group.id === target || group.memberIds.includes(target))?.id ?? target;
-    if (!proposal || resolved !== proposal.targetId)
-      throw new Error(
-        'Financial SMS continuity changed or could not be verified. Approve normally and combine payments manually in Transactions.',
-      );
+    return proposal?.targetId === resolved;
   }
 
   async loadPurchaseReview(id: string): Promise<PurchaseReviewDraft | null> {
@@ -2716,6 +2867,22 @@ export class SmsReviewService {
    * Explicit Bank/UPI review. Ledger rows, balances, transfers, funding links and the SMS decision
    * commit together; nothing here runs from discovery or background scanning.
    */
+  private async bankTransactionClaimed(
+    tx: DatabaseSession,
+    candidateId: string,
+    transactionId: string,
+    allowFastagCredit: boolean,
+  ): Promise<boolean> {
+    const [claimed] = await tx.query<{ id: string }>(
+      "SELECT c.id FROM sms_candidates c WHERE c.transaction_id=? AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND c.id<>? " +
+        'AND NOT (?=1 AND ' +
+        FASTAG_CREDIT_BINDING +
+        ')',
+      [transactionId, candidateId, allowFastagCredit ? 1 : 0],
+    );
+    return !!claimed;
+  }
+
   async approveBank(candidate: SmsCandidate, approval: BankApproval): Promise<void> {
     this.assertUnlocked();
     const annotation = validateSmsPaymentAnnotation(approval, 'BANK');
@@ -2815,14 +2982,8 @@ export class SmsReviewService {
         );
       };
       const assertUnclaimed = async (transactionId: string, allowFastagCredit = false) => {
-        const [claimed] = await tx.query<{ id: string }>(
-          "SELECT c.id FROM sms_candidates c WHERE c.transaction_id=? AND c.state IN ('IMPORTED','MATCHED_EXISTING') AND c.id<>? " +
-            'AND NOT (?=1 AND ' +
-            FASTAG_CREDIT_BINDING +
-            ')',
-          [transactionId, item.id, allowFastagCredit ? 1 : 0],
-        );
-        if (claimed) throw new Error('That entry is already linked to another message.');
+        if (await this.bankTransactionClaimed(tx, item.id, transactionId, allowFastagCredit))
+          throw new Error('That entry is already linked to another message.');
       };
       if (
         approval.purpose === 'PURCHASE' ||

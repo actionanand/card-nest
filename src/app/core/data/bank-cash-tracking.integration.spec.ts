@@ -50,6 +50,8 @@ import { CATEGORY_REGISTRY } from './category-definitions';
 import { DeviceCalendarClock } from '../services/device-date';
 import { walletLoadApprovalMatches } from '../services/wallet-loading';
 import { CategoriesPage } from '../../features/categories/categories';
+import { LoadingService } from '../services/loading.service';
+import { LoansPage } from '../../features/loans/loans';
 import { DashboardPage } from '../../features/dashboard/dashboard';
 import { WalletsPage } from '../../features/wallets/wallets';
 
@@ -2836,6 +2838,105 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
       expect(rows('SELECT * FROM card_transactions ORDER BY id')).toEqual(history);
     },
   );
+  it.each([true, false])(
+    'bills the persisted EMI in its assigned statement with statement-day exclusion %s',
+    async (excludeStatementDayTransactions) => {
+      const { store } = await boot();
+      deviceZone('Asia/Kolkata');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const reference = new Date('2026-12-21T06:30:00Z');
+      vi.setSystemTime(reference);
+      const emiCard: CreditCard = {
+        ...card,
+        openingBalanceMinor: 0,
+        statementDay: 20,
+        dueDateMode: 'DAYS_AFTER_STATEMENT',
+        daysAfterStatement: 15,
+        adjustDueDateOnWeekend: false,
+        excludeStatementDayTransactions,
+      };
+      await store.addCard(emiCard);
+      await settle();
+      const original = purchase({
+        id: 'december-emi-purchase',
+        cardId: card.id,
+        amountMinor: 300000,
+        transactionDate: '2026-12-17',
+      });
+      const normal = purchase({
+        id: 'december-ordinary-purchase',
+        cardId: card.id,
+        amountMinor: 5000,
+        transactionDate: '2026-12-20',
+      });
+      await store.saveManualTransaction(original);
+      await store.saveManualTransaction(normal);
+      const plan: EmiPlan = {
+        id: 'december-emi-plan',
+        transactionId: original.id,
+        cardId: card.id,
+        convertedAmountMinor: original.amountMinor,
+        remainingPurchaseMinor: 0,
+        tenureMonths: 3,
+        annualRateBasisPoints: 0,
+        interestType: 'NO_COST',
+        processingFeeMinor: 0,
+        taxMinor: 0,
+        startDate: '2026-12-20',
+        originalTransactionDate: original.transactionDate,
+        status: 'ACTIVE',
+      };
+      await store.saveEmiPlan(plan, createEmiSchedule(plan, emiCard));
+
+      const restarted = TestBed.runInInjectionContext(() => new CardNestStore());
+      await restarted.initialisePreferences();
+      expect(
+        restarted
+          .emiInstallments()
+          .map(({ statementDate, dueDate, totalMinor }) => [statementDate, dueDate, totalMinor]),
+      ).toEqual([
+        ['2026-12-20', '2027-01-04', 100000],
+        ['2027-01-20', '2027-02-04', 100000],
+        ['2027-02-20', '2027-03-07', 100000],
+      ]);
+      expect(restarted.transactions().filter((row) => row.emiPlanId === plan.id)).toHaveLength(3);
+      expect(
+        restarted
+          .cardStatementTransactions(card.id, reference)
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual(excludeStatementDayTransactions ? [original.id] : [original.id, normal.id]);
+      const dueMinor = excludeStatementDayTransactions ? 100000 : 105000;
+      expect(restarted.cardDueAmount(card.id, reference)).toBe(dueMinor);
+      expect(restarted.cardOutstanding(card.id, reference)).toBe(105000);
+      expect(restarted.cardUnbilledTransactions(card.id, reference).map((row) => row.id)).toEqual(
+        excludeStatementDayTransactions ? [normal.id] : [],
+      );
+      expect(restarted.cardCarriedForwardMinor(card.id, new Date('2027-01-20T06:30:00Z'))).toBe(
+        dueMinor,
+      );
+
+      const dashboard = TestBed.createComponent(DashboardPage);
+      expect(dashboard.componentInstance.upcomingPayments()).toEqual([
+        expect.objectContaining({ amount: dueMinor, dueDate: '2027-01-04' }),
+      ]);
+      dashboard.destroy();
+
+      const transactions = TestBed.createComponent(TransactionsPage);
+      transactions.componentInstance.sourceFilter.set(card.id);
+      const december = transactions.componentInstance
+        .groups()
+        .find((group) => group.label === '20-12-2026');
+      expect(
+        december?.activities.some(
+          (activity) =>
+            activity.kind === 'CARD_TRANSACTION' && activity.transaction.id === original.id,
+        ),
+      ).toBe(true);
+      transactions.destroy();
+    },
+  );
+
   it('rolls back every EMI conversion stage and atomically reschedules and closes without changing the schedule formula', async () => {
     const { store } = await boot();
     store.addCard(card);
@@ -2932,6 +3033,123 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     await restarted.initialisePreferences();
     expect(restarted.emiPlans()[0].status).toBe('CANCELLED');
     expect(restarted.transactions()).toEqual(store.transactions());
+  });
+
+  it('rejects a schedule edit after a persisted installment becomes paid', async () => {
+    const { store } = await boot();
+    store.addCard(card);
+    await settle();
+    const original = purchase({ id: 'pay-before-edit', cardId: card.id, amountMinor: 120000 });
+    await store.saveManualTransaction(original);
+    const plan: EmiPlan = {
+      id: 'paid-before-edit',
+      transactionId: original.id,
+      cardId: card.id,
+      convertedAmountMinor: original.amountMinor,
+      remainingPurchaseMinor: 0,
+      tenureMonths: 3,
+      annualRateBasisPoints: 0,
+      interestType: 'NO_COST',
+      processingFeeMinor: 0,
+      taxMinor: 0,
+      startDate: today,
+      originalTransactionDate: original.transactionDate,
+      status: 'ACTIVE',
+    };
+    await store.saveEmiPlan(plan, createEmiSchedule(plan, card));
+    await database.run(
+      'UPDATE emi_installments SET paid=1 WHERE emi_plan_id=? AND installment_number=1',
+      [plan.id],
+    );
+    const before = commitmentState();
+    expect(store.emiInstallments().every(({ paid }) => !paid)).toBe(true);
+    const edit = { ...plan, startDate: '2099-05-01' };
+    await expect(
+      store.saveEmiPlan(edit, createEmiSchedule(edit, card), {
+        purchase: store.transactions()[0],
+        previousPlan: plan,
+      }),
+    ).rejects.toThrow('A started EMI schedule cannot be moved.');
+    expect(commitmentState()).toEqual(before);
+  });
+
+  it('revalidates an existing SMS target against a new durable reconciliation claim', async () => {
+    const { store } = await boot();
+    const pending = await stage(evidence({ merchant: 'Synthetic market', reference: undefined }));
+    const other = await stage(
+      evidence({ id: 'b'.repeat(64), merchant: 'Another synthetic alert', reference: undefined }),
+    );
+    const entry = purchase({
+      id: 'synthetic-reviewed-entry',
+      amountMinor: pending.item!.amountMinor,
+    });
+    await store.saveManualTransaction(entry);
+    const service = TestBed.inject(SmsReviewService);
+    const selected = [
+      {
+        field: 'existing',
+        id: entry.id,
+        kind: 'transaction',
+        sourceId: entry.cardId,
+        version: entry.updatedAt,
+        unlinked: 'BANK',
+      },
+    ] as const;
+    expect(await service.validateResumedReview(pending, selected)).toEqual([]);
+    await database.run(
+      "UPDATE sms_candidates SET state='MATCHED_EXISTING',transaction_id=? WHERE id=?",
+      [entry.id, other.id],
+    );
+    expect(await service.validateResumedReview(pending, selected)).toEqual(['existing']);
+    expect(store.transactions().find(({ id }) => id === entry.id)?.updatedAt).toBe(entry.updatedAt);
+  });
+
+  it('keeps loan editing and the loader active until SQLite commits and permits retry after rollback', async () => {
+    const { store } = await boot();
+    const loan: LoanCommitment = {
+      id: 'synthetic-delayed-loan',
+      name: 'Synthetic loan',
+      principalMinor: 150000,
+      installmentMinor: 15000,
+      debitDay: 5,
+      startDate: '2026-12-05',
+      endDate: '2027-10-05',
+      status: 'ACTIVE',
+    };
+    await store.addLoan(loan);
+    let notifyCommit!: () => void;
+    let failCommit!: (error: Error) => void;
+    const enteredCommit = new Promise<void>((resolve) => {
+      notifyCommit = resolve;
+    });
+    const finishCommit = new Promise<never>((_, reject) => {
+      failCommit = reject;
+    });
+    vi.mocked(CapacitorSQLite.commitTransaction).mockImplementationOnce(async () => {
+      notifyCommit();
+      return finishCommit;
+    });
+    const fixture = TestBed.createComponent(LoansPage);
+    const page = fixture.componentInstance;
+    page.editLoanSchedule(loan);
+    page.setLoanScheduleEndDate('2027-11-05');
+    const loader = TestBed.inject(LoadingService);
+    const save = () => page.saveLoanSchedule(new SubmitEvent('submit', { cancelable: true }), loan);
+    const attempt = save();
+    await enteredCommit;
+    expect(loader.active()).toBe(true);
+    expect(store.loans()[0].endDate).toBe(loan.endDate);
+    await save();
+    failCommit(new Error('Synthetic loan write failure'));
+    await attempt;
+    expect(loader.active()).toBe(false);
+    expect(page.editingLoanId()).toBe(loan.id);
+    expect(store.loans()[0].endDate).toBe(loan.endDate);
+    await save();
+    expect(store.loans()[0].endDate).toBe('2027-11-05');
+    expect(page.editingLoanId()).toBeNull();
+    expect(loader.active()).toBe(false);
+    fixture.destroy();
   });
 
   it('publishes the committed EMI result and identifies a refresh failure without repeating conversion', async () => {
