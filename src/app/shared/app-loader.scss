@@ -81,6 +81,8 @@
   box-sizing: border-box;
   border: var(--loader-width) solid transparent;
   border-radius: 50%;
+  // Essential busy indicator. Keep rotating even if the OS disables decorative motion.
+  // The modal is hidden when idle; no other app animations are forced on.
   animation: loader-rotation 1s linear infinite;
 }
 
@@ -96,13 +98,6 @@
 @keyframes loader-rotation {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .loader::before,
-  .loader::after {
-    animation: none;
   }
 }
 

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DestroyRef, Injector, inject, signal } from '@angular/core';
 import {
   NavigationCancel,
@@ -232,5 +234,16 @@ describe('Foreground loading ownership', () => {
     loader.cancelNavigation();
     expect(abort).toHaveBeenCalledOnce();
     expect(loader.active()).toBe(false);
+  });
+  it('keeps the essential spinner rotating even when decorative motion is disabled', () => {
+    const styles = readFileSync(join(process.cwd(), 'src/app/shared/app-loader.scss'), 'utf8');
+    expect(styles).toMatch(/animation:\s*loader-rotation 1s linear infinite/);
+    expect(styles).toMatch(/animation-direction:\s*reverse/);
+    expect(styles).not.toMatch(/animation(?:-name)?:\s*none\b/);
+    expect(styles).not.toMatch(/animation-play-state:\s*paused\b/);
+    // Other components retain their motion safeguards. This exception is scoped to the loader.
+    expect(readFileSync(join(process.cwd(), 'src/app/app.scss'), 'utf8')).toContain(
+      '@media (prefers-reduced-motion: reduce)',
+    );
   });
 });
