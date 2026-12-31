@@ -60,4 +60,6 @@ The final focused review adds regression cases for persisted billing across a ca
 
 Local validation passed 398 focused Angular tests across 17 suites. The final durable SMS decision guard was rechecked in 228 SMS tests, including its added regression. Seven targeted SQLite scenarios passed, and the 138 scenarios outside the selected filter were left to the normal hosted suite. Production browser validation verified the transaction filter, dark calendar and live format changes, a delayed route with the global overlay, and the synthetic December installment and due badges.
 
+The first hosted run caught an EMI test fixture that crossed midnight in India but stayed on the same day in UTC. The fixture now crosses device-local midnight. The transaction suite passed all 20 tests in each of UTC, Asia/Kolkata, and America/Los_Angeles.
+
 No physical Android device was connected. The previous API 35 software emulator had a WebView renderer failure, so the outstanding device checklist is the actual Recent Apps round trip with lock off, PIN and biometric unlock where supported, one resulting transaction after approval, the approval and decision loaders, stale popup ownership, and normal navigation, transaction save, and duplication loaders.

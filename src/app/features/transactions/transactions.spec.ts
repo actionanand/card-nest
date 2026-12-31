@@ -459,7 +459,7 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
     'persists the reviewed EMI schedule after %s',
     async (transition) => {
       vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(new Date('2026-12-20T17:00:00Z'));
+      vi.setSystemTime(new Date(2026, 11, 20, 23, 30));
       const store = TestBed.inject(CardNestStore);
       const card: CreditCard = {
         id: 'emi-card',
@@ -508,7 +508,7 @@ describe('Transactions wallet purchase approval and lifecycle UI', () => {
         paid: false,
       });
       if (transition !== 'same day') {
-        if (transition === 'new statement') vi.setSystemTime(new Date('2026-12-20T19:00:00Z'));
+        if (transition === 'new statement') vi.setSystemTime(new Date(2026, 11, 21, 0, 30));
         else store.cards.set([{ ...card, daysAfterStatement: 17 }]);
         await page.saveEmi(purchase);
         expect(save).not.toHaveBeenCalled();
