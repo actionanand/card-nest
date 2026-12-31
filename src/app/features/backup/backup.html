@@ -14,13 +14,13 @@
         </p>
       } @else {
         <form class="access-form" (submit)="authorize($event, pinInput.value); pinInput.value = ''">
-          @if (validationBuild) {
+          @if (requiresConfirmation()) {
             <label class="consent">
               <input
                 type="checkbox"
                 #consent
                 [checked]="confirmed()"
-                (change)="confirmed.set(consent.checked)"
+                (change)="confirm(consent.checked)"
               />
               <span
                 >I confirm this isolated validation dataset contains only synthetic records.</span
@@ -44,9 +44,9 @@
           <button
             class="btn btn-primary continue-button"
             type="submit"
-            [disabled]="authorizing() || (validationBuild && !confirmed())"
+            [disabled]="authorizing() || (requiresConfirmation() && !confirmed())"
           >
-            Continue
+            {{ authorizing() ? 'Opening…' : 'Continue' }}
           </button>
         </form>
       }

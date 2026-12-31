@@ -28,10 +28,21 @@ export class CardNestBackup implements BackupDataAdapter {
     readonly lock: number;
     readonly nativeGeneration: string | null;
   } | null>(null);
+  // Acknowledgement is memory-only, tied to the test dataset and security
+  // state. It is not a host-access grant and survives only ordinary navigation.
+  private readonly validationConsent = signal<{
+    readonly dataset: number;
+    readonly credential: number;
+    readonly lock: number;
+  } | null>(null);
   private generation = 0;
 
   readonly available = computed(
-    () => this.database.ready() && !this.database.replacingDataset() && !this.lock.locked(),
+    () =>
+      this.database.ready() &&
+      !this.database.replacingDataset() &&
+      this.pin.credentialLoaded() &&
+      !this.lock.locked(),
   );
   readonly authorized = computed(() => {
     const grant = this.grant();
@@ -43,7 +54,16 @@ export class CardNestBackup implements BackupDataAdapter {
     );
   });
 
-  async authorize(pin: string): Promise<void> {
+  readonly validationContext = computed(() => ({
+    dataset: this.database.datasetGeneration(),
+    credential: this.pin.credentialRevision(),
+    lock: this.lock.lockRevision(),
+  }));
+  readonly validationConfirmed = computed(
+    () => this.available() && this.validationConsent() === this.validationContext(),
+  );
+
+  async authorize(pin: string, confirmedValidation = false): Promise<void> {
     this.revoke();
     const generation = this.generation;
     const dataset = this.database.datasetGeneration();
@@ -68,6 +88,7 @@ export class CardNestBackup implements BackupDataAdapter {
         throw new DropboxSyncError('cancelled');
       }
       this.grant.set({ dataset, credential, lock, nativeGeneration });
+      if (confirmedValidation) this.validationConsent.set(this.validationContext());
     } catch (error: unknown) {
       request?.cancel();
       throw error;

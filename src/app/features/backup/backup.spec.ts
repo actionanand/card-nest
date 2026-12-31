@@ -23,6 +23,7 @@ describe('CardNest backup suite integration', () => {
   const lock = signal(false);
   const credential = signal(0);
   const hasPin = signal(false);
+  const credentialLoaded = signal(true);
   const verifyPin = vi.fn<(pin: string) => Promise<boolean>>();
   const lockRevision = signal(0);
   const dataset = signal(0);
@@ -52,6 +53,7 @@ describe('CardNest backup suite integration', () => {
     lock.set(false);
     credential.set(0);
     hasPin.set(false);
+    credentialLoaded.set(true);
     verifyPin.mockReset();
     lockRevision.set(0);
     dataset.set(0);
@@ -115,7 +117,7 @@ describe('CardNest backup suite integration', () => {
         { provide: AppLockService, useValue: { locked: lock, lockRevision } },
         {
           provide: ApplicationPinService,
-          useValue: { hasPin, verifyPin, credentialRevision: credential },
+          useValue: { hasPin, verifyPin, credentialLoaded, credentialRevision: credential },
         },
       ],
     });
@@ -148,6 +150,48 @@ describe('CardNest backup suite integration', () => {
     await backup.authorize('');
     dataset.update((value) => value + 1);
     await expect(backup.snapshot(controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+  });
+
+  it('fails closed if PIN preferences have not been read successfully', async () => {
+    credentialLoaded.set(false);
+    expect(backup.available()).toBe(false);
+    await expect(backup.authorize('')).rejects.toMatchObject({ code: 'permission' });
+    expect(backup.authorized()).toBe(false);
+    credentialLoaded.set(true);
+    await backup.authorize('');
+    expect(backup.authorized()).toBe(true);
+  });
+
+  it('remembers validation consent across route retirement without retaining host access', async () => {
+    expect(backup.validationConfirmed()).toBe(false);
+    await backup.authorize('', true);
+    expect(backup.validationConfirmed()).toBe(true);
+    backup.revoke(true);
+    expect(backup.validationConfirmed()).toBe(true);
+    expect(backup.authorized()).toBe(false);
+    await expect(backup.snapshot(controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+    await backup.authorize('');
+    expect(backup.authorized()).toBe(true);
+    expect(backup.validationConfirmed()).toBe(true);
+  });
+
+  it.each([dataset, credential, lockRevision])(
+    'invalidates validation consent when its dataset or security scope changes',
+    async (revision) => {
+      await backup.authorize('', true);
+      expect(backup.validationConfirmed()).toBe(true);
+      revision.update((value) => value + 1);
+      expect(backup.validationConfirmed()).toBe(false);
+      expect(backup.authorized()).toBe(false);
+    },
+  );
+
+  it('does not remember test consent after a failed PIN check', async () => {
+    hasPin.set(true);
+    verifyPin.mockResolvedValue(false);
+    await expect(backup.authorize('synthetic-invalid-pin', true)).rejects.toThrow('incorrect');
+    expect(backup.validationConfirmed()).toBe(false);
+    expect(backup.authorized()).toBe(false);
   });
 
   it('retires a delayed PIN response on route exit without cancelling a newer grant', async () => {

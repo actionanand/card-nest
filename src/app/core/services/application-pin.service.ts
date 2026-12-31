@@ -19,14 +19,21 @@ export class ApplicationPinService {
   readonly hasPin = signal(false);
   private readonly revision = signal(0);
   readonly credentialRevision = this.revision.asReadonly();
+  private readonly credentialLoadedState = signal(false);
+  readonly credentialLoaded = this.credentialLoadedState.asReadonly();
 
   async initialise(): Promise<void> {
+    this.credentialLoadedState.set(false);
     if (!this.database.ready()) return;
     const rows = await this.database.query<{ encrypted_value: string }>(
       'SELECT encrypted_value FROM app_preferences WHERE key = ?',
       [PIN_PREFERENCE_KEY],
     );
     const value = rows[0]?.encrypted_value;
+    if (!rows.length) {
+      this.credentialLoadedState.set(true);
+      return;
+    }
     if (!value) return;
     try {
       const parsed = JSON.parse(value) as Partial<StoredPinHash>;
@@ -37,6 +44,7 @@ export class ApplicationPinService {
         typeof parsed.iterations === 'number'
       ) {
         this.setCredential(parsed as StoredPinHash);
+        this.credentialLoadedState.set(true);
       }
     } catch {
       this.setCredential(null);
@@ -63,6 +71,7 @@ export class ApplicationPinService {
       ),
     );
     this.setCredential(stored);
+    this.credentialLoadedState.set(true);
     return true;
   }
 
@@ -78,6 +87,7 @@ export class ApplicationPinService {
       this.database.run('DELETE FROM app_preferences WHERE key = ?', [PIN_PREFERENCE_KEY]),
     );
     this.setCredential(null);
+    this.credentialLoadedState.set(true);
     return true;
   }
 

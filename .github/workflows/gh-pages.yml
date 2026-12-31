@@ -30,18 +30,11 @@ jobs:
       - name: Verify Dropbox configuration injection
         run: npm run test:dropbox-config
 
-      - name: Configure production Dropbox app key
-        env:
-          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-        run: npm run configure:dropbox
-
       - name: Build Angular app for GitHub Pages
-        # Explicit hosted pilot; normal production builds remain gated.
-        run: npm run build:gh -- --configuration=production,dropbox-test
+        # Public users must never enter the isolated Dropbox validation environment.
+        run: npm run build:gh -- --configuration=production
 
-      - name: Verify hosted Dropbox configuration
-        env:
-          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      - name: Verify public backup configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -50,14 +43,11 @@ jobs:
           const dir = 'dist/card-nest/browser';
           const scripts = readdirSync(dir).filter(name => name.endsWith('.js'))
             .map(name => readFileSync(`${dir}/${name}`, 'utf8'));
-          const key = (process.env.DROPBOX_APP_KEY ?? '').trim();
-          if (!/^[a-z0-9]{15}$/.test(key) ||
-              scripts.some(script => script.includes('DROPBOX_APP_KEY_PLACEHOLDER')) ||
-              !scripts.some(script => script.includes(key)) ||
-              !scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
-            throw new Error('Hosted Dropbox pilot configuration is missing from the browser bundle.');
+          if (!scripts.some(script => script.includes('/cardnest-managed-backups')) ||
+              scripts.some(script => script.includes('/cardnest-managed-test-backups'))) {
+            throw new Error('Public build must use the production backup environment.');
           }
-          console.log('Hosted Dropbox pilot configuration verified (app key not printed).');
+          console.log('Public backup configuration verified.');
           NODE
 
       - name: Copy error files to redirect to home

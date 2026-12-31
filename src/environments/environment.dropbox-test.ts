@@ -2,11 +2,11 @@ import type { AppEnvironment } from './environment.model';
 import { environment as production } from './environment.production';
 import { createDropboxEnvironment } from './dropbox.config';
 
-/** Public Pages build: inherit normal app features; isolate only Dropbox storage. */
+/** Explicitly selected browser validation build; never the public Pages deployment. */
 export const environment: AppEnvironment = {
   ...production,
   dropboxSync: createDropboxEnvironment({
-    // CI replaces this for Pages; replace locally for a hosted-test build.
+    // Inject the isolated test app key for an explicitly selected validation build.
     appKey: 'DROPBOX_APP_KEY_PLACEHOLDER',
     enabled: true,
     webPilot: true,

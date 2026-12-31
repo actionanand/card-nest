@@ -6,6 +6,24 @@ import { ApplicationPinService } from './application-pin.service';
 describe('Application PIN credential revision', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('reports credential readiness only after a successful PIN preference read', async () => {
+    const query = vi.fn().mockRejectedValueOnce(new Error('Synthetic read failure'));
+    TestBed.configureTestingModule({
+      providers: [{ provide: SqliteDatabase, useValue: { ready: () => true, query } }],
+    });
+    const pin = TestBed.inject(ApplicationPinService);
+    expect(pin.credentialLoaded()).toBe(false);
+    await expect(pin.initialise()).rejects.toThrow('Synthetic read failure');
+    expect(pin.credentialLoaded()).toBe(false);
+    query.mockResolvedValueOnce([{ encrypted_value: 'invalid' }]);
+    await pin.initialise();
+    expect(pin.credentialLoaded()).toBe(false);
+    query.mockResolvedValueOnce([]);
+    await pin.initialise();
+    expect(pin.credentialLoaded()).toBe(true);
+    expect(pin.hasPin()).toBe(false);
+  });
+
   it('advances after saved changes and removal, including when hasPin stays true', async () => {
     vi.stubGlobal('crypto', webcrypto);
     const run = vi.fn().mockResolvedValue(1);

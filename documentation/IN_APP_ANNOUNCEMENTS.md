@@ -4,7 +4,7 @@ CardNest includes one reusable root-owned, informational announcement popup on w
 
 ## Configuration
 
-Edit `src/environments/announcements.config.ts`, included in production, development, and the public GitHub Pages build (the `dropbox-test` environment inherits the production announcement configuration). Only the isolated Android backup-validation environment suppresses live announcements. The Pages Dropbox-test environment still isolates Dropbox storage; announcements are independent of Dropbox.
+Edit `src/environments/announcements.config.ts`, included in production, development, and the public GitHub Pages build (the `dropbox-test` environment inherits the production announcement configuration). Only the isolated Android backup-validation environment suppresses live announcements. Public Pages uses the normal production backup configuration. The separately selected `dropbox-test` environment still isolates Dropbox storage; announcements are independent of Dropbox.
 
 | Property                   | Default                                                                      | Meaning                                                                                               |
 | -------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -63,11 +63,11 @@ npm test -- --watch=false --include 'src/app/shared/announcements/*.spec.ts'
 npm test -- --watch=false --include src/app/app.spec.ts --include src/app/features/settings/settings.spec.ts
 npm run lint
 npm run build -- --configuration production
-npm run build:gh -- --configuration=production,dropbox-test
+npm run build:gh -- --configuration=production
 npm run test:web-isolation
 npm run build:android
 ```
 
-For Pages, verify the actual `production,dropbox-test` build under `/card-nest/` in a fresh browser session. Both raw GitHub feed requests must succeed and an eligible notice must render on the dashboard. Verify the full-page loader spins even when the device requests reduced motion; decorative motion elsewhere still follows that preference.
+For Pages, verify the actual `production` build under `/card-nest/` in a fresh browser session. Both raw GitHub feed requests must succeed and an eligible notice must render on the dashboard. Verify the full-page loader spins even when the device requests reduced motion; decorative motion elsewhere still follows that preference.
 
 Inspect the **Android SMS Test APK** feature-branch workflow. Its APK is isolated from the production app. Before releasing to Play Store, install the debug APK and test: initial launch and repeat count across three fresh launches, no fourth, recent-app switching/rotation, lock with PIN and biometrics, delayed/offline/malformed feeds, dark theme, Android Back, overlapping permission and loading dialogs, no duplicate/obscuring popup during SMS and backup flows, proper dashboard fallback after deep links. Use synthetic messages or an isolated local fixture to test shared precedence and expiry; do not publish test messages to the live feed. Test a production-signed in-place update separately. No version bump, dependency upgrade, merge, deployment, or Play Store publishing is part of this implementation.
