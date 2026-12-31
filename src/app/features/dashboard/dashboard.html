@@ -58,8 +58,10 @@
           <div class="due-amount">
             <strong>{{ money(payment.amount, card.currencyCode) }}</strong>
             <span [class]="dueTone(payment.days)" [attr.title]="payment.dueDate | appDate">
-              {{ preferences.dueLabel(payment.days) }}
-              <span class="sr-only"> · Payment due {{ payment.dueDate | appDate }}</span>
+              {{ preferences.dueLabel(payment.days, payment.dueDates) }}
+              @if (payment.dueDate) {
+                <span class="sr-only"> · Payment due {{ payment.dueDate | appDate }}</span>
+              }
             </span>
           </div>
         </article>
@@ -277,6 +279,11 @@
                   <span class="due-chip" [class]="dueTone(dueDays(group.dueDate))">{{
                     group.subtotal > 0 ? preferences.dueLabel(dueDays(group.dueDate)) : 'No due'
                   }}</span>
+                } @else if (breakdownView() === 'STATEMENT' && group.subtotal > 0) {
+                  <small>{{ preferences.dueLabel(null, group.dueDates) }}</small>
+                  @for (date of group.dueDates; track date) {
+                    <small>{{ date | appDate }}</small>
+                  }
                 }
               </div>
             </div>

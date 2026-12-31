@@ -103,6 +103,12 @@
             {{ dueAmountSummary().laterCount === 1 ? 'card' : 'cards' }}</span
           >
         </div>
+        @if (dueAmountSummary().mixedCount) {
+          <p>
+            Check statement dates for
+            {{ money(dueAmountSummary().mixed, dueAmountSummary().currencyCode) }}.
+          </p>
+        }
       </section>
     }
 
@@ -140,8 +146,10 @@
           [style.transform]="swipeTransform(reminder)"
         >
           <div class="date-block">
-            <strong>{{ displayDate(reminder).getDate() }}</strong>
-            <span>{{ displayDate(reminder).toLocaleDateString('en-IN', { month: 'short' }) }}</span>
+            @if (displayDate(reminder); as date) {
+              <strong>{{ date.getDate() }}</strong>
+              <span>{{ date.toLocaleDateString('en-IN', { month: 'short' }) }}</span>
+            }
           </div>
           <div class="reminder-copy">
             <div class="reminder-title">
@@ -253,10 +261,10 @@
               [style.transform]="swipeTransform(reminder)"
             >
               <div class="date-block">
-                <strong>{{ displayDate(reminder).getDate() }}</strong
-                ><span>{{
-                  displayDate(reminder).toLocaleDateString('en-IN', { month: 'short' })
-                }}</span>
+                @if (displayDate(reminder); as date) {
+                  <strong>{{ date.getDate() }}</strong>
+                  <span>{{ date.toLocaleDateString('en-IN', { month: 'short' }) }}</span>
+                }
               </div>
               <div class="reminder-copy">
                 <div class="reminder-title">
@@ -311,7 +319,7 @@
         <div class="snoozed-row">
           <span
             ><strong>{{ reminder.card.nickname }}</strong
-            ><small>Due {{ date(reminder.due) }}</small></span
+            ><small>{{ reminderDetail(reminder) }}</small></span
           >
           <button class="btn" type="button" (click)="restore(reminder.id)">Restore</button>
         </div>

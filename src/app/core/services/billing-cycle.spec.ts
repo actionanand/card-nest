@@ -132,6 +132,21 @@ describe('billing cycle calculations', () => {
     ).toBe(true);
   });
 
+  it.each([10, 25])(
+    'preserves the exact persisted cycle when statement day moves to %s',
+    (statementDay) => {
+      const card = { statementDay, excludeStatementDayTransactions: true };
+      const assigned = '2026-12-20';
+      expect(
+        isTransactionIncludedInStatement(assigned, new Date(2026, 11, 10), card, assigned),
+      ).toBe(false);
+      expect(
+        isTransactionIncludedInStatement(assigned, new Date(2026, 11, 20), card, assigned),
+      ).toBe(true);
+      expect(toIsoDate(transactionStatementDate(assigned, card, assigned))).toBe(assigned);
+    },
+  );
+
   it.each([true, false])(
     'bills an assigned installment with ordinary cutoff exclusion %s',
     (excludeStatementDayTransactions) => {

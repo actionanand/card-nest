@@ -12,6 +12,8 @@ The Transactions filter dialog keeps Clear filters above Cancel and Apply. Cance
 
 CardNest mounts one modal loading overlay at the app root. Each foreground action holds an independent token through completion or failure. Router navigation owns a token from start to the first destination render. Destinations that await data take separate tokens so navigation completion does not uncover a partially loaded page. A 75 ms display threshold prevents a flash for fast operations. The submission guard starts immediately and stays active until the operation completes. Card and loan editors await SQLite before closing or reporting success. Bank discovery, wallet return previews, and asynchronous settings saves participate in the same progress ownership. A navigation that is waiting for the transaction discard confirmation temporarily suspends its overlay.
 
+After ten seconds, the same overlay announces that CardNest is still waiting. A pending route can be cancelled through the router. A pending write keeps its operation and duplicate-submission guard until storage responds. When SQLite confirms rollback, the error leaves the form available for retry. If the commit or durable web save cannot be verified, CardNest blocks further writes in that session and asks the user to restart and check the saved record before trying again.
+
 The hidden or locked app suppresses the overlay while underlying operations keep their ownership. The app loader yields to authentication and permission prompts. Cancellable SMS scans retain their own controls. Background refresh and the published Backup Suite retain their own progress handling.
 
 ## First EMI installment
@@ -32,11 +34,19 @@ The preview shows the amount, EMI type, tenure, expected due dates, interest, an
 
 New and explicitly edited schedules use the card’s clamped statement day in short months. The last installment absorbs minor-unit rounding. Existing stored schedules remain in place until explicitly edited.
 
+## Changes to card billing terms
+
+An existing installment retains the exact statement and payment-due dates persisted with its schedule. Changing a card from day 20 to day 10 or 25, changing the payment window, or toggling the ordinary transaction cutoff applies to ordinary card billing and future explicitly created or edited schedules. It does not reassign an existing installment to the newly configured day. For the example above, the first installment stays unbilled until 20 December and remains due on 4 January. Statement grouping uses that exact stored date.
+
+The card screens and notification scheduler use one balance and due-date projection on the device-local calendar. A balance can include ordinary spending and installments with different payment dates. CardNest shows the aggregate amount with **Multiple due dates** and the known dates where there is room to show the breakdown. The ledger has no issuer payment-allocation data, so CardNest does not assign the aggregate amount to one date. Reminders can point to the earliest known date with a request to review the statement. Date-only values are kept as calendar days. Relative EMI choices and card countdowns use the shared device calendar at resume, midnight, and timezone changes. Indian SMS timestamps keep their IST interpretation.
+
 ## Android SMS Review
 
 The default type filter excludes card payment receipts, payment reminders, and statements. Use the type picker to include those categories or switch to a single **All** filter. **Restore default filters** restores the three exclusions. **Clear filters** allows all types. The first load after this update migrates a saved, unversioned All setting that matches the old type default. The previous storage format could not distinguish that default from an intentional All selection. Subsequent selections and recognizable custom type filters are retained.
 
 Switching apps hides the review and keeps edited fields in memory. CardNest verifies the saved message and rechecks selected sources, wallets, transactions, transfers, installments, loans, and split continuity before restoring the draft. An invalidated reference is cleared while unrelated edits remain. Approval requires a fresh review of the cleared choices. Responses from a retired foreground session cannot populate the reopened dialog. An enabled application lock still requires the existing PIN or biometric authentication. Sensitive confirmations are cleared when the app loses availability. Explicit closure, completion, dataset replacement, route departure, and Android process termination end the in-memory session.
+
+A temporary inbox or review-verification failure keeps the draft in memory. Use **Retry review** to verify it again or **Discard draft** to end the session explicitly. The retained form stays hidden while CardNest is backgrounded, locked, or verifying the review. Changed wallet eligibility and financial links are rechecked against SQLite before approval becomes available. SMS approval, Reject, and Review later keep the foreground loader until their write and completion steps finish. A completed action owns only the popup session that started it.
 
 ## Corrective validation
 
@@ -45,3 +55,9 @@ The previous hosted run reported seven timezone test failures because its probe 
 Run results for the pushed commit are recorded by the [feature branch’s Android SMS Test APK workflow](https://github.com/actionanand/card-nest/actions/workflows/android-sms-test.yml?query=branch%3Afeature%2Fapp-ui-date-emi-review-improvements). Component tests exercise the foreground lock and draft lifecycle with controlled state. Physical Android Recent Apps, PIN, and biometric testing requires an available device.
 
 The correction keeps CardNest 1.3.0, Backup UI Suite 22.3.4, AR Dropbox Sync 1.6.2, and Android SDK 26/36/36. It uses the existing SQLite schema, encrypted backups, Android-only SMS code, and zoneless Angular configuration.
+
+The final focused review adds regression cases for persisted billing across a card-term and timezone change, wallet funding changes during suspension, retryable validation, delayed SMS writes, and a SQLite commit whose outcome cannot be verified. Payment group dropdowns use timestamp-aware local dates for saved groups and date-only formatting for entries. Source balance adjustments use a local timestamp date instead of the UTC substring.
+
+Local validation passed 398 focused Angular tests across 17 suites. The final durable SMS decision guard was rechecked in 228 SMS tests, including its added regression. Seven targeted SQLite scenarios passed, and the 138 scenarios outside the selected filter were left to the normal hosted suite. Production browser validation verified the transaction filter, dark calendar and live format changes, a delayed route with the global overlay, and the synthetic December installment and due badges.
+
+No physical Android device was connected. The previous API 35 software emulator had a WebView renderer failure, so the outstanding device checklist is the actual Recent Apps round trip with lock off, PIN and biometric unlock where supported, one resulting transaction after approval, the approval and decision loaders, stale popup ownership, and normal navigation, transaction save, and duplication loaders.

@@ -1,5 +1,6 @@
 import { DestroyRef, Injector, Service, afterNextRender, computed, signal } from '@angular/core';
 import {
+  Navigation,
   NavigationCancel,
   NavigationEnd,
   NavigationError,
@@ -13,7 +14,10 @@ interface LoadingOperation {
   readonly message: string;
   readonly blocksBack: boolean;
   readonly navigationId?: number;
+  readonly cancel?: () => void;
 }
+
+const SLOW_OPERATION_MS = 10_000;
 
 const PAGE_LABELS: Readonly<Record<string, string>> = {
   '': 'overview',
@@ -39,24 +43,53 @@ const PAGE_LABELS: Readonly<Record<string, string>> = {
 export class LoadingService {
   private readonly operations = signal<ReadonlyMap<symbol, LoadingOperation>>(new Map());
   private readonly waitingNavigations = signal<ReadonlySet<number>>(new Set());
+  private readonly slowOperations = signal<ReadonlySet<symbol>>(new Set());
   private readonly blockingOperations = computed(() =>
-    [...this.operations().values()].filter(
-      ({ navigationId }) =>
+    [...this.operations()].filter(
+      ([, { navigationId }]) =>
         navigationId === undefined || !this.waitingNavigations().has(navigationId),
     ),
   );
-  readonly message = computed(() => this.blockingOperations().at(-1)?.message ?? '');
+  readonly message = computed(() => this.blockingOperations().at(-1)?.[1].message ?? '');
   readonly active = computed(() => this.blockingOperations().length > 0);
-  readonly blocksBack = computed(() => this.blockingOperations().some((item) => item.blocksBack));
+  readonly blocksBack = computed(() =>
+    this.blockingOperations().some(([, item]) => item.blocksBack),
+  );
+  readonly takingLonger = computed(() =>
+    this.blockingOperations().some(([token]) => this.slowOperations().has(token)),
+  );
+  readonly canCancelNavigation = computed(
+    () => !!this.blockingOperations().at(-1)?.[1].cancel && !this.blocksBack(),
+  );
+
+  cancelNavigation(): void {
+    if (this.canCancelNavigation()) this.blockingOperations().at(-1)?.[1].cancel?.();
+  }
+
   readonly starting = signal(false);
   ready: Promise<void> = Promise.resolve();
 
-  begin(message: string, blocksBack = true, navigationId?: number): () => void {
+  begin(
+    message: string,
+    blocksBack = true,
+    navigationId?: number,
+    cancel?: () => void,
+  ): () => void {
     const token = Symbol(message);
     this.operations.update((operations) =>
-      new Map(operations).set(token, { message, blocksBack, navigationId }),
+      new Map(operations).set(token, { message, blocksBack, navigationId, cancel }),
     );
+    const timer = globalThis.setTimeout(() => {
+      this.slowOperations.update((slow) => new Set(slow).add(token));
+    }, SLOW_OPERATION_MS);
     return () => {
+      globalThis.clearTimeout(timer);
+      this.slowOperations.update((slow) => {
+        if (!slow.has(token)) return slow;
+        const remaining = new Set(slow);
+        remaining.delete(token);
+        return remaining;
+      });
       this.operations.update((operations) => {
         if (!operations.has(token)) return operations;
         const remaining = new Map(operations);
@@ -120,7 +153,13 @@ export class LoadingService {
     });
   }
 
-  connectRouter(router: Pick<Router, 'events'>, destroy: DestroyRef, injector: Injector): void {
+  connectRouter(
+    router: Pick<Router, 'events'> & {
+      currentNavigation?: () => Pick<Navigation, 'id' | 'abort'> | null;
+    },
+    destroy: DestroyRef,
+    injector: Injector,
+  ): void {
     const navigation = new Map<number, () => void>();
     const finish = (id: number) => {
       navigation.get(id)?.();
@@ -135,9 +174,15 @@ export class LoadingService {
         if (path === '/settings/backup' || path === '/dropbox' || path === '/dropbox/callback')
           return;
         const label = PAGE_LABELS[page];
+        const cancel = router.currentNavigation
+          ? () => {
+              const current = router.currentNavigation?.();
+              if (current?.id === event.id) current.abort();
+            }
+          : undefined;
         navigation.set(
           event.id,
-          this.begin(label ? 'Loading ' + label + '…' : 'Loading…', false, event.id),
+          this.begin(label ? 'Loading ' + label + '…' : 'Loading…', false, event.id, cancel),
         );
       } else if (event instanceof NavigationEnd) {
         // Let the destination acquire its own token during initialization before releasing navigation.

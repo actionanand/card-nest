@@ -2975,6 +2975,18 @@ describe('SMS approved import integrity', () => {
     expect(service.notice()).toBe('');
     expect(count('card_transactions')).toBe(0);
   });
+  it('does not overwrite a newer durable decision from an older review session', async () => {
+    const candidate = stage(evidence());
+    const [first, stale] = await Promise.all([
+      service.decide(candidate, 'DEFERRED', 'PENDING'),
+      service.decide(candidate, 'REJECTED', 'PENDING'),
+    ]);
+    expect([first, stale]).toEqual(['committed', 'unchanged']);
+    expect(rows('SELECT state FROM sms_candidates WHERE id=?', [candidate.id])).toEqual([
+      { state: 'DEFERRED' },
+    ]);
+  });
+
   it('reject survives restaging and cannot be imported until deliberately reopened', async () => {
     const candidate = stage(evidence());
     await service.decide(candidate, 'REJECTED');

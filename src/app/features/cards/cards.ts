@@ -20,7 +20,6 @@ import {
   gracePeriodBreakdown,
   paymentDueDate,
   paymentWindowDays,
-  latestStatementDateFor,
   statementDateFor,
   toIsoDate,
 } from '../../core/services/billing-cycle';
@@ -549,9 +548,13 @@ export class CardsPage {
     if (card.archived) return null;
     const filter = this.cardFilter();
     if (filter === 'DUE') {
-      const days = daysBetween(this.calendarDate(), this.dueDate(card));
-      return this.billIsDue(card)
-        ? { label: this.uiPreferences.dueLabel(days), tone: this.dueTone(days) }
+      const due = this.store.cardBillingDue(card.id);
+      const days = this.cardDueDays(card);
+      return due.amountMinor > 0
+        ? {
+            label: this.uiPreferences.dueLabel(days, due.dueDates),
+            tone: days === null ? 'comfortable' : this.dueTone(days),
+          }
         : { label: 'No due', tone: 'comfortable' };
     }
     if (filter === 'GRACE') {
@@ -596,30 +599,50 @@ export class CardsPage {
   nextStatement(card: CreditCard): Date {
     return statementDateFor(this.calendarDate(), card.statementDay);
   }
-  currentStatement(card: CreditCard): Date {
-    return this.billIsDue(card)
-      ? latestStatementDateFor(this.calendarDate(), card.statementDay)
-      : this.nextStatement(card);
+  currentStatement(card: CreditCard): Date | null {
+    const billed = this.store.cardBillingDue(card.id);
+    if (!billed.amountMinor) return this.nextStatement(card);
+    return billed.statementDate ? new Date(billed.statementDate + 'T00:00:00') : null;
   }
   billIsDue(card: CreditCard): boolean {
     return this.dueAmount(card) > 0;
   }
-  dueStatusLabel(card: CreditCard): string {
-    return this.uiPreferences.dueLabel(daysBetween(this.calendarDate(), this.dueDate(card)));
+
+  private cardDueDays(card: CreditCard): number | null {
+    const due = this.store.cardBillingDue(card.id);
+    return due.dueDate
+      ? daysBetween(new Date(due.calendarDate + 'T00:00:00'), new Date(due.dueDate + 'T00:00:00'))
+      : null;
   }
 
-  dueDate(card: CreditCard): Date {
-    return paymentDueDate(this.currentStatement(card), card);
+  dueStatusLabel(card: CreditCard): string {
+    return this.uiPreferences.dueLabel(
+      this.cardDueDays(card),
+      this.store.cardBillingDue(card.id).dueDates,
+    );
+  }
+
+  dueDateLabel(card: CreditCard): string {
+    const due = this.store.cardBillingDue(card.id);
+    if (!due.amountMinor) return this.date(paymentDueDate(this.nextStatement(card), card));
+    return (
+      due.dueDates.map((date) => this.dates.format(date)).join(' · ') || 'Check card statement'
+    );
   }
   statementCountdown(card: CreditCard): string {
-    if (this.billIsDue(card)) return `Bill generated on ${this.date(this.currentStatement(card))}`;
+    if (this.billIsDue(card)) {
+      const statement = this.currentStatement(card);
+      return statement
+        ? 'Bill generated on ' + this.date(statement)
+        : 'Billed balance across statements';
+    }
     const days = Math.max(0, daysBetween(new Date(), this.nextStatement(card)));
     return days === 0
       ? 'Bill generates today'
       : `Bill generates in ${days} ${days === 1 ? 'day' : 'days'}`;
   }
-  date(value: Date): string {
-    return this.dates.format(value);
+  date(value: Date | null): string {
+    return value ? this.dates.format(value) : 'Multiple statements';
   }
   dueAmount(card: CreditCard): number {
     return this.store.cardDueAmount(card.id);
@@ -633,7 +656,7 @@ export class CardsPage {
       ? 'Advance credit'
       : value === 0
         ? 'Fully paid'
-        : daysBetween(new Date(), this.dueDate(card)) < 0
+        : (this.cardDueDays(card) ?? 0) < 0
           ? 'Overdue'
           : 'Payment pending';
   }
@@ -1753,7 +1776,7 @@ export class CardsPage {
   private compareCards(a: CreditCard, b: CreditCard): number {
     const sort = this.cardSort();
     if (sort === 'DUE_SOON') {
-      const diff = this.dueDate(a).getTime() - this.dueDate(b).getTime();
+      const diff = (this.cardDueDays(a) ?? Infinity) - (this.cardDueDays(b) ?? Infinity);
       if (diff !== 0) return diff;
     } else if (sort === 'GRACE_LONGEST') {
       const diff = this.grace(b) - this.grace(a);

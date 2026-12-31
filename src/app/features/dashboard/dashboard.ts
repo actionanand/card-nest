@@ -3,12 +3,6 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import {
-  daysBetween,
-  paymentDueDate,
-  latestStatementDateFor,
-  toIsoDate,
-} from '../../core/services/billing-cycle';
-import {
   formatMoney,
   transactionEffect,
   spendingContribution,
@@ -18,8 +12,8 @@ import { netInformationalWalletSpending } from '../../core/services/financial-sp
 import { AppIcon } from '../../shared/app-icon';
 import { AppDatePipe } from '../../core/services/date-format.service';
 import { CardNetworkLogo } from '../../shared/card-network-logo';
-import { CardTransaction, CreditCard } from '../../core/models/domain';
-import { currentLocalCalendar, DeviceCalendarClock } from '../../core/services/device-date';
+import { CardTransaction } from '../../core/models/domain';
+import { calendarDayDifference, DeviceCalendarClock } from '../../core/services/device-date';
 
 type BreakdownView = 'OUTSTANDING' | 'STATEMENT' | 'UNBILLED';
 
@@ -45,14 +39,18 @@ export class DashboardPage {
   readonly upcomingPayments = computed(() =>
     this.store
       .activeCards()
-      .map((card) => ({
-        card,
-        amount: this.store.cardDueAmount(card.id),
-        days: this.daysUntilDue(card.id),
-        dueDate: this.cardStatementDueDate(card),
-      }))
+      .map((card) => {
+        const due = this.store.cardBillingDue(card.id);
+        return {
+          card,
+          amount: due.amountMinor,
+          dueDate: due.dueDate,
+          dueDates: due.dueDates,
+          days: due.dueDate ? calendarDayDifference(due.calendarDate, due.dueDate) : null,
+        };
+      })
       .filter((payment) => payment.amount > 0)
-      .sort((left, right) => left.days - right.days),
+      .sort((left, right) => (left.days ?? Infinity) - (right.days ?? Infinity)),
   );
   readonly hasBudget = computed(
     () => Number.isFinite(this.store.monthlyBudgetMinor()) && this.store.monthlyBudgetMinor() > 0,
@@ -125,12 +123,14 @@ export class DashboardPage {
         const carriedForwardMinor =
           view === 'UNBILLED' ? 0 : this.store.cardCarriedForwardMinor(card.id);
         const activity = transactions.reduce((sum, item) => sum + transactionEffect(item), 0);
-        const subtotal = Math.max(0, carriedForwardMinor + activity);
+        const due = view === 'STATEMENT' ? this.store.cardBillingDue(card.id) : null;
+        const subtotal = due?.amountMinor ?? Math.max(0, carriedForwardMinor + activity);
         return {
           card,
           subtotal,
           carriedForwardMinor,
-          dueDate: view === 'STATEMENT' ? this.cardStatementDueDate(card) : null,
+          dueDate: due?.dueDate ?? null,
+          dueDates: due?.dueDates ?? [],
           transactions: [...transactions].sort((left, right) =>
             right.transactionDate.localeCompare(left.transactionDate),
           ),
@@ -153,11 +153,6 @@ export class DashboardPage {
       ? (this.breakdownGroups().find((group) => group.dueDate)?.dueDate ?? null)
       : null,
   );
-
-  private cardStatementDueDate(card: CreditCard): string {
-    const reference = this.localCalendarReference();
-    return toIsoDate(paymentDueDate(latestStatementDateFor(reference, card.statementDay), card));
-  }
 
   /** Whether a row lowers what is owed (payments, refunds, cashbacks). */
   rowReducesBalance(transaction: CardTransaction): boolean {
@@ -256,22 +251,14 @@ export class DashboardPage {
   isCredit(type: string): boolean {
     return ['PAYMENT', 'REFUND', 'CASHBACK', 'CREDIT'].includes(type);
   }
-  daysUntilDue(cardId: string): number {
-    const card = this.store.cards().find((item) => item.id === cardId);
-    if (!card) return 0;
-    return this.dueDays(this.cardStatementDueDate(card));
-  }
-  dueTone(days: number): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
+  dueTone(days: number | null): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
+    if (days === null) return 'comfortable';
     if (days < 0) return 'overdue';
     if (days <= 3) return 'urgent';
     if (days <= 8) return 'soon';
     return 'comfortable';
   }
   dueDays(dateIso: string): number {
-    return daysBetween(this.localCalendarReference(), new Date(`${dateIso}T00:00:00`));
-  }
-  private localCalendarReference(): Date {
-    this.calendarClock.calendar();
-    return new Date(`${currentLocalCalendar().dateIso}T12:00:00`);
+    return calendarDayDifference(this.calendarClock.calendar().dateIso, dateIso);
   }
 }

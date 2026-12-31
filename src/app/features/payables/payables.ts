@@ -2,12 +2,7 @@ import { UiPreferencesService } from '../../core/services/ui-preferences.service
 import { DeviceCalendarClock } from '../../core/services/device-date';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CreditCard, LoanCommitment } from '../../core/models/domain';
-import {
-  daysBetween,
-  paymentDueDate,
-  latestStatementDateFor,
-  toIsoDate,
-} from '../../core/services/billing-cycle';
+import { daysBetween, toIsoDate } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { AppDatePipe } from '../../core/services/date-format.service';
 import { formatMoney } from '../../core/services/money';
@@ -17,7 +12,8 @@ type PayableOwner = 'ALL' | 'ME' | 'FRIENDS';
 interface CardPayable {
   readonly card: CreditCard;
   readonly amountMinor: number;
-  readonly dueDate: string;
+  readonly dueDate: string | null;
+  readonly dueDates: readonly string[];
 }
 interface LoanPayable {
   readonly loan: LoanCommitment;
@@ -40,13 +36,9 @@ export class PayablesPage {
     if (this.owner() === 'FRIENDS') return [];
     return this.store
       .activeCards()
-      .map((card) => ({
-        card,
-        amountMinor: this.store.cardDueAmount(card.id),
-        dueDate: this.cardStatementDueDate(card),
-      }))
+      .map((card) => ({ card, ...this.store.cardBillingDue(card.id) }))
       .filter((payable) => payable.amountMinor > 0)
-      .sort((left, right) => left.dueDate.localeCompare(right.dueDate));
+      .sort((left, right) => (left.dueDate ?? '').localeCompare(right.dueDate ?? ''));
   });
   readonly loanPayables = computed<readonly LoanPayable[]>(() =>
     this.store
@@ -79,12 +71,12 @@ export class PayablesPage {
   dueLabel(days: number): string {
     return this.preferences.dueLabel(days);
   }
-  private cardStatementDueDate(card: CreditCard): string {
-    const reference = new Date(this.clock.indiaDate() + 'T12:00:00');
-    return toIsoDate(paymentDueDate(latestStatementDateFor(reference, card.statementDay), card));
+  mixedDueLabel(dueDates: readonly string[]): string {
+    return this.preferences.dueLabel(null, dueDates);
   }
+
   private upcomingLoanPayable(loan: LoanCommitment): LoanPayable | null {
-    const today = new Date(this.clock.indiaDate() + 'T12:00:00');
+    const today = new Date(this.clock.calendar().dateIso + 'T12:00:00');
     for (let offset = 0; offset < 2; offset += 1) {
       const month = new Date(today.getFullYear(), today.getMonth() + offset, 1, 12);
       const due = new Date(

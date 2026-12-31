@@ -388,6 +388,13 @@
   </div>
 }
 
+@if (database.writeRecoveryNeeded() && appLock.foreground() && !appLock.locked()) {
+  <div class="snackbar snackbar--warning" role="alert">
+    CardNest could not confirm a storage change. Restart CardNest, then check the saved record
+    before entering it again.
+  </div>
+}
+
 <app-loader
   [available]="
     appLock.foreground() && !appLock.locked() && !showNotificationPermissionConfirmation()

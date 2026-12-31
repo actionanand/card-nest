@@ -17,6 +17,7 @@ import {
   BalanceTiming,
   CardTransaction,
   CardStatement,
+  CreditCard,
   Category,
   ConsumerWallet,
   ConsumerWalletEvent,
@@ -114,6 +115,64 @@ export function reviewSourceIdentity(source: PaymentSource): string {
     source.vehicleNumber,
     source.fastagId,
     source.balanceCutoverAt,
+  ]);
+}
+
+export function reviewCardIdentity(
+  card: Pick<CreditCard, 'issuerName' | 'lastDigits' | 'currencyCode'>,
+): string {
+  return JSON.stringify([card.issuerName, card.lastDigits, card.currencyCode]);
+}
+
+export function reviewTransactionIdentity(
+  transaction: CardTransaction | undefined,
+): string | undefined {
+  if (!transaction) return undefined;
+  const {
+    cardId,
+    type,
+    amountMinor,
+    currencyCode,
+    transactionDate,
+    transactionTime,
+    reference,
+    relatedTransactionId,
+    splitGroupId,
+    paymentMethod,
+  } = transaction;
+  return JSON.stringify([
+    cardId,
+    type,
+    amountMinor,
+    currencyCode,
+    transactionDate,
+    transactionTime,
+    reference,
+    relatedTransactionId,
+    splitGroupId,
+    paymentMethod,
+  ]);
+}
+
+export function reviewTransferIdentity(transfer: SourceTransfer | undefined): string | undefined {
+  if (!transfer) return undefined;
+  const {
+    kind,
+    fromSourceId,
+    toSourceId,
+    paymentTransactionId,
+    amountMinor,
+    transferDate,
+    reference,
+  } = transfer;
+  return JSON.stringify([
+    kind,
+    fromSourceId,
+    toSourceId,
+    paymentTransactionId,
+    amountMinor,
+    transferDate,
+    reference,
   ]);
 }
 
@@ -389,15 +448,11 @@ export class SmsReviewService {
       [reference.id],
     );
     if (!card) return false;
-    const stored = JSON.parse(card.payload) as {
-      archived?: boolean;
-      deletedAt?: string;
-      updatedAt?: string;
-    };
+    const stored = JSON.parse(card.payload) as CreditCard;
     return (
       !stored.archived &&
       !stored.deletedAt &&
-      (!reference.version || stored.updatedAt === reference.version)
+      (!reference.version || reviewCardIdentity(stored) === reference.version)
     );
   }
 
@@ -409,13 +464,17 @@ export class SmsReviewService {
     const { id, kind, version, sourceId, amountMinor, transactionType, transactionDate } =
       reference;
     switch (kind) {
-      case 'wallet': {
-        const [row] = await tx.query<{ id: string }>(
-          'SELECT id FROM consumer_wallets WHERE id=? AND archived=0',
-          [id],
+      case 'wallet':
+        return (
+          !!sourceId &&
+          this.store.canResumeWalletLoad(
+            tx,
+            id,
+            sourceId,
+            transactionDate,
+            candidate.item?.eventTime,
+          )
         );
-        return !!row;
-      }
       case 'split': {
         if (!sourceId) return false;
         const rows = await tx.query<{ payload: string }>('SELECT payload FROM card_transactions');
@@ -431,7 +490,7 @@ export class SmsReviewService {
         const transaction = JSON.parse(row.payload) as CardTransaction;
         if (
           transaction.emiCancelled ||
-          (version && transaction.updatedAt !== version) ||
+          (version && reviewTransactionIdentity(transaction) !== version) ||
           (sourceId && transaction.cardId !== sourceId) ||
           (transactionType && transaction.type !== transactionType) ||
           (amountMinor !== undefined && transaction.amountMinor !== amountMinor) ||
@@ -469,7 +528,7 @@ export class SmsReviewService {
         if (!row) return false;
         const transfer = JSON.parse(row.payload) as SourceTransfer;
         return (
-          (!version || transfer.updatedAt === version) &&
+          (!version || reviewTransferIdentity(transfer) === version) &&
           (amountMinor === undefined || transfer.amountMinor === amountMinor)
         );
       }
@@ -1495,14 +1554,33 @@ export class SmsReviewService {
   async decide(
     candidate: SmsCandidate,
     state: 'REJECTED' | 'DEFERRED' | 'IGNORED' | 'PENDING',
-  ): Promise<void> {
+    expectedState?: ReviewState,
+  ): Promise<'committed' | 'committed-refresh-failed' | 'unchanged'> {
     this.assertUnlocked();
-    await this.database.run(
-      `UPDATE sms_candidates SET state=?, decision=CASE WHEN decision='RESTORE_REVIEW_REQUIRED' THEN decision ELSE ? END, updated_at=? WHERE id=? AND state NOT IN ('IMPORTED','MATCHED_EXISTING')`,
-      [state, `Manual review: ${state}`, this.nextDecisionAt(), candidate.id],
-    );
-    await this.refresh();
+    const changed = await this.database.atomic(async (tx) => {
+      this.assertUnlocked();
+      return tx.run(
+        `UPDATE sms_candidates SET state=?, decision=CASE WHEN decision='RESTORE_REVIEW_REQUIRED' THEN decision ELSE ? END, updated_at=? WHERE id=? AND state<>? AND state NOT IN ('IMPORTED','MATCHED_EXISTING') AND (? IS NULL OR state=?)`,
+        [
+          state,
+          'Manual review: ' + state,
+          this.nextDecisionAt(),
+          candidate.id,
+          state,
+          expectedState ?? null,
+          expectedState ?? null,
+        ],
+      );
+    });
+    if (!changed) return 'unchanged';
+    try {
+      await this.refresh();
+      return 'committed';
+    } catch {
+      return 'committed-refresh-failed';
+    }
   }
+
   async rejectBatch(candidates: readonly SmsCandidate[]): Promise<void> {
     this.assertUnlocked();
     await this.database.atomic(async (tx) => {

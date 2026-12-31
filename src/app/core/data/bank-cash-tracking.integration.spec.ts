@@ -28,7 +28,10 @@ import {
   RecurringRule,
 } from '../models/domain';
 import { createEmiSchedule } from '../services/emi';
-import { SmsReviewService } from '../../features/sms-sync/sms-review.service';
+import {
+  reviewTransactionIdentity,
+  SmsReviewService,
+} from '../../features/sms-sync/sms-review.service';
 import { SmsCandidate, SmsEvidence } from '../../features/sms-sync/sms-model';
 import {
   defaultReviewFilters,
@@ -52,6 +55,7 @@ import { walletLoadApprovalMatches } from '../services/wallet-loading';
 import { CategoriesPage } from '../../features/categories/categories';
 import { LoadingService } from '../services/loading.service';
 import { LoansPage } from '../../features/loans/loans';
+import { PayablesPage } from '../../features/payables/payables';
 import { DashboardPage } from '../../features/dashboard/dashboard';
 import { WalletsPage } from '../../features/wallets/wallets';
 
@@ -2934,8 +2938,179 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         ),
       ).toBe(true);
       transactions.destroy();
+
+      const originalSchedule = store.emiInstallments();
+      for (const updated of [
+        { ...emiCard, statementDay: 10 },
+        { ...emiCard, statementDay: 25 },
+        { ...emiCard, daysAfterStatement: 30 },
+        { ...emiCard, excludeStatementDayTransactions: !excludeStatementDayTransactions },
+      ]) {
+        await store.updateCardAndWait(updated);
+        expect(store.emiInstallments()).toEqual(originalSchedule);
+        const due = store.cardBillingDue(card.id, reference);
+        expect(due.dueDates).toContain('2027-01-04');
+        const shouldMix =
+          updated.statementDay === 20 &&
+          !updated.excludeStatementDayTransactions &&
+          updated.daysAfterStatement === 30;
+        expect(due.dueDate).toBe(shouldMix ? null : '2027-01-04');
+        expect(
+          store.installmentStatementDate(
+            store.transactions().find(({ id }) => id === original.id)!,
+          ),
+        ).toBe('2026-12-20');
+      }
+
+      await store.updateCardAndWait({ ...emiCard, statementDay: 10 });
+      expect(store.cardBillingDue(card.id, new Date('2026-12-18T06:30:00Z')).amountMinor).toBe(0);
+      const afterEdit = TestBed.runInInjectionContext(() => new CardNestStore());
+      await afterEdit.initialisePreferences();
+      expect(afterEdit.cardBillingDue(card.id, reference)).toMatchObject({
+        amountMinor: 100000,
+        statementDate: '2026-12-20',
+        dueDate: '2027-01-04',
+      });
+      expect(afterEdit.emiInstallments()).toEqual(originalSchedule);
+      const changedCard = TestBed.createComponent(CardsPage);
+      const changedPayables = TestBed.createComponent(PayablesPage);
+      const changedReminders = TestBed.createComponent(RemindersPage);
+      const reloadedCard = store.cards().find((row) => row.id === card.id)!;
+      expect(changedCard.componentInstance.dueDateLabel(reloadedCard)).toBe('04-01-2027');
+      expect(changedPayables.componentInstance.cardPayables()[0].dueDate).toBe('2027-01-04');
+      expect(changedReminders.componentInstance.allReminders()[0].dueDates).toEqual(['2027-01-04']);
+      const changeGrouping = TestBed.createComponent(TransactionsPage);
+      changeGrouping.componentInstance.sourceFilter.set(card.id);
+      expect(
+        changeGrouping.componentInstance
+          .groups()
+          .find((group) => group.label === '20-12-2026')
+          ?.activities.some(
+            (activity) =>
+              activity.kind === 'CARD_TRANSACTION' && activity.transaction.id === original.id,
+          ),
+      ).toBe(true);
+      changedCard.destroy();
+      changedPayables.destroy();
+      changedReminders.destroy();
+      changeGrouping.destroy();
+
+      const newTerms = { ...emiCard, statementDay: 25 };
+      await store.updateCardAndWait(newTerms);
+      const second = purchase({
+        id: 'synthetic-second-plan-purchase',
+        cardId: card.id,
+        amountMinor: 300000,
+        transactionDate: '2026-12-19',
+      });
+      await store.saveManualTransaction(second);
+      const secondPlan = {
+        ...plan,
+        id: 'synthetic-second-plan',
+        transactionId: second.id,
+        originalTransactionDate: second.transactionDate,
+        startDate: '2026-12-25',
+      };
+      await store.saveEmiPlan(secondPlan, createEmiSchedule(secondPlan, newTerms));
+      const afterBothStatements = new Date('2026-12-26T06:30:00Z');
+      vi.setSystemTime(afterBothStatements);
+      const mixed = store.cardBillingDue(card.id, afterBothStatements);
+      expect(mixed).toMatchObject({
+        amountMinor: 205000,
+        dueDate: null,
+        dueDates: ['2027-01-04', '2027-01-09'],
+      });
+      await store.recordPayment(card.id, 100000, 'Synthetic first installment payment');
+      const firstInstallment = store
+        .emiInstallments()
+        .find((row) => row.emiPlanId === plan.id && row.installmentNumber === 1)!;
+      await database.run(
+        "UPDATE emi_installments SET paid=1,payload=json_set(payload,'$.paid',json('true')) WHERE id=?",
+        [firstInstallment.id!],
+      );
+      await store.closeEmiPlan(secondPlan.id);
+      const reloaded = TestBed.runInInjectionContext(() => new CardNestStore());
+      await reloaded.initialisePreferences();
+      expect(reloaded.cardBillingDue(card.id, afterBothStatements)).toMatchObject({
+        amountMinor: 105000,
+        dueDate: '2027-01-09',
+      });
+      expect(
+        reloaded.emiInstallments().find((row) => row.id === firstInstallment.id),
+      ).toMatchObject({
+        paid: true,
+        statementDate: '2026-12-20',
+        dueDate: '2027-01-04',
+      });
+      expect(reloaded.emiPlans().find((row) => row.id === secondPlan.id)?.status).toBe('CANCELLED');
+      expect(
+        reloaded
+          .transactions()
+          .filter((row) => row.emiPlanId === secondPlan.id && row.emiCancelled),
+      ).toHaveLength(2);
+      await database.run(
+        "UPDATE emi_plans SET status='COMPLETED',payload=json_set(payload,'$.status','COMPLETED') WHERE id=?",
+        [plan.id],
+      );
+      await reloaded.updateCardAndWait({ ...newTerms, statementDay: 10, daysAfterStatement: 30 });
+      await reloaded.initialisePreferences();
+      expect(reloaded.emiPlans().find((row) => row.id === plan.id)?.status).toBe('COMPLETED');
+      expect(
+        reloaded.emiInstallments().find((row) => row.id === firstInstallment.id),
+      ).toMatchObject({
+        paid: true,
+        statementDate: '2026-12-20',
+        dueDate: '2027-01-04',
+      });
     },
   );
+
+  it('uses one device-local calendar for card obligations when the session timezone changes', async () => {
+    const { store } = await boot();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T05:00:00Z'));
+    const clock = TestBed.inject(DeviceCalendarClock);
+    const billingCard: CreditCard = {
+      ...card,
+      openingBalanceMinor: 10000,
+      statementDay: 20,
+      dueDateMode: 'DAYS_AFTER_STATEMENT',
+      daysAfterStatement: 15,
+      adjustDueDateOnWeekend: false,
+    };
+    store.addCard(billingCard);
+    await settle();
+    const dashboard = TestBed.createComponent(DashboardPage);
+    const cards = TestBed.createComponent(CardsPage);
+    const payables = TestBed.createComponent(PayablesPage);
+    const reminders = TestBed.createComponent(RemindersPage);
+    for (const [zone, calendarDate, dueDate] of [
+      ['America/Los_Angeles', '2026-12-19', '2026-12-05'],
+      ['America/New_York', '2026-12-20', '2027-01-04'],
+      ['UTC', '2026-12-20', '2027-01-04'],
+      ['Asia/Kolkata', '2026-12-20', '2027-01-04'],
+      ['Pacific/Kiritimati', '2026-12-20', '2027-01-04'],
+      ['Pacific/Auckland', '2026-12-20', '2027-01-04'],
+    ]) {
+      deviceZone(zone);
+      clock.refresh();
+      expect(store.cardBillingDue(card.id)).toMatchObject({
+        amountMinor: 10000,
+        calendarDate,
+        dueDate,
+      });
+      expect(dashboard.componentInstance.upcomingPayments()[0].dueDate).toBe(dueDate);
+      expect(payables.componentInstance.cardPayables()[0].dueDate).toBe(dueDate);
+      expect(reminders.componentInstance.allReminders()[0].dueDates).toEqual([dueDate]);
+      expect(cards.componentInstance.dueDateLabel(billingCard)).toBe(
+        dueDate.split('-').reverse().join('-'),
+      );
+    }
+    dashboard.destroy();
+    cards.destroy();
+    payables.destroy();
+    reminders.destroy();
+  });
 
   it('rolls back every EMI conversion stage and atomically reschedules and closes without changing the schedule formula', async () => {
     const { store } = await boot();
@@ -3091,7 +3266,7 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
         id: entry.id,
         kind: 'transaction',
         sourceId: entry.cardId,
-        version: entry.updatedAt,
+        version: reviewTransactionIdentity(entry),
         unlinked: 'BANK',
       },
     ] as const;
@@ -3102,6 +3277,62 @@ describe('Bank/UPI and Cash tracking with SQLite', () => {
     );
     expect(await service.validateResumedReview(pending, selected)).toEqual(['existing']);
     expect(store.transactions().find(({ id }) => id === entry.id)?.updatedAt).toBe(entry.updatedAt);
+  });
+
+  it('invalidates an existing wallet destination when the saved funding permission or feature changes', async () => {
+    const { store } = await boot();
+    const walletId = 'synthetic-resume-wallet';
+    const mealSource = {
+      id: 'synthetic-meal-source',
+      nickname: 'Synthetic meal funding',
+      kind: 'MEAL',
+      noLimit: false,
+      autoLoad: false,
+      archived: false,
+    } satisfies PaymentSource;
+    const wallet = {
+      id: walletId,
+      kind: 'STANDARD',
+      archived: false,
+      allowMealCouponFunding: true,
+    };
+    await database.run(
+      "INSERT OR REPLACE INTO app_preferences(key,encrypted_value) VALUES('consumer_wallets_feature_state','ENABLED')",
+    );
+    await database.run(
+      "INSERT OR REPLACE INTO app_preferences(key,encrypted_value) VALUES('payment_sources',?)",
+      [JSON.stringify([mealSource])],
+    );
+    await database.run(
+      'INSERT INTO consumer_wallets(id,provider_id,wallet_kind,payload,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+      [walletId, 'synthetic', wallet.kind, JSON.stringify(wallet), 'before', 'before'],
+    );
+    const candidate = await stage(
+      evidence({ id: 'e'.repeat(64), kind: 'PLUXEE_PURCHASE', merchant: 'Synthetic meal' }),
+    );
+    const service = TestBed.inject(SmsReviewService);
+    const references = [
+      { field: 'walletDestination', id: walletId, kind: 'wallet', sourceId: mealSource.id },
+    ] as const;
+    expect(await service.validateResumedReview(candidate, references)).toEqual([]);
+    await database.run('UPDATE consumer_wallets SET payload=? WHERE id=?', [
+      JSON.stringify({ ...wallet, allowMealCouponFunding: false }),
+      walletId,
+    ]);
+    expect(await service.validateResumedReview(candidate, references)).toEqual([
+      'walletDestination',
+    ]);
+    await database.run('UPDATE consumer_wallets SET payload=? WHERE id=?', [
+      JSON.stringify(wallet),
+      walletId,
+    ]);
+    await database.run(
+      "UPDATE app_preferences SET encrypted_value='DISABLED' WHERE key='consumer_wallets_feature_state'",
+    );
+    expect(await service.validateResumedReview(candidate, references)).toEqual([
+      'walletDestination',
+    ]);
+    expect(store.transactions()).toHaveLength(0);
   });
 
   it('keeps loan editing and the loader active until SQLite commits and permits retry after rollback', async () => {

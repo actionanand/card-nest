@@ -1,4 +1,4 @@
-import { DestroyRef, Injector, inject } from '@angular/core';
+import { DestroyRef, Injector, inject, signal } from '@angular/core';
 import {
   NavigationCancel,
   NavigationError,
@@ -87,6 +87,56 @@ describe('Foreground loading ownership', () => {
     expect(await guard).toBe(true);
     expect(loader.message()).toBe('Loading reports…');
     end();
+    expect(loader.active()).toBe(false);
+  });
+
+  it('announces slow work without retiring the write or enabling a duplicate', async () => {
+    vi.useFakeTimers();
+    try {
+      const loader = TestBed.inject(LoadingService);
+      const owner = {};
+      const commit = deferred();
+      const write = vi.fn(() => commit.promise);
+      const pending = loader.submit(owner, 'write', 'Saving transaction…', write);
+      expect(loader.takingLonger()).toBe(false);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(loader.takingLonger()).toBe(true);
+      expect(loader.message()).toBe('Saving transaction…');
+      expect(loader.canCancelNavigation()).toBe(false);
+      await loader.submit(owner, 'write', 'Saving transaction…', write);
+      expect(write).toHaveBeenCalledOnce();
+      commit.resolve();
+      await pending;
+      expect(loader.takingLonger()).toBe(false);
+      expect(loader.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels only the current navigation and waits for the router to settle it', () => {
+    const loader = TestBed.inject(LoadingService);
+    const events = new Subject<NavigationStart | NavigationCancel>();
+    const abort = vi.fn(() =>
+      events.next(new NavigationCancel(1, '/reports', 'cancelled by user')),
+    );
+    TestBed.runInInjectionContext(() =>
+      loader.connectRouter(
+        {
+          events,
+          currentNavigation: signal({ id: 1, abort }),
+        },
+        inject(DestroyRef),
+        inject(Injector),
+      ),
+    );
+    events.next(new NavigationStart(1, '/reports'));
+    const endWrite = loader.begin('Saving…');
+    loader.cancelNavigation();
+    expect(abort).not.toHaveBeenCalled();
+    endWrite();
+    loader.cancelNavigation();
+    expect(abort).toHaveBeenCalledOnce();
     expect(loader.active()).toBe(false);
   });
 });

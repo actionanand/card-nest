@@ -466,7 +466,7 @@
                 </div>
                 <span class="transaction-value">
                   <time [attr.datetime]="adjustment.createdAt">{{
-                    adjustment.createdAt.slice(0, 10) | appDate
+                    adjustment.createdAt | appDate: 'timestamp'
                   }}</time>
                 </span>
               </article>

@@ -60,7 +60,9 @@ export const appConfig: ApplicationConfig = {
           .then(() => parking.initialise())
           .then(() => {
             notifications.setUtilityReminders(utilities.reminderTargets());
-            return notifications.initialise(store.cards(), (cardId) => store.cardDueAmount(cardId));
+            return notifications.initialise(store.cards(), (cardId, reference) =>
+              store.cardBillingDue(cardId, reference),
+            );
           })
           .catch(() => undefined),
       );

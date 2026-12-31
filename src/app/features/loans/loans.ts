@@ -1,3 +1,4 @@
+import { DeviceCalendarClock } from '../../core/services/device-date';
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -14,7 +15,7 @@ import { SnackbarService } from '../../core/services/snackbar.service';
 import { AppSelectOption, AppSelectPicker } from '../../shared/app-select-picker';
 import { AppDatePicker } from '../../shared/app-date-picker';
 import { ProfileModal } from '../../shared/profile-modal';
-import { indiaCurrentMonth, indiaTodayIso } from '../../core/services/india-date';
+import { indiaTodayIso } from '../../core/services/india-date';
 import { createEmiSchedule } from '../../core/services/emi';
 
 type CommitmentFilter = 'ACTIVE' | 'INACTIVE' | 'ALL';
@@ -82,12 +83,14 @@ export class LoansPage {
           this.matchesOwner(loan.forFriendsOrRelatives ?? false),
       ),
   );
-  readonly currentMonthKey = indiaCurrentMonth();
-  readonly currentMonthLabel = new Date().toLocaleDateString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    month: 'long',
-    year: 'numeric',
-  });
+  private readonly financialClock = inject(DeviceCalendarClock);
+  readonly currentMonthKey = computed(() => this.financialClock.calendar().monthIso);
+  readonly currentMonthLabel = computed(() =>
+    new Date(this.currentMonthKey() + '-01T12:00:00').toLocaleDateString('en-IN', {
+      month: 'long',
+      year: 'numeric',
+    }),
+  );
   readonly recurringDueThisMonth = computed(() =>
     this.store
       .recurringRules()
@@ -107,7 +110,8 @@ export class LoansPage {
           this.installments(plan.id)
             .filter(
               (installment) =>
-                !installment.paid && installment.statementDate.startsWith(this.currentMonthKey),
+                !installment.paid &&
+                installment.dueDate.startsWith(this.financialClock.calendar().monthIso),
             )
             .reduce((sum, installment) => sum + installment.totalMinor, 0),
         0,
@@ -247,7 +251,7 @@ export class LoansPage {
     this.emiStartForm.controls.startDate.setValue(value);
   }
   setEmiStartToCurrentMonth(offset: number): void {
-    const [year, month] = indiaCurrentMonth().split('-').map(Number);
+    const [year, month] = this.financialClock.calendar().monthIso.split('-').map(Number);
     const date = new Date(year, month - 1 + offset, 1, 12);
     this.emiStartForm.controls.startDate.setValue(this.localIso(date));
   }
@@ -317,16 +321,16 @@ export class LoansPage {
     return `${nextIndex === -1 ? dates.length : nextIndex + 1}/${dates.length}`;
   }
   nextInstallment(planId: string): EmiInstallment | undefined {
-    const month = indiaCurrentMonth();
+    const month = this.financialClock.calendar().monthIso;
     return this.installments(planId).find(
-      (item) => !item.paid && item.statementDate.slice(0, 7) >= month,
+      (item) => !item.paid && item.dueDate.slice(0, 7) >= month,
     );
   }
   repeatDebitDate(rule: RecurringRule): string | null {
     return rule.status === 'ACTIVE' ? (rule.nextOccurrenceDate ?? null) : null;
   }
   emiDebitDate(planId: string): string | null {
-    return this.nextInstallment(planId)?.statementDate ?? null;
+    return this.nextInstallment(planId)?.dueDate ?? null;
   }
   loanDebitDate(loan: LoanCommitment): string | null {
     if (loan.status !== 'ACTIVE') return null;
@@ -515,13 +519,13 @@ export class LoansPage {
 
   private recurringDueForMonth(rule: RecurringRule): number {
     const generated = this.repeatTransactions(rule.id).filter((transaction) =>
-      transaction.transactionDate.startsWith(this.currentMonthKey),
+      transaction.transactionDate.startsWith(this.currentMonthKey()),
     );
     const generatedTotal = generated.reduce(
       (total, transaction) => total + transaction.amountMinor,
       0,
     );
-    const nextIsThisMonth = rule.nextOccurrenceDate?.startsWith(this.currentMonthKey) ?? false;
+    const nextIsThisMonth = rule.nextOccurrenceDate?.startsWith(this.currentMonthKey()) ?? false;
     const nextAlreadyGenerated = generated.some(
       (transaction) => transaction.generatedOccurrenceDate === rule.nextOccurrenceDate,
     );
@@ -529,8 +533,8 @@ export class LoansPage {
   }
 
   private loanRunsInCurrentMonth(loan: LoanCommitment): boolean {
-    const monthStart = `${this.currentMonthKey}-01`;
-    const [year, month] = this.currentMonthKey.split('-').map(Number);
+    const monthStart = `${this.currentMonthKey()}-01`;
+    const [year, month] = this.currentMonthKey().split('-').map(Number);
     const monthEnd = this.localIso(new Date(year, month, 0, 12));
     return loan.startDate <= monthEnd && loan.endDate >= monthStart;
   }

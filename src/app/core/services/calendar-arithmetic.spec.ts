@@ -11,15 +11,15 @@ require.extensions['.ts'] = (module, file) => {
   module._compile(ts.transpileModule(source, { compilerOptions: options }).outputText, file);
 };
 const { eligibleEmiCycles, createEmiSchedule } = require('./src/app/core/services/emi.ts');
-function methods(file, names) {
+function methods(file, className, names) {
   const text = fs.readFileSync(file, 'utf8');
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const cls = ast.statements.find(ts.isClassDeclaration);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === className);
   return cls.members.filter(member => member.name && names.includes(member.name.getText(ast)))
     .map(member => member.getText(ast)).join('\n');
 }
-const source = 'class StoreCalendar {' + methods('src/app/core/services/card-nest-store.ts', ['nextRecurringDate', 'nextLegacyNonCardRecurringDate']) +
-  '} class EditorCalendar {' + methods('src/app/features/transactions/transactions.ts', ['nextMonthlyOccurrence', 'nextNonCardMonthlyOccurrence']) +
+const source = 'class StoreCalendar {' + methods('src/app/core/services/card-nest-store.ts', 'CardNestStore', ['nextRecurringDate', 'nextLegacyNonCardRecurringDate']) +
+  '} class EditorCalendar {' + methods('src/app/features/transactions/transactions.ts', 'TransactionsPage', ['nextMonthlyOccurrence', 'nextNonCardMonthlyOccurrence']) +
   '} globalThis.store = new StoreCalendar(); globalThis.editor = new EditorCalendar();';
 const context = {};
 vm.createContext(context);

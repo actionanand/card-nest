@@ -160,6 +160,31 @@ describe('SQLite shared write queue', () => {
     await Promise.all([importWork, manualWrite]);
     expect(events).toEqual(['begin', 'import-ledger', 'import-binding', 'commit', 'manual-write']);
   });
+  it('blocks queued writes when commit and rollback cannot establish an outcome', async () => {
+    vi.mocked(CapacitorSQLite.commitTransaction).mockRejectedValueOnce(
+      new Error('commit response lost'),
+    );
+    vi.mocked(CapacitorSQLite.rollbackTransaction).mockRejectedValueOnce(
+      new Error('rollback unavailable'),
+    );
+    const nativeWrites = vi.mocked(CapacitorSQLite.run).mock.calls.length;
+    const attempt = database.atomic((tx) => tx.run('insert-synthetic-transaction'));
+    const duplicate = database.run('retry-synthetic-transaction');
+    const outcomes = await Promise.allSettled([attempt, duplicate]);
+    expect(outcomes).toEqual([
+      {
+        status: 'rejected',
+        reason: expect.objectContaining({ message: expect.stringContaining('could not confirm') }),
+      },
+      {
+        status: 'rejected',
+        reason: expect.objectContaining({ message: expect.stringContaining('could not confirm') }),
+      },
+    ]);
+    expect(database.writeRecoveryNeeded()).toBe(true);
+    expect(CapacitorSQLite.run).toHaveBeenCalledTimes(nativeWrites + 1);
+  });
+
   it('rolls back on failure and keeps the queue usable', async () => {
     await expect(
       database.atomic(async (tx) => {

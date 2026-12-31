@@ -1,3 +1,4 @@
+import { LoadingService } from '../../core/services/loading.service';
 import { TestBed } from '@angular/core/testing';
 import { computed, signal } from '@angular/core';
 import { SmsSyncPage } from './sms-sync';
@@ -751,6 +752,7 @@ describe('SMS review privacy and explicit approval UI', () => {
     reviewPage: signal(0),
     refresh: vi.fn().mockResolvedValue(undefined),
     approve: vi.fn(),
+    decide: vi.fn().mockResolvedValue('committed'),
     relatedFor: vi.fn().mockResolvedValue([]),
     validateResumedReview: vi.fn().mockResolvedValue([]),
     enable: vi.fn(),
@@ -1928,6 +1930,103 @@ describe('SMS review privacy and explicit approval UI', () => {
     expect(fixture.nativeElement.textContent).toContain('saved SMS changed');
     fixture.destroy();
   });
+  it.each(['validation', 'refresh'] as const)(
+    'keeps an edited draft when resume %s fails and restores it on retry',
+    async (failure) => {
+      const fixture = TestBed.createComponent(SmsSyncPage);
+      const page = fixture.componentInstance;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      page.open(demoCandidate());
+      page.editor.patchValue({ merchant: 'Synthetic edited merchant', amount: '29.75' });
+      fixture.detectChanges();
+      foreground.set(false);
+      fixture.detectChanges();
+      if (failure === 'refresh')
+        sync.refresh.mockRejectedValueOnce(new Error('temporary refresh error'));
+      else sync.validateResumedReview.mockRejectedValueOnce(new Error('temporary read error'));
+      locked.set(true);
+      foreground.set(true);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.review-dialog')).toBeNull();
+      locked.set(false);
+      fixture.detectChanges();
+      await vi.waitFor(() => expect(page.resumeFailed()).toBe(true));
+      expect(page.reviewSuspended()).toBe(true);
+      expect(page.editor.controls.amount.value).toBe('29.75');
+      page.approve(new Event('submit'));
+      expect(sync.approve).not.toHaveBeenCalled();
+      fixture.detectChanges();
+      const retry = [
+        ...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>),
+      ].find((button) => button.textContent?.trim() === 'Retry review');
+      retry?.click();
+      await vi.waitFor(() => expect(page.reviewSuspended()).toBe(false));
+      expect(page.editor.controls.merchant.value).toBe('Synthetic edited merchant');
+      fixture.destroy();
+    },
+  );
+
+  it.each(['DEFERRED', 'REJECTED'] as const)(
+    'owns a delayed %s decision without closing the newer popup',
+    async (state) => {
+      const fixture = TestBed.createComponent(SmsSyncPage);
+      const page = fixture.componentInstance;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const candidate = demoCandidate();
+      page.open(candidate);
+      let finish!: (outcome: string) => void;
+      sync.decide.mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      page.decide(candidate, state);
+      page.decide(candidate, 'REJECTED');
+      const loader = TestBed.inject(LoadingService);
+      expect(loader.active()).toBe(true);
+      await vi.waitFor(() => expect(sync.decide).toHaveBeenCalledTimes(1));
+      const newer = { ...candidate, id: 'synthetic-new-review' };
+      page.open(newer);
+      finish('committed');
+      await vi.waitFor(() => expect(loader.active()).toBe(false));
+      expect(page.selected()).toBe(newer);
+      expect(page.notice()).toBe('');
+      fixture.destroy();
+    },
+  );
+
+  it('guards a delayed approval, releases the loader on failure, and allows a known-safe retry', async () => {
+    const fixture = TestBed.createComponent(SmsSyncPage);
+    const page = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    store.cards.set([demoCard]);
+    page.open(demoCandidate());
+    page.editor.controls.source.setValue(demoCard.id);
+    let fail!: (error: Error) => void;
+    sync.approve.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        fail = reject;
+      }),
+    );
+    page.approve(new Event('submit'));
+    page.approve(new Event('submit'));
+    const loader = TestBed.inject(LoadingService);
+    expect(loader.message()).toBe('Approving SMS…');
+    expect(sync.approve).toHaveBeenCalledTimes(1);
+    fail(new Error('Synthetic rolled-back write'));
+    await vi.waitFor(() => expect(page.error()).toContain('rolled-back'));
+    expect(loader.active()).toBe(false);
+    expect(page.selected()).not.toBeNull();
+    sync.approve.mockResolvedValueOnce(undefined);
+    page.approve(new Event('submit'));
+    await vi.waitFor(() => expect(page.selected()).toBeNull());
+    expect(sync.approve).toHaveBeenCalledTimes(2);
+    fixture.destroy();
+  });
+
   it('does not reopen or resubmit an approval that completes while backgrounded', async () => {
     const fixture = TestBed.createComponent(SmsSyncPage);
     fixture.detectChanges();

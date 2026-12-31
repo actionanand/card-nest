@@ -54,8 +54,13 @@
           ><span
             ><strong>{{ payable.card.nickname }}</strong
             ><small
-              >{{ payable.card.issuerName }} · Due {{ payable.dueDate | appDate }}</small
-            ></span
+              >{{ payable.card.issuerName }} ·
+              @if (payable.dueDate) {
+                Due {{ payable.dueDate | appDate }}
+              } @else {
+                {{ mixedDueLabel(payable.dueDates) }}
+              }
+            </small></span
           ><strong>{{ money(payable.amountMinor) }}</strong>
         </article>
       }

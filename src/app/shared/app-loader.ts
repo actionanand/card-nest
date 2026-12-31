@@ -20,7 +20,20 @@ const DISPLAY_THRESHOLD_MS = 75;
         (keydown.escape)="$event.preventDefault(); $event.stopPropagation()"
       >
         <span class="loader" aria-hidden="true"></span>
-        <p role="status" aria-live="polite">{{ loading.message() }}</p>
+        <p role="status" aria-live="polite">
+          {{ loading.message() }}
+          @if (loading.takingLonger()) {
+            <span class="loading-detail">
+              Still waiting. If you close CardNest before a write finishes, check the saved record
+              before trying again.
+            </span>
+          }
+        </p>
+        @if (loading.takingLonger() && loading.canCancelNavigation()) {
+          <button type="button" class="btn" (click)="loading.cancelNavigation()">
+            Cancel navigation
+          </button>
+        }
       </div>
     </dialog>
   `,

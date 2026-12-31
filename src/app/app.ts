@@ -170,7 +170,9 @@ export class App {
       const cards = this.store.cards();
       this.store.transactions();
       this.notifications.setUtilityReminders(this.utilities.reminderTargets());
-      void this.notifications.reschedule(cards, (cardId) => this.store.cardDueAmount(cardId));
+      void this.notifications.reschedule(cards, (cardId, reference) =>
+        this.store.cardBillingDue(cardId, reference),
+      );
     });
 
     effect(() => {
@@ -231,8 +233,9 @@ export class App {
 
   async confirmNotificationPermission(): Promise<void> {
     this.showNotificationPermissionConfirmation.set(false);
-    const granted = await this.notifications.requestPermission(this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    const granted = await this.notifications.requestPermission(
+      this.store.cards(),
+      (cardId, reference) => this.store.cardBillingDue(cardId, reference),
     );
     const schedulingError = this.notifications.lastError();
 

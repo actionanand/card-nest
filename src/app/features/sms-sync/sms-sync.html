@@ -140,6 +140,22 @@
     @if (!selected() && (error() || sync.error())) {
       <p class="feedback" role="alert">{{ error() || sync.error() }}</p>
     }
+    @if (reviewSuspended() && !sync.lock.locked() && sync.lock.foreground()) {
+      <section class="panel review-notice" aria-label="Resume SMS review">
+        @if (resumeFailed()) {
+          <p role="alert">
+            CardNest could not verify this review. Your draft is still open. Retry to verify the
+            saved message and selections before approving.
+          </p>
+          <button class="btn btn-primary" type="button" (click)="retrySuspendedReview()">
+            Retry review
+          </button>
+        } @else {
+          <p role="status">Verifying the saved SMS and review selections…</p>
+        }
+        <button class="btn" type="button" (click)="discardSuspendedReview()">Discard draft</button>
+      </section>
+    }
     @if (notice()) {
       <p class="feedback" role="status">{{ notice() }}</p>
     }

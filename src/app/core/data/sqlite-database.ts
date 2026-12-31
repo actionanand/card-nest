@@ -91,6 +91,15 @@ export class BackupRevisionConflict extends Error {
   }
 }
 
+export class SqliteWriteOutcomeUnknown extends Error {
+  constructor(cause: unknown) {
+    super(
+      'CardNest could not confirm whether a change was saved. Restart CardNest and check the saved record before trying again.',
+      { cause },
+    );
+  }
+}
+
 /** SQLite gateway. The web build uses the jeep-sqlite WASM database, never key/value app storage. */
 @Service()
 export class SqliteDatabase {
@@ -102,6 +111,28 @@ export class SqliteDatabase {
   // Session-local mutation fence for reviewed replacements.
   private backupRevision = 0;
   private restoredRevision = 0;
+  private uncertainWrite: SqliteWriteOutcomeUnknown | undefined;
+  readonly writeRecoveryNeeded = signal(false);
+
+  private requireVerifiedWriteState(): void {
+    if (this.uncertainWrite) throw this.uncertainWrite;
+  }
+
+  private blockUncertainWrite(cause: unknown): never {
+    this.uncertainWrite = new SqliteWriteOutcomeUnknown(cause);
+    this.writeRecoveryNeeded.set(true);
+    throw this.uncertainWrite;
+  }
+
+  private async persistWebWrite(): Promise<void> {
+    if (!this.isWeb) return;
+    try {
+      await CapacitorSQLite.saveToStore({ database: this.databaseName });
+    } catch (error: unknown) {
+      this.blockUncertainWrite(error);
+    }
+  }
+
   readonly ready = signal(false);
   /** Invalidates cloud access when the database is reopened or a replacement is attempted. */
   private readonly datasetGenerationState = signal(0);
@@ -227,6 +258,7 @@ export class SqliteDatabase {
     if (!this.ready()) throw new Error('SQLite database is unavailable.');
     const restoredRevision = this.restoredRevision;
     const operation = this.writeQueue.then(async () => {
+      this.requireVerifiedWriteState();
       if (restoredRevision !== this.restoredRevision) throw new BackupRevisionConflict();
       this.backupRevision++;
       const result = await this.guardNativeWrite(() =>
@@ -239,7 +271,7 @@ export class SqliteDatabase {
           transaction: false,
         }),
       );
-      if (this.isWeb) await CapacitorSQLite.saveToStore({ database: this.databaseName });
+      await this.persistWebWrite();
       return result.changes?.changes ?? 0;
     });
     this.writeQueue = operation.then(
@@ -489,6 +521,7 @@ export class SqliteDatabase {
     if (!this.ready()) throw new Error('SQLite database is unavailable.');
     const restoredRevision = this.restoredRevision;
     const operation = this.writeQueue.then(async () => {
+      this.requireVerifiedWriteState();
       if (restoredRevision !== this.restoredRevision) throw new BackupRevisionConflict();
       this.backupRevision++;
       await CapacitorSQLite.beginTransaction({ database: this.databaseName });
@@ -520,10 +553,14 @@ export class SqliteDatabase {
         value = await work(session);
         await CapacitorSQLite.commitTransaction({ database: this.databaseName });
       } catch (error: unknown) {
-        await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+        try {
+          await CapacitorSQLite.rollbackTransaction({ database: this.databaseName });
+        } catch (rollbackError: unknown) {
+          this.blockUncertainWrite(new AggregateError([error, rollbackError]));
+        }
         throw error;
       }
-      if (this.isWeb) await CapacitorSQLite.saveToStore({ database: this.databaseName });
+      await this.persistWebWrite();
       return value;
     });
     this.writeQueue = operation.then(
@@ -542,7 +579,10 @@ export class SqliteDatabase {
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const operation = this.writeQueue.then(work);
+    const operation = this.writeQueue.then(() => {
+      this.requireVerifiedWriteState();
+      return work();
+    });
     this.writeQueue = operation.then(
       () => undefined,
       () => undefined,

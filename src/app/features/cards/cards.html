@@ -1026,9 +1026,9 @@
                     }
                   </small>
                   @if (!card.archived && billIsDue(card)) {
-                    <em class="bill-due-badge ci-due" [attr.title]="date(dueDate(card))"
+                    <em class="bill-due-badge ci-due" [attr.title]="dueDateLabel(card)"
                       ><app-icon name="schedule" /> {{ dueStatusLabel(card) }}
-                      <span class="sr-only"> · Payment due {{ date(dueDate(card)) }}</span></em
+                      <span class="sr-only"> · Payment due {{ dueDateLabel(card) }}</span></em
                     >
                   }
                 </span>
@@ -1247,7 +1247,7 @@
                     }}</strong>
                   </div>
                   <div>
-                    <span>Due date</span><strong>{{ date(dueDate(card)) }}</strong>
+                    <span>Due date</span><strong>{{ dueDateLabel(card) }}</strong>
                   </div>
                   <div>
                     <span>Grace period</span><strong>{{ graceLabel(card) }}</strong>
@@ -1635,7 +1635,7 @@
         </div>
         <div>
           <dt>Next due date</dt>
-          <dd>{{ date(dueDate(card)) }}</dd>
+          <dd>{{ dueDateLabel(card) }}</dd>
         </div>
         <div>
           <dt>Current outstanding</dt>

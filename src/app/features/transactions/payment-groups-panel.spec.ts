@@ -1,3 +1,5 @@
+import { DateFormatService } from '../../core/services/date-format.service';
+import { DeviceCalendarClock } from '../../core/services/device-date';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import axe from 'axe-core';
@@ -57,6 +59,38 @@ describe('Combine payments controls', () => {
       ],
     });
   });
+  it('formats both saved-group timestamps and date-only choices reactively', () => {
+    const date = TestBed.inject(DeviceCalendarClock);
+    date.calendar.update((calendar) => ({ ...calendar, timeZone: 'Asia/Kolkata' }));
+    const preference = TestBed.inject(DateFormatService);
+    store.paymentGroups.set([
+      {
+        id: 'dated-group',
+        title: 'Synthetic group',
+        kind: 'PAYMENTS',
+        anchorId: null,
+        memberIds: ['first', 'second'],
+        walletMembers: [],
+        currency: 'INR',
+        billTotalMinor: null,
+        createdAt: '2026-12-19T19:00:00Z',
+        updatedAt: '2026-12-19T19:00:00Z',
+      },
+    ]);
+    const fixture = TestBed.createComponent(PaymentGroupsPanel);
+    const page = fixture.componentInstance;
+    const detail = (key: string) => {
+      const option = page.targets().find(({ value }) => value === key);
+      return option && 'detail' in option ? option.detail : undefined;
+    };
+    expect(detail('GROUP:dated-group')).toContain('20-12-2026');
+    expect(detail('CARD:third')).toContain('26-10-2026');
+    preference.formatPreference.set('MMM-DD-YYYY');
+    expect(detail('GROUP:dated-group')).toContain('Dec-20-2026');
+    expect(detail('CARD:third')).toContain('Oct-26-2026');
+    fixture.destroy();
+  });
+
   it.each(['light', 'dark'])(
     'uses searchable custom pickers and accessible grouping controls in %s mode',
     async (theme) => {

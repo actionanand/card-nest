@@ -1,4 +1,5 @@
 import { Pipe, PipeTransform, Service, inject, signal } from '@angular/core';
+import { DeviceCalendarClock } from './device-date';
 import { SqliteDatabase } from '../data/sqlite-database';
 
 export type AppDateFormat =
@@ -19,6 +20,7 @@ export function isCalendarDate(value: string): boolean {
 @Service()
 export class DateFormatService {
   private readonly database = inject(SqliteDatabase);
+  private readonly calendar = inject(DeviceCalendarClock);
   readonly formatPreference = signal<AppDateFormat>(DEFAULT_DATE_FORMAT);
   readonly options: readonly { value: AppDateFormat; label: string }[] = [
     { value: 'DD-MM-YYYY', label: 'DD-MM-YYYY — 15-01-2026' },
@@ -105,12 +107,9 @@ export class DateFormatService {
     return isCalendarDate(iso) ? iso : null;
   }
 
-  formatDateTime(
-    date: Date,
-    options: { locale?: string; timeZone?: string; timeStyle?: 'short' | 'medium' } = {},
-  ): string {
+  formatTimestampDate(value: string | Date, timeZone = this.calendar.calendar().timeZone): string {
+    const date = typeof value === 'string' ? new Date(value) : value;
     if (!Number.isFinite(date.getTime())) return '';
-    const { locale, timeZone, timeStyle = 'short' } = options;
     const parts = new Intl.DateTimeFormat('en-GB', {
       year: 'numeric',
       month: '2-digit',
@@ -120,7 +119,20 @@ export class DateFormatService {
     const calendar = ['year', 'month', 'day']
       .map((type) => parts.find((part) => part.type === type)?.value)
       .join('-');
-    return this.format(calendar) + ' · ' + date.toLocaleTimeString(locale, { timeStyle, timeZone });
+    return this.format(calendar);
+  }
+
+  formatDateTime(
+    date: Date,
+    options: { locale?: string; timeZone?: string; timeStyle?: 'short' | 'medium' } = {},
+  ): string {
+    if (!Number.isFinite(date.getTime())) return '';
+    const { locale, timeZone = this.calendar.calendar().timeZone, timeStyle = 'short' } = options;
+    return (
+      this.formatTimestampDate(date, timeZone) +
+      ' · ' +
+      date.toLocaleTimeString(locale, { timeStyle, timeZone })
+    );
   }
 
   private isDateFormat(value: string | undefined): value is AppDateFormat {
@@ -132,7 +144,9 @@ export class DateFormatService {
 export class AppDatePipe implements PipeTransform {
   private readonly dates = inject(DateFormatService);
 
-  transform(value: string | Date | null | undefined): string {
-    return this.dates.format(value);
+  transform(value: string | Date | null | undefined, kind?: 'timestamp'): string {
+    return kind === 'timestamp' && value
+      ? this.dates.formatTimestampDate(value)
+      : this.dates.format(value);
   }
 }

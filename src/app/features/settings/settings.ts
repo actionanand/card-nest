@@ -592,6 +592,7 @@ export class SettingsPage {
     }
   }
 
+  @loadingOperation('Saving Utilities preference…')
   async toggleIndianUtilities(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const previous = this.utilities.showIndianUtilities();
@@ -605,8 +606,8 @@ export class SettingsPage {
           ? 'Indian Utilities are visible.'
           : 'Indian Utilities are hidden. Saved profiles and history are kept.',
       );
-      await this.notifications.reschedule(this.store.cards(), (cardId) =>
-        this.store.cardDueAmount(cardId),
+      await this.notifications.reschedule(this.store.cards(), (cardId, reference) =>
+        this.store.cardBillingDue(cardId, reference),
       );
     } catch {
       input.checked = previous;
@@ -618,7 +619,9 @@ export class SettingsPage {
     const input = event.target as HTMLInputElement;
     const previous = this.utilities.utilityReminders();
     try {
-      await this.utilities.setUtilityReminders(input.checked);
+      await this.foregroundWork.run('Saving utility reminders…', () =>
+        this.utilities.setUtilityReminders(input.checked),
+      );
       this.notifications.setUtilityReminders(this.utilities.reminderTargets());
       if (input.checked && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android')
         await this.notifications.refreshPermission();
@@ -637,8 +640,8 @@ export class SettingsPage {
           return;
         }
       }
-      await this.notifications.reschedule(this.store.cards(), (cardId) =>
-        this.store.cardDueAmount(cardId),
+      await this.notifications.reschedule(this.store.cards(), (cardId, reference) =>
+        this.store.cardBillingDue(cardId, reference),
       );
       this.snackbar.show(
         input.checked
@@ -654,14 +657,15 @@ export class SettingsPage {
     }
   }
 
-  toggleWallets(event: Event): void {
+  @loadingOperation('Saving Wallets preference…')
+  async toggleWallets(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const requested = input.checked;
     input.checked = this.consumerWallets.enabled();
     this.walletSetupError.set(null);
     if (!requested) {
       if (this.consumerWallets.enabled())
-        void this.consumerWallets
+        await this.consumerWallets
           .setEnabled(false)
           .then(() => this.snackbar.show('Wallets are off. Wallet history and balances are kept.'))
           .catch(() => this.snackbar.show('Wallets setting could not be saved.', 'WARNING'));
@@ -671,7 +675,7 @@ export class SettingsPage {
       this.walletSetupOpen.set(true);
       return;
     }
-    void this.consumerWallets
+    await this.consumerWallets
       .setEnabled(true)
       .then(() => this.snackbar.show('Wallets are on.'))
       .catch((error: unknown) =>
@@ -716,12 +720,15 @@ export class SettingsPage {
   async toggleReminders(): Promise<void> {
     const enable = !this.reminders();
     if (!enable) {
-      await this.notifications.cancelAll(this.store.cards());
+      await this.foregroundWork.run('Disabling payment reminders…', () =>
+        this.notifications.cancelAll(this.store.cards()),
+      );
       this.snackbar.show('Payment reminders disabled.', 'INFO');
       return;
     }
-    const granted = await this.notifications.requestPermission(this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    const granted = await this.notifications.requestPermission(
+      this.store.cards(),
+      (cardId, reference) => this.store.cardBillingDue(cardId, reference),
     );
     if (!granted) {
       this.reminders.set(false);
@@ -738,9 +745,12 @@ export class SettingsPage {
     );
   }
 
+  @loadingOperation('Saving reminder schedule…')
   async updateReminderTiming(value: string): Promise<void> {
-    await this.notifications.setReminderDaysBefore(Number(value), this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    await this.notifications.setReminderDaysBefore(
+      Number(value),
+      this.store.cards(),
+      (cardId, reference) => this.store.cardBillingDue(cardId, reference),
     );
     const schedulingError = this.notifications.lastError();
     this.snackbar.show(
@@ -753,8 +763,8 @@ export class SettingsPage {
   @loadingOperation('Updating card expiry settings…')
   async updateExpiryCalculation(useFirstDay: boolean): Promise<void> {
     await this.cardExpiry.setUseFirstDay(useFirstDay);
-    await this.notifications.reschedule(this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    await this.notifications.reschedule(this.store.cards(), (cardId, reference) =>
+      this.store.cardBillingDue(cardId, reference),
     );
     const schedulingError = this.notifications.lastError();
     this.snackbar.show(
@@ -827,7 +837,9 @@ export class SettingsPage {
     this.processingProtectedAction.set(true);
     try {
       if (action === 'DELETE_ALL') {
-        await this.notifications.cancelAll(this.store.cards());
+        await this.foregroundWork.run('Disabling payment reminders…', () =>
+          this.notifications.cancelAll(this.store.cards()),
+        );
         await this.store.deleteAllData();
         this.snackbar.show('All CardNest data deleted.', 'WARNING');
         globalThis.setTimeout(() => globalThis.location.reload(), 700);

@@ -54,4 +54,12 @@ describe('Date format preference', () => {
     ).toContain('20-12-2026');
     expect(dates.format('2026-12-19')).toBe('19-12-2026');
   });
+
+  it('formats the timestamp date in the chosen timezone and updates the visible preference', async () => {
+    const instant = '2026-12-19T19:00:00Z';
+    expect(dates.formatTimestampDate(instant, 'Asia/Kolkata')).toBe('20-12-2026');
+    expect(dates.formatTimestampDate(instant, 'America/Los_Angeles')).toBe('19-12-2026');
+    await dates.setFormat('DD-MMM-YYYY');
+    expect(dates.formatTimestampDate(instant, 'Asia/Kolkata')).toBe('20-Dec-2026');
+  });
 });

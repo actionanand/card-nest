@@ -1,4 +1,4 @@
-import { AppDatePipe } from '../../core/services/date-format.service';
+import { AppDatePipe, DateFormatService } from '../../core/services/date-format.service';
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import {
   Component,
@@ -463,6 +463,7 @@ function calendarDayOrdinal(value: string): number | null {
 })
 export class PaymentGroupsPanel {
   readonly foregroundWork = inject(LoadingService);
+  private readonly dates = inject(DateFormatService);
   readonly store = inject(CardNestStore);
   readonly walletService = inject(ConsumerWalletService);
   readonly groupId = input('');
@@ -536,12 +537,12 @@ export class PaymentGroupsPanel {
     ...this.store.paymentGroups().map((group) => ({
       value: `GROUP:${group.id}`,
       label: group.title || 'Payment group',
-      detail: `${this.paymentCount(group)} payments${this.refundCount(group) ? ` · ${this.refundCount(group)} refunds` : ''} · ${group.createdAt.slice(0, 10)} · ${this.groupSummary(group)}`,
+      detail: `${this.paymentCount(group)} payments${this.refundCount(group) ? ` · ${this.refundCount(group)} refunds` : ''} · ${this.dates.formatTimestampDate(group.createdAt)} · ${this.groupSummary(group)}`,
     })),
     ...this.memberChoices().map((entry) => ({
       value: entry.key,
       label: entry.kind === 'WALLET' ? `${entry.label} · Wallet` : entry.label,
-      detail: `${entry.date} · ${this.money(entry.amountMinor)} · ${entry.source}`,
+      detail: `${this.dates.format(entry.date)} · ${this.money(entry.amountMinor)} · ${entry.source}`,
     })),
   ]);
   readonly targetEntries = computed(() => this.targets().slice(1));

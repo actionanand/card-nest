@@ -52,7 +52,7 @@
     <div class="monthly-due-total">
       <span class="monthly-due-icon" aria-hidden="true"><app-icon name="schedule" /></span>
       <span>
-        <small id="monthly-due-title">Total due in {{ currentMonthLabel }}</small>
+        <small id="monthly-due-title">Total due in {{ currentMonthLabel() }}</small>
         <strong>{{ money(totalDueThisMonth()) }}</strong>
       </span>
     </div>

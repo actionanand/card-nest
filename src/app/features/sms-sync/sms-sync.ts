@@ -44,6 +44,9 @@ import { indiaTodayIso } from '../../core/services/india-date';
 import { parseMoneyToMinor, matchesTransactionType } from '../../core/services/money';
 import {
   reviewSourceIdentity,
+  reviewCardIdentity,
+  reviewTransactionIdentity,
+  reviewTransferIdentity,
   SmsReviewFilterRefreshError,
   SmsReviewReference,
   SmsReviewService,
@@ -612,6 +615,9 @@ export class SmsSyncPage {
   readonly reviewSuspended = signal(false);
   private reviewScroll = 0;
   private resumeGeneration = 0;
+  private reviewSession = 0;
+  readonly resumeFailed = signal(false);
+  readonly resumePending = signal(false);
   private suspendedReferences: readonly SmsReviewReference[] = [];
   readonly invalidatedReviewFields = signal<readonly string[]>([]);
   readonly reviewAvailable = computed(
@@ -633,7 +639,7 @@ export class SmsSyncPage {
   private canSubmitReview(): boolean {
     return this.reviewAvailable() && !this.saving() && !this.invalidatedReviewFields().length;
   }
-  private availabilityRefresh = Promise.resolve();
+  private availabilityRefresh = Promise.resolve(true);
   readonly splitProposal = signal<SmsSplitProposal | null>(null);
   splitSource(): string {
     return (this.bankItem() ? this.bankEditor : this.editor).controls.source.value;
@@ -1666,41 +1672,33 @@ export class SmsSyncPage {
       this.error.set(error instanceof Error ? error.message : 'Choose a valid payment method.');
       return;
     }
-    this.saving.set(true);
-    void this.run(async () => {
-      try {
-        await this.sync.approveBank(candidate, {
-          purpose: value.purpose as BankPurpose,
-          sourceId: value.source,
-          amountMinor: amount,
-          description: value.description,
-          transactionDate: value.transactionDate,
-          categoryId: value.category,
-          categoryOverridden: this.bankCategoryOverridden(),
-          existingId: value.existing || undefined,
-          counterpartySourceId: value.counterparty || undefined,
-          existingTransferId: value.existingTransfer || undefined,
-          cardId: value.card || undefined,
-          allowSeparate: value.separate,
-          splitTargetId: value.splitTarget || undefined,
-          baselineTiming: value.timing || undefined,
-          walletLoading:
-            value.purpose === 'WALLET_LOADING'
-              ? {
-                  walletId: value.walletDestination,
-                  loadedAmountMinor: parseMoneyToMinor(value.walletLoadedAmount) ?? 0,
-                }
-              : undefined,
-          walletLoadingApproved: this.walletLoadingApproved('BANK'),
-          ...annotation,
-        });
-        this.notice.set(this.sync.notice() || 'Bank event approved and saved.');
-        this.saving.set(false);
-        this.closeEditor();
-        this.snackbar.show(this.notice());
-      } finally {
-        this.saving.set(false);
-      }
+    this.commitReview(candidate, 'Approving SMS…', async () => {
+      await this.sync.approveBank(candidate, {
+        purpose: value.purpose as BankPurpose,
+        sourceId: value.source,
+        amountMinor: amount,
+        description: value.description,
+        transactionDate: value.transactionDate,
+        categoryId: value.category,
+        categoryOverridden: this.bankCategoryOverridden(),
+        existingId: value.existing || undefined,
+        counterpartySourceId: value.counterparty || undefined,
+        existingTransferId: value.existingTransfer || undefined,
+        cardId: value.card || undefined,
+        allowSeparate: value.separate,
+        splitTargetId: value.splitTarget || undefined,
+        baselineTiming: value.timing || undefined,
+        walletLoading:
+          value.purpose === 'WALLET_LOADING'
+            ? {
+                walletId: value.walletDestination,
+                loadedAmountMinor: parseMoneyToMinor(value.walletLoadedAmount) ?? 0,
+              }
+            : undefined,
+        walletLoadingApproved: this.walletLoadingApproved('BANK'),
+        ...annotation,
+      });
+      return this.sync.notice() || 'Bank event approved and saved.';
     });
   }
   bankSubmitLabel(): string {
@@ -2035,30 +2033,7 @@ export class SmsSyncPage {
       const available = !this.sync.lock.locked() && this.sync.lock.foreground();
       if (available)
         untracked(() => {
-          this.availabilityRefresh = this.run(async () => {
-            const filters = reviewFilters(await this.sync.loadReviewFilters());
-            this.search.set(filters.search);
-            this.sourceFilter.set(filters.source);
-            this.kind.set(filters.kind);
-            this.typeMode.set(filters.mode);
-            this.multipleKinds.set(filters.kinds);
-            this.multipleInitialized.set(filters.multipleInitialized);
-            this.state.set(filters.state);
-            this.from.set(filters.from);
-            this.to.set(filters.to);
-            this.readFilter.set(filters.read);
-            this.hideAlreadyAdded.set(filters.hideAlreadyAdded);
-            this.sortOrder.set(filters.sortOrder);
-            if (this.entryPermissionPending) {
-              this.entryPermissionPending = false;
-              await this.sync.enterFromReview(this.range());
-            }
-            await this.foregroundWork.run(
-              'Loading SMS Review…',
-              () => this.sync.refresh(),
-              destroyRef,
-            );
-          });
+          this.availabilityRefresh = this.refreshAvailableReview();
         });
       else {
         untracked(() => {
@@ -2086,6 +2061,56 @@ export class SmsSyncPage {
       untracked(() => void this.resumeReview(candidate, ++this.resumeGeneration));
     });
   }
+  private readonly destroyRef = inject(DestroyRef);
+
+  private refreshAvailableReview(): Promise<boolean> {
+    return this.run(async () => {
+      const filters = reviewFilters(await this.sync.loadReviewFilters());
+      this.search.set(filters.search);
+      this.sourceFilter.set(filters.source);
+      this.kind.set(filters.kind);
+      this.typeMode.set(filters.mode);
+      this.multipleKinds.set(filters.kinds);
+      this.multipleInitialized.set(filters.multipleInitialized);
+      this.state.set(filters.state);
+      this.from.set(filters.from);
+      this.to.set(filters.to);
+      this.readFilter.set(filters.read);
+      this.hideAlreadyAdded.set(filters.hideAlreadyAdded);
+      this.sortOrder.set(filters.sortOrder);
+      if (this.entryPermissionPending) {
+        this.entryPermissionPending = false;
+        await this.sync.enterFromReview(this.range());
+      }
+      if (this.reviewSuspended()) await this.sync.refresh();
+      else
+        await this.foregroundWork.run(
+          'Loading SMS Review…',
+          () => this.sync.refresh(),
+          this.destroyRef,
+        );
+    });
+  }
+
+  retrySuspendedReview(): void {
+    const candidate = this.selected();
+    if (
+      !candidate ||
+      !this.reviewSuspended() ||
+      this.resumePending() ||
+      this.sync.lock.locked() ||
+      !this.sync.lock.foreground()
+    )
+      return;
+    this.availabilityRefresh = this.refreshAvailableReview();
+    void this.resumeReview(candidate, ++this.resumeGeneration);
+  }
+
+  discardSuspendedReview(): void {
+    if (this.reviewSuspended() && !this.sync.lock.locked() && this.sync.lock.foreground())
+      this.clearReviewSession();
+  }
+
   private reviewReferences(candidate: SmsCandidate): readonly SmsReviewReference[] {
     const card = this.editor.getRawValue();
     const bank = this.bankEditor.getRawValue();
@@ -2106,13 +2131,23 @@ export class SmsSyncPage {
         field,
         id,
         kind: 'source',
-        version: card?.updatedAt ?? (source ? reviewSourceIdentity(source) : undefined),
+        version: card
+          ? reviewCardIdentity(card)
+          : source
+            ? reviewSourceIdentity(source)
+            : undefined,
       });
     }
 
     const { walletDestination, splitTarget, source, existing } = bankReview ? bank : card;
     if (walletDestination)
-      references.push({ field: 'walletDestination', id: walletDestination, kind: 'wallet' });
+      references.push({
+        field: 'walletDestination',
+        id: walletDestination,
+        kind: 'wallet',
+        sourceId: source,
+        transactionDate: (bankReview ? bank : card).transactionDate,
+      });
     if (splitTarget)
       references.push({ field: 'splitTarget', id: splitTarget, kind: 'split', sourceId: source });
     if (existing) {
@@ -2122,7 +2157,9 @@ export class SmsSyncPage {
         id: existing,
         kind: 'transaction',
         sourceId: settlement ? bank.card || undefined : source,
-        version: this.store.transactions().find((row) => row.id === existing)?.updatedAt,
+        version: reviewTransactionIdentity(
+          this.store.transactions().find((row) => row.id === existing),
+        ),
         ...(settlement
           ? { transactionType: 'PAYMENT', unlinked: 'BANK_PAYMENT' }
           : bankReview
@@ -2136,7 +2173,7 @@ export class SmsSyncPage {
         field: 'existingTransfer',
         id: bank.existingTransfer,
         kind: 'transfer',
-        version: transfer?.updatedAt,
+        version: reviewTransferIdentity(transfer),
         amountMinor: parseMoneyToMinor(bank.amount) ?? undefined,
       });
     }
@@ -2202,9 +2239,15 @@ export class SmsSyncPage {
       this.selected() === candidate &&
       !this.sync.lock.locked() &&
       this.sync.lock.foreground();
+    this.resumePending.set(true);
+    this.resumeFailed.set(false);
     try {
-      await this.availabilityRefresh;
+      const refreshed = await this.availabilityRefresh;
       if (!ownsResume()) return;
+      if (!refreshed) {
+        this.resumeFailed.set(true);
+        return;
+      }
       const invalid = await this.sync.validateResumedReview(candidate, this.suspendedReferences);
       if (!ownsResume()) return;
       if (invalid === null) {
@@ -2232,10 +2275,9 @@ export class SmsSyncPage {
       this.loadRelated(candidate);
     } catch {
       if (!ownsResume()) return;
-      this.clearReviewSession();
-      this.notice.set(
-        'CardNest could not verify the previous SMS review. Open the current item to try again.',
-      );
+      this.resumeFailed.set(true);
+    } finally {
+      if (this.resumeGeneration === generation) this.resumePending.set(false);
     }
   }
 
@@ -2253,7 +2295,10 @@ export class SmsSyncPage {
 
   clearReviewSession(): void {
     this.resumeGeneration++;
+    this.reviewSession++;
     this.reviewRevision++;
+    this.resumeFailed.set(false);
+    this.resumePending.set(false);
     this.selected.set(null);
     this.reviewSuspended.set(false);
     this.reviewScroll = 0;
@@ -2425,16 +2470,21 @@ export class SmsSyncPage {
     });
   }
   private foregroundRequests = 0;
-  async run(work: () => Promise<void>): Promise<void> {
+  async run(work: () => Promise<void>, ownsResult = () => true): Promise<boolean> {
     this.error.set('');
     this.foregroundRequests++;
     this.loading.set(true);
     try {
-      if (this.saving()) await this.foregroundWork.run('Approving SMS…', work);
-      else await work();
+      await work();
+      return true;
     } catch (error: unknown) {
-      this.error.set(error instanceof Error ? error.message : 'Operation failed. Retry is safe.');
-      this.snackbar.show(this.error(), 'WARNING');
+      if (ownsResult() && this.sync.lock.foreground() && !this.sync.lock.locked()) {
+        this.error.set(
+          error instanceof Error ? error.message : 'The operation could not be verified.',
+        );
+        this.snackbar.show(this.error(), 'WARNING');
+      }
+      return false;
     } finally {
       this.loading.set(--this.foregroundRequests > 0);
     }
@@ -2473,6 +2523,8 @@ export class SmsSyncPage {
     });
   }
   open(candidate: SmsCandidate): void {
+    if (this.reviewSuspended()) return;
+    this.reviewSession++;
     this.resumeGeneration++;
     this.reviewRevision++;
     this.invalidatedReviewFields.set([]);
@@ -2656,15 +2708,59 @@ export class SmsSyncPage {
     this.editor.controls.separate.setValue(false);
   }
   decide(candidate: SmsCandidate, state: 'REJECTED' | 'DEFERRED' | 'IGNORED' | 'PENDING'): void {
-    void this.run(async () => {
-      await this.sync.decide(candidate, state);
-      this.closeEditor();
-      this.snackbar.show(
-        `Suggestion ${state === 'DEFERRED' ? 'saved for later' : state === 'PENDING' ? 'reopened' : this.label(state).toLowerCase()}.`,
-        'INFO',
-      );
+    if (this.saving() || !this.reviewAvailable()) return;
+    const label =
+      state === 'DEFERRED'
+        ? 'Saving SMS for later…'
+        : state === 'REJECTED'
+          ? 'Rejecting SMS…'
+          : 'Updating SMS review…';
+    this.commitReview(candidate, label, async () => {
+      if (state === 'DEFERRED' && this.selected() === candidate)
+        await this.savePurchaseChoice(!!this.bankItem());
+      const outcome = await this.sync.decide(candidate, state, candidate.state);
+      if (outcome === 'unchanged')
+        throw new Error(
+          'The SMS was already updated. Review its current status before trying again.',
+        );
+      if (outcome === 'committed-refresh-failed')
+        return 'The SMS decision was saved. Refresh the inbox to see it.';
+      return state === 'DEFERRED'
+        ? 'Suggestion saved for later.'
+        : state === 'PENDING'
+          ? 'Suggestion reopened.'
+          : 'Suggestion ' + this.label(state).toLowerCase() + '.';
     });
   }
+
+  private commitReview(
+    candidate: SmsCandidate,
+    label: string,
+    commit: () => Promise<string>,
+  ): void {
+    if (this.saving()) return;
+    const session = this.reviewSession;
+    const ownsResult = () => this.reviewSession === session;
+    this.saving.set(true);
+    void this.run(
+      () =>
+        this.foregroundWork.run(label, async () => {
+          try {
+            const message = await commit();
+            if (!ownsResult()) return;
+            if (this.selected()?.id === candidate.id) this.clearReviewSession();
+            if (this.sync.lock.foreground() && !this.sync.lock.locked()) {
+              this.notice.set(message);
+              this.snackbar.show(message);
+            }
+          } finally {
+            this.saving.set(false);
+          }
+        }),
+      ownsResult,
+    );
+  }
+
   approve(event: Event): void {
     event.preventDefault();
     const candidate = this.selected();
@@ -2680,26 +2776,18 @@ export class SmsSyncPage {
         this.error.set('Review and explicitly confirm the FASTag funding details.');
         return;
       }
-      this.saving.set(true);
-      void this.run(async () => {
-        try {
-          await this.sync.approveFastagTopup(
-            candidate,
-            value.source,
-            value.fastagFundingSource,
-            debitAmountMinor,
-            this.fastagFundingApproved(),
-            value.fastagExistingFunding || undefined,
-            value.fastagIdentityConfirmed,
-            value.separate,
-          );
-          this.notice.set(this.sync.notice());
-          this.saving.set(false);
-          this.closeEditor();
-          this.snackbar.show(this.notice());
-        } finally {
-          this.saving.set(false);
-        }
+      this.commitReview(candidate, 'Approving SMS…', async () => {
+        await this.sync.approveFastagTopup(
+          candidate,
+          value.source,
+          value.fastagFundingSource,
+          debitAmountMinor,
+          this.fastagFundingApproved(),
+          value.fastagExistingFunding || undefined,
+          value.fastagIdentityConfirmed,
+          value.separate,
+        );
+        return this.sync.notice() || 'FASTag top-up approved and saved.';
       });
       return;
     }
@@ -2727,45 +2815,37 @@ export class SmsSyncPage {
       this.error.set(error instanceof Error ? error.message : 'Choose a valid payment method.');
       return;
     }
-    this.saving.set(true);
-    void this.run(async () => {
-      try {
-        await this.sync.approve(
-          candidate,
-          value.source,
-          amount,
-          value.merchant,
-          value.existing,
-          value.reconciliation,
-          value.separate,
-          value.statementDate,
-          statementDue ?? 0,
-          {
-            transactionDate: value.transactionDate,
-            categoryId: value.category,
-            categoryOverridden: this.cardCategoryOverridden(),
-            relatedTransactionId: value.relatedPurchase || undefined,
-            fundingSourceId: value.funding || undefined,
-            fundingTiming: value.fundingTiming || undefined,
-            splitTargetId: value.splitTarget || undefined,
-            walletLoading: value.walletLoading
-              ? {
-                  walletId: value.walletDestination,
-                  loadedAmountMinor: parseMoneyToMinor(value.walletLoadedAmount) ?? 0,
-                }
-              : undefined,
-            walletLoadingApproved: value.walletLoading ? this.walletLoadingApproved('CARD') : false,
-            fastagIdentityConfirmed: value.fastagIdentityConfirmed,
-            ...annotation,
-          },
-        );
-        this.notice.set(this.sync.notice() || 'Transaction approved and saved.');
-        this.saving.set(false);
-        this.closeEditor();
-        this.snackbar.show(this.notice());
-      } finally {
-        this.saving.set(false);
-      }
+    this.commitReview(candidate, 'Approving SMS…', async () => {
+      await this.sync.approve(
+        candidate,
+        value.source,
+        amount,
+        value.merchant,
+        value.existing,
+        value.reconciliation,
+        value.separate,
+        value.statementDate,
+        statementDue ?? 0,
+        {
+          transactionDate: value.transactionDate,
+          categoryId: value.category,
+          categoryOverridden: this.cardCategoryOverridden(),
+          relatedTransactionId: value.relatedPurchase || undefined,
+          fundingSourceId: value.funding || undefined,
+          fundingTiming: value.fundingTiming || undefined,
+          splitTargetId: value.splitTarget || undefined,
+          walletLoading: value.walletLoading
+            ? {
+                walletId: value.walletDestination,
+                loadedAmountMinor: parseMoneyToMinor(value.walletLoadedAmount) ?? 0,
+              }
+            : undefined,
+          walletLoadingApproved: value.walletLoading ? this.walletLoadingApproved('CARD') : false,
+          fastagIdentityConfirmed: value.fastagIdentityConfirmed,
+          ...annotation,
+        },
+      );
+      return this.sync.notice() || 'Transaction approved and saved.';
     });
   }
   readonly evidenceTarget = new FormControl('', { nonNullable: true });
@@ -2917,20 +2997,13 @@ export class SmsSyncPage {
       !['TRANSACTION', 'INSTALLMENT', 'LOAN'].includes(kind)
     )
       return;
-    this.saving.set(true);
-    void this.run(async () => {
-      try {
-        await this.sync.reconcileEvidence(
-          candidate,
-          ids.join(':'),
-          kind as 'TRANSACTION' | 'INSTALLMENT' | 'LOAN',
-        );
-        this.saving.set(false);
-        this.closeEditor();
-        this.snackbar.show('Existing payment or EMI match confirmed.');
-      } finally {
-        this.saving.set(false);
-      }
+    this.commitReview(candidate, 'Confirming SMS evidence…', async () => {
+      await this.sync.reconcileEvidence(
+        candidate,
+        ids.join(':'),
+        kind as 'TRANSACTION' | 'INSTALLMENT' | 'LOAN',
+      );
+      return 'Existing payment or EMI match confirmed.';
     });
   }
 }

@@ -48,8 +48,7 @@ export function isTransactionIncludedInStatement(
   assignedStatementDate?: string,
 ): boolean {
   const statementIso = toIsoDate(statementDate);
-  // An explicit installment belongs to its statement month even if the issuer's cutoff changes.
-  if (assignedStatementDate) return assignedStatementDate.slice(0, 7) <= statementIso.slice(0, 7);
+  if (assignedStatementDate) return assignedStatementDate <= statementIso;
   return excludesStatementDayTransactions(card)
     ? transactionDate < statementIso
     : transactionDate <= statementIso;
@@ -61,9 +60,10 @@ export function transactionStatementDate(
   card: Pick<CreditCard, 'statementDay' | 'excludeStatementDayTransactions'>,
   assignedStatementDate?: string,
 ): Date {
-  const [year, month] = (assignedStatementDate ?? transactionDate).split('-').map(Number);
+  if (assignedStatementDate) return new Date(assignedStatementDate + 'T00:00:00');
+  const [year, month] = transactionDate.split('-').map(Number);
   const statement = localDate(year, month - 1, card.statementDay);
-  return isTransactionIncludedInStatement(transactionDate, statement, card, assignedStatementDate)
+  return isTransactionIncludedInStatement(transactionDate, statement, card)
     ? statement
     : offsetStatementDate(statement, card.statementDay, 1);
 }
@@ -104,6 +104,14 @@ export function daysBetween(from: Date, to: Date): number {
   const start = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
   const end = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
   return Math.ceil((end - start) / 86_400_000);
+}
+
+export interface CardBillingDue {
+  readonly amountMinor: number;
+  readonly calendarDate: string;
+  readonly statementDate: string | null;
+  readonly dueDate: string | null;
+  readonly dueDates: readonly string[];
 }
 
 export interface GracePeriodBreakdown {

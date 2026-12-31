@@ -3,7 +3,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { inject, Service, signal } from '@angular/core';
 import { CreditCard } from '../models/domain';
-import { latestStatementDateFor, paymentDueDate } from './billing-cycle';
+import { CardBillingDue, latestStatementDateFor, paymentDueDate, toIsoDate } from './billing-cycle';
 import { formatMoney } from './money';
 import { SqliteDatabase } from '../data/sqlite-database';
 import { CardExpiryService } from './card-expiry.service';
@@ -19,6 +19,8 @@ import {
 
 const REMINDERS_ENABLED_KEY = 'notifications_payment_reminders';
 const REMINDER_DAYS_BEFORE_KEY = 'notifications_reminder_days_before';
+
+type CardDueProvider = (cardId: string, reference: Date) => CardBillingDue | number;
 
 interface ReminderTarget {
   readonly id: number;
@@ -66,7 +68,7 @@ export class NotificationService {
   private rescheduleVersion = 0;
   private rescheduleQueue: Promise<void> = Promise.resolve();
   private lastCards: readonly CreditCard[] = [];
-  private lastOutstandingFor: (cardId: string) => number = () => 0;
+  private lastOutstandingFor: CardDueProvider = () => 0;
   private utilityTargets: readonly UtilityNotificationTarget[] = [];
   readonly permission = signal<'unavailable' | 'prompt' | 'denied' | 'granted'>('unavailable');
   readonly enabled = signal(false);
@@ -74,10 +76,7 @@ export class NotificationService {
   readonly scheduledCount = signal(0);
   readonly lastError = signal<string | null>(null);
 
-  async initialise(
-    cards: readonly CreditCard[],
-    outstandingFor: (cardId: string) => number,
-  ): Promise<void> {
+  async initialise(cards: readonly CreditCard[], outstandingFor: CardDueProvider): Promise<void> {
     if (!this.isAndroid()) return;
     await this.ensureChannel();
     const status = await LocalNotifications.checkPermissions();
@@ -95,7 +94,7 @@ export class NotificationService {
 
   async requestPermission(
     cards: readonly CreditCard[],
-    outstandingFor: (cardId: string) => number,
+    outstandingFor: CardDueProvider,
   ): Promise<boolean> {
     if (!this.isAndroid()) {
       this.permission.set('unavailable');
@@ -179,18 +178,16 @@ export class NotificationService {
     this.utilityTargets = targets;
   }
 
-  async reschedule(
-    cards: readonly CreditCard[],
-    outstandingFor: (cardId: string) => number,
-  ): Promise<void> {
+  async reschedule(cards: readonly CreditCard[], outstandingFor: CardDueProvider): Promise<void> {
     this.lastCards = cards;
     this.lastOutstandingFor = outstandingFor;
     if (!this.isAndroid()) return;
     const version = ++this.rescheduleVersion;
-    const cardBalances = cards.map((card) => ({ card, dueMinor: outstandingFor(card.id) }));
+    const now = new Date();
+    const cardBalances = cards.map((card) => ({ card, due: outstandingFor(card.id, now) }));
     const operation = this.rescheduleQueue.then(async () => {
       if (version !== this.rescheduleVersion) return;
-      await this.performReschedule(cardBalances);
+      await this.performReschedule(cardBalances, now);
     });
     this.rescheduleQueue = operation.catch(() => undefined);
     await operation;
@@ -199,7 +196,7 @@ export class NotificationService {
   async setReminderDaysBefore(
     days: number,
     cards: readonly CreditCard[],
-    outstandingFor: (cardId: string) => number,
+    outstandingFor: CardDueProvider,
   ): Promise<void> {
     const safeDays = normalizedReminderDays(days);
     this.reminderDaysBefore.set(safeDays);
@@ -208,14 +205,14 @@ export class NotificationService {
   }
 
   private async performReschedule(
-    cardBalances: readonly { readonly card: CreditCard; readonly dueMinor: number }[],
+    cardBalances: readonly { readonly card: CreditCard; readonly due: CardBillingDue | number }[],
+    now: Date,
   ): Promise<void> {
     try {
-      const now = new Date();
       const cardTargets = this.enabled()
         ? cardBalances
             .filter(({ card }) => !card.archived)
-            .flatMap(({ card, dueMinor }) => this.targetsForCard(card, dueMinor, now))
+            .flatMap(({ card, due }) => this.targetsForCard(card, due, now))
         : [];
       const nativeBridge = this.nativeReminderBridge();
       const utilityLimit = nativeBridge
@@ -360,18 +357,23 @@ export class NotificationService {
 
   private targetsForCard(
     card: CreditCard,
-    outstandingMinor: number,
+    billing: CardBillingDue | number,
     now: Date,
   ): readonly ReminderTarget[] {
-    const statement = latestStatementDateFor(now, card.statementDay);
-    const due = paymentDueDate(statement, card);
+    const outstandingMinor = typeof billing === 'number' ? billing : billing.amountMinor;
+    const dueDate =
+      typeof billing === 'number'
+        ? toIsoDate(paymentDueDate(latestStatementDateFor(now, card.statementDay), card))
+        : (billing.dueDate ?? billing.dueDates[0]);
+    const due = dueDate ? new Date(dueDate + 'T00:00:00') : null;
+    const exactDate = typeof billing === 'number' || !!billing.dueDate;
     const cardLabel = `${card.nickname} ${card.lastDigits}`;
     const amount = formatMoney(Math.max(0, outstandingMinor), card.currencyCode);
     const dueDisplay = this.dates.format(due);
     const baseId = this.baseId(card.id);
     const paymentOffsets = paymentReminderOffsets(this.reminderDaysBefore());
     const paymentTargets =
-      card.remindToSettle && outstandingMinor > 0
+      card.remindToSettle && outstandingMinor > 0 && due
         ? paymentOffsets.map((daysBefore, index): ReminderTarget => {
             const at = new Date(due);
             at.setDate(at.getDate() - daysBefore);
@@ -379,7 +381,13 @@ export class NotificationService {
             return {
               id: baseId + index,
               title: this.countdownTitle('Payment due', daysBefore),
-              body: `${amount} is due for ${cardLabel} on ${dueDisplay}.`,
+              body: exactDate
+                ? amount + ' is due for ' + cardLabel + ' on ' + dueDisplay + '.'
+                : 'Review the different payment dates for ' +
+                  cardLabel +
+                  '. The earliest tracked date is ' +
+                  dueDisplay +
+                  '.',
               at: scheduledAt,
               eventDate: due,
               cardId: card.id,

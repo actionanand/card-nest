@@ -25,6 +25,7 @@ describe('Settings controls', () => {
           useValue: {
             ready: signal(false),
             unavailableReason: signal(null),
+            writeRecoveryNeeded: signal(false),
             query: async () => [],
             run: async () => 0,
           },

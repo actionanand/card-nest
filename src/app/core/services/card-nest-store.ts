@@ -1,3 +1,4 @@
+import { eligibleWalletLoadingDestinations, WalletLoadingFundingKind } from './wallet-loading';
 import { createEmiSchedule, eligibleEmiCycles } from './emi';
 import { DateFormatService } from './date-format.service';
 import { Service, computed, inject, signal } from '@angular/core';
@@ -63,7 +64,9 @@ import {
   validTransferDate,
 } from './source-balance';
 import {
+  CardBillingDue,
   isTransactionIncludedInStatement,
+  paymentDueDate,
   latestStatementDateFor,
   normalizeCardDueDateRule,
   previousStatementDate,
@@ -352,6 +355,8 @@ function defaultPaymentSources(): readonly PaymentSource[] {
   ];
 }
 
+class WalletLoadEligibilityError extends Error {}
+
 @Service()
 export class CardNestStore {
   private readonly displayDates = inject(DateFormatService);
@@ -377,29 +382,36 @@ export class CardNestStore {
   readonly loans = signal<readonly LoanCommitment[]>([]);
   readonly emiPlans = signal<readonly EmiPlan[]>([]);
   readonly emiInstallments = signal<readonly EmiInstallment[]>([]);
-  private readonly installmentStatementDates = computed(
+  private readonly installmentAssignments = computed(
     () =>
       new Map(
         this.emiInstallments().map(
-          (item) => [item.emiPlanId + ':' + item.installmentNumber, item.statementDate] as const,
+          (item) => [item.emiPlanId + ':' + item.installmentNumber, item] as const,
         ),
       ),
   );
 
-  installmentStatementDate(transaction: CardTransaction): string | undefined {
+  private installmentAssignment(transaction: CardTransaction): EmiInstallment | undefined {
     if (!transaction.emiPlanId || !transaction.emiInstallmentNumber) return undefined;
-    return this.installmentStatementDates().get(
+    return this.installmentAssignments().get(
       transaction.emiPlanId + ':' + transaction.emiInstallmentNumber,
     );
   }
 
-  private isBilled(transaction: CardTransaction, statement: Date, card: CreditCard): boolean {
-    return isTransactionIncludedInStatement(
-      transaction.transactionDate,
-      statement,
-      card,
-      this.installmentStatementDate(transaction),
-    );
+  installmentStatementDate(transaction: CardTransaction): string | undefined {
+    return this.installmentAssignment(transaction)?.statementDate;
+  }
+
+  private isBilled(
+    transaction: CardTransaction,
+    statement: Date,
+    card: CreditCard,
+    calendarDate?: string,
+  ): boolean {
+    const assigned = this.installmentStatementDate(transaction);
+    return assigned && calendarDate
+      ? assigned <= calendarDate
+      : isTransactionIncludedInStatement(transaction.transactionDate, statement, card, assigned);
   }
 
   readonly reconciledStatements = signal<readonly CardStatement[]>([]);
@@ -864,48 +876,89 @@ export class CardNestStore {
       : 0;
   }
 
-  cardDueAmount(cardId: string, reference = new Date()): number {
+  cardDueAmount(cardId: string, reference?: Date): number {
+    return this.cardBillingDue(cardId, reference).amountMinor;
+  }
+
+  private readonly currentCardBilling = computed(() => {
+    const calendarDate = this.currentFinancialCalendar().dateIso;
+    return new Map(
+      this.cards().map(
+        (card) => [card.id, this.calculateCardBillingDue(card, calendarDate)] as const,
+      ),
+    );
+  });
+
+  cardBillingDue(cardId: string, reference?: Date): CardBillingDue {
+    if (!reference) {
+      const due = this.currentCardBilling().get(cardId);
+      if (due) return due;
+    }
+    const calendarDate = this.currentFinancialCalendar(reference).dateIso;
     const card = this.cards().find((item) => item.id === cardId);
-    if (!card) return 0;
-    const latestStatement = this.latestStatementFor(card, reference);
-    const currentMonth = this.currentFinancialCalendar(reference).monthIso;
-    const statementIso = toIsoDate(latestStatement);
-    if (
-      this.reconciledStatements().some(
-        (statement) =>
-          statement.cardId === cardId &&
-          statement.statementDate === statementIso &&
-          statement.status === 'FULLY_PAID' &&
-          this.transactions().some(
-            (t) =>
-              t.id === statement.reconciledPaymentId &&
-              t.type === 'PAYMENT' &&
-              t.cardId === cardId &&
-              t.transactionDate.slice(0, 7) <= currentMonth &&
-              t.amountMinor === statement.reconciledPaymentAmountMinor,
-          ),
-      )
-    )
-      return 0;
-    const dueAtStatement = this.transactions()
-      .filter(
-        (item) =>
-          item.cardId === cardId &&
-          !item.emiCancelled &&
-          this.isBilled(item, latestStatement, card),
-      )
-      .reduce((total, item) => total + transactionEffect(item), card.openingBalanceMinor);
-    const creditsAfterStatement = this.transactions()
-      .filter(
-        (item) =>
-          item.cardId === cardId &&
-          !item.emiCancelled &&
-          item.transactionDate.slice(0, 7) <= currentMonth &&
-          !this.isBilled(item, latestStatement, card) &&
-          transactionEffect(item) < 0,
-      )
-      .reduce((total, item) => total + transactionEffect(item), 0);
-    return Math.max(0, dueAtStatement + creditsAfterStatement);
+    return card
+      ? this.calculateCardBillingDue(card, calendarDate)
+      : { amountMinor: 0, calendarDate, statementDate: null, dueDate: null, dueDates: [] };
+  }
+
+  private calculateCardBillingDue(card: CreditCard, calendarDate: string): CardBillingDue {
+    const latest = latestStatementDateFor(new Date(calendarDate + 'T00:00:00'), card.statementDay);
+    const latestIso = toIsoDate(latest);
+    const currentMonth = calendarDate.slice(0, 7);
+    const rows = this.transactions().filter(
+      (item) =>
+        item.cardId === card.id &&
+        !item.emiCancelled &&
+        item.transactionDate.slice(0, 7) <= currentMonth,
+    );
+    const settled = this.reconciledStatements().find(
+      (statement) =>
+        statement.cardId === card.id &&
+        statement.statementDate === latestIso &&
+        statement.status === 'FULLY_PAID' &&
+        rows.some(
+          (item) =>
+            item.id === statement.reconciledPaymentId &&
+            item.type === 'PAYMENT' &&
+            item.amountMinor === statement.reconciledPaymentAmountMinor,
+        ),
+    );
+    let ordinaryBilled = settled ? 0 : card.openingBalanceMinor;
+    let installmentBilled = 0;
+    let laterCredits = 0;
+    const cycles: { statementDate: string; dueDate: string }[] = [];
+    for (const transaction of rows) {
+      const effect = transactionEffect(transaction);
+      const installment = this.installmentAssignment(transaction);
+      if (installment) {
+        if (
+          installment.statementDate > calendarDate ||
+          (settled && installment.statementDate <= latestIso)
+        )
+          continue;
+        installmentBilled += effect;
+        if (effect > 0 && !installment.paid) cycles.push(installment);
+      } else if (isTransactionIncludedInStatement(transaction.transactionDate, latest, card)) {
+        if (!settled) ordinaryBilled += effect;
+      } else if (effect < 0 && transaction.id !== settled?.reconciledPaymentId) {
+        laterCredits += effect;
+      }
+    }
+    const amountMinor = Math.max(0, ordinaryBilled + installmentBilled + laterCredits);
+    if (ordinaryBilled > 0)
+      cycles.push({ statementDate: latestIso, dueDate: toIsoDate(paymentDueDate(latest, card)) });
+    const dueDates =
+      amountMinor > 0 ? [...new Set(cycles.map(({ dueDate }) => dueDate))].sort() : [];
+    const statements = new Set(cycles.map(({ statementDate }) => statementDate));
+    return {
+      amountMinor,
+      calendarDate,
+      dueDates,
+      // Card payments are ledger credits without an installment allocation. A mixed balance
+      // carries the known component dates, with no single date asserted for the total.
+      statementDate: amountMinor > 0 && statements.size === 1 ? cycles[0].statementDate : null,
+      dueDate: dueDates.length === 1 ? dueDates[0] : null,
+    };
   }
 
   private latestStatementFor(card: CreditCard, reference: Date): Date {
@@ -952,17 +1005,17 @@ export class CardNestStore {
     if (!card) return [];
     const latestStatement = this.latestStatementFor(card, reference);
     const previousStatement = previousStatementDate(latestStatement, card.statementDay);
-    const currentMonth = this.currentFinancialCalendar(reference).monthIso;
+    const { dateIso, monthIso: currentMonth } = this.currentFinancialCalendar(reference);
     return this.transactions().filter(
       (item) =>
         item.cardId === cardId &&
         !item.emiCancelled &&
         item.transactionDate.slice(0, 7) <= currentMonth &&
         // Transactions billed in the latest statement cycle only.
-        ((this.isBilled(item, latestStatement, card) &&
+        ((this.isBilled(item, latestStatement, card, dateIso) &&
           !this.isBilled(item, previousStatement, card)) ||
           // Payments and refunds made after the statement that reduce this due.
-          (!this.isBilled(item, latestStatement, card) && transactionEffect(item) < 0)),
+          (!this.isBilled(item, latestStatement, card, dateIso) && transactionEffect(item) < 0)),
     );
   }
 
@@ -970,14 +1023,14 @@ export class CardNestStore {
     const card = this.cards().find((item) => item.id === cardId);
     if (!card) return [];
     const latestStatement = this.latestStatementFor(card, reference);
-    const currentMonth = this.currentFinancialCalendar(reference).monthIso;
+    const { dateIso, monthIso: currentMonth } = this.currentFinancialCalendar(reference);
     return this.transactions().filter(
       (item) =>
         item.cardId === cardId &&
         !item.emiCancelled &&
         item.transactionDate.slice(0, 7) <= currentMonth &&
-        !this.isBilled(item, latestStatement, card) &&
-        !(!this.isBilled(item, latestStatement, card) && transactionEffect(item) < 0),
+        !this.isBilled(item, latestStatement, card, dateIso) &&
+        transactionEffect(item) >= 0,
     );
   }
 
@@ -3929,6 +3982,92 @@ export class CardNestStore {
     return { transaction: result.persisted, sources: result.wallets };
   }
 
+  async canResumeWalletLoad(
+    tx: DatabaseSession,
+    walletId: string,
+    sourceId: string,
+    eventDate?: string,
+    eventTime?: string,
+  ): Promise<boolean> {
+    try {
+      await this.eligibleStoredWalletLoad(tx, walletId, sourceId, eventDate, eventTime);
+      return true;
+    } catch (error: unknown) {
+      if (error instanceof WalletLoadEligibilityError) return false;
+      throw error;
+    }
+  }
+
+  private async eligibleStoredWalletLoad(
+    tx: DatabaseSession,
+    walletId: string,
+    sourceId: string,
+    eventDate?: string,
+    eventTime?: string,
+  ): Promise<WalletLoadingFundingKind> {
+    const [feature] = await tx.query<{ encrypted_value: string }>(
+      'SELECT encrypted_value FROM app_preferences WHERE key=?',
+      ['consumer_wallets_feature_state'],
+    );
+    if (feature?.encrypted_value !== 'ENABLED')
+      throw new WalletLoadEligibilityError(
+        'Wallets is off. Enable Wallets before loading a consumer wallet.',
+      );
+    const [walletRow] = await tx.query<{
+      archived: number;
+      wallet_kind: ConsumerWallet['kind'];
+      payload: string;
+    }>('SELECT archived,wallet_kind,payload FROM consumer_wallets WHERE id=?', [walletId]);
+    if (!walletRow || walletRow.archived !== 0)
+      throw new WalletLoadEligibilityError('Choose an active registered consumer wallet.');
+    const stored = JSON.parse(walletRow.payload) as ConsumerWallet;
+    const wallet = { ...stored, kind: walletRow.wallet_kind ?? stored.kind ?? 'STANDARD' };
+    const sources = await this.readStoredSources(tx);
+    if (wallet.fastagSourceId) {
+      const fastag = sources.find((item) => item.id === wallet.fastagSourceId);
+      if (!fastag || fastag.kind !== 'FASTAG' || fastag.archived)
+        throw new WalletLoadEligibilityError('Choose an active registered FASTag wallet.');
+      if (wallet.fastagBalanceCutoverAt && eventDate) {
+        const eventInstant = Date.parse(eventDate + 'T' + (eventTime ?? '00:00:00') + '+05:30');
+        if (
+          Number.isFinite(eventInstant) &&
+          eventInstant < Date.parse(wallet.fastagBalanceCutoverAt)
+        )
+          throw new WalletLoadEligibilityError(
+            'This FASTag load predates the verified balance baseline. Verify the current balance before applying an out-of-order load.',
+          );
+      }
+    }
+    const [cardRow] = await tx.query<{ payload: string }>(
+      'SELECT payload FROM credit_cards WHERE id=?',
+      [sourceId],
+    );
+    const card = cardRow ? (JSON.parse(cardRow.payload) as CreditCard) : undefined;
+    const source = sources.find((item) => item.id === sourceId && !item.archived);
+    if (card && (card.archived || card.deletedAt || card.currencyCode !== 'INR'))
+      throw new WalletLoadEligibilityError(
+        'Choose an active INR credit card to fund this wallet load.',
+      );
+    const fundingKind: WalletLoadingFundingKind = card
+      ? 'CARD'
+      : source?.kind === 'DEBIT'
+        ? 'BANK_UPI'
+        : source?.kind === 'MEAL'
+          ? 'MEAL'
+          : 'UNSUPPORTED';
+    if (fundingKind === 'UNSUPPORTED')
+      throw new WalletLoadEligibilityError(
+        'Wallet Loading requires an active card, Bank/UPI or meal source.',
+      );
+    if (!eligibleWalletLoadingDestinations([wallet], fundingKind).length)
+      throw new WalletLoadEligibilityError(
+        fundingKind === 'MEAL'
+          ? 'Choose a consumer wallet that allows meal coupon funding.'
+          : 'UPI Lite can only be loaded from an active Bank/UPI account.',
+      );
+    return fundingKind;
+  }
+
   private async saveWalletLoadEvent(
     tx: DatabaseSession,
     transaction: CardTransaction,
@@ -3945,54 +4084,15 @@ export class CardNestStore {
       ? Math.max(0, input.loadedAmountMinor - transaction.amountMinor)
       : 0;
     const promotionalEventId = `wallet-load-promo:${transaction.id}`;
-    const [feature] = await tx.query<{ encrypted_value: string }>(
-      'SELECT encrypted_value FROM app_preferences WHERE key=?',
-      ['consumer_wallets_feature_state'],
+    const fundingKind = await this.eligibleStoredWalletLoad(
+      tx,
+      input.walletId,
+      transaction.cardId,
+      transaction.transactionDate,
+      transaction.transactionTime,
     );
-    if (feature?.encrypted_value !== 'ENABLED')
-      throw new Error('Wallets is off. Enable Wallets before loading a consumer wallet.');
-    const [walletRow] = await tx.query<{ archived: number; wallet_kind: string; payload: string }>(
-      'SELECT archived,wallet_kind,payload FROM consumer_wallets WHERE id=?',
-      [input.walletId],
-    );
-    if (!walletRow || walletRow.archived !== 0)
-      throw new Error('Choose an active registered consumer wallet.');
-    const consumerWallet = JSON.parse(walletRow.payload) as ConsumerWallet;
-    if (consumerWallet.fastagSourceId && consumerWallet.fastagBalanceCutoverAt) {
-      const eventInstant = Date.parse(
-        `${transaction.transactionDate}T${transaction.transactionTime ?? '00:00:00'}+05:30`,
-      );
-      if (
-        Number.isFinite(eventInstant) &&
-        eventInstant < Date.parse(consumerWallet.fastagBalanceCutoverAt)
-      )
-        throw new Error(
-          'This FASTag load predates the verified balance baseline. Verify the current balance before applying an out-of-order load.',
-        );
-    }
-    const sources = await this.readStoredSources(tx);
-    if (consumerWallet.fastagSourceId) {
-      const fastag = sources.find((item) => item.id === consumerWallet.fastagSourceId);
-      if (!fastag || fastag.kind !== 'FASTAG' || fastag.archived)
-        throw new Error('Choose an active registered FASTag wallet.');
-    }
-    const source = sources.find((item) => item.id === transaction.cardId);
-    const card = this.cards().find((item) => item.id === transaction.cardId);
-    if (card && (card.archived || card.deletedAt || card.currencyCode !== 'INR'))
-      throw new Error('Choose an active INR credit card to fund this wallet load.');
-    if (!card && (!source || !['DEBIT', 'MEAL'].includes(source.kind) || source.archived))
-      throw new Error('Wallet Loading requires an active card, Bank/UPI or meal source.');
-    if (
-      source?.kind === 'MEAL' &&
-      (consumerWallet.fastagSourceId ||
-        consumerWallet.kind === 'UPI_LITE' ||
-        consumerWallet.allowMealCouponFunding !== true)
-    )
-      throw new Error('Choose a consumer wallet that allows meal coupon funding.');
-    if (source?.kind === 'MEAL' && input.loadedAmountMinor !== transaction.amountMinor)
+    if (fundingKind === 'MEAL' && input.loadedAmountMinor !== transaction.amountMinor)
       throw new Error('Meal coupon wallet funding must equal the purchase amount.');
-    if (consumerWallet.kind === 'UPI_LITE' && source?.kind !== 'DEBIT')
-      throw new Error('UPI Lite can only be loaded from an active Bank/UPI account.');
     if (transaction.currencyCode !== 'INR')
       throw new Error('Consumer wallet loads must be denominated in INR.');
 
@@ -4071,7 +4171,7 @@ export class CardNestStore {
       debitAmountMinor: transaction.amountMinor,
       loadedAmountMinor: input.loadedAmountMinor,
       feeMinor: classifyDifference ? transaction.amountMinor - fundedAmountMinor : undefined,
-      fundingSourceKind: card ? 'CARD' : source?.kind === 'MEAL' ? 'MEAL' : 'BANK',
+      fundingSourceKind: fundingKind === 'CARD' ? 'CARD' : fundingKind === 'MEAL' ? 'MEAL' : 'BANK',
       fundingSourceId: transaction.cardId,
       sourceTransactionId: transaction.id,
       fundingCategoryId: transaction.categoryId,

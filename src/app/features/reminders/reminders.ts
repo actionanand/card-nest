@@ -1,5 +1,4 @@
 import { UiPreferencesService } from '../../core/services/ui-preferences.service';
-import { DeviceCalendarClock } from '../../core/services/device-date';
 import { LoadingService, loadingOperation } from '../../core/services/loading.service';
 import { Component, computed, inject, signal } from '@angular/core';
 import { CommittedSaveRefreshError } from '../../core/services/committed-save-refresh-error';
@@ -9,8 +8,6 @@ import {
   daysBetween,
   gracePeriodEndDate,
   gracePeriodBreakdown,
-  paymentDueDate,
-  latestStatementDateFor,
 } from '../../core/services/billing-cycle';
 import { CardNestStore } from '../../core/services/card-nest-store';
 import { DateFormatService } from '../../core/services/date-format.service';
@@ -28,8 +25,9 @@ type LinkedPaymentMode = 'DUE' | 'OUTSTANDING';
 interface PaymentReminder {
   readonly id: string;
   readonly card: CreditCard;
-  readonly due: Date;
-  readonly days: number;
+  readonly due: Date | null;
+  readonly dueDates: readonly string[];
+  readonly days: number | null;
   readonly amount: number;
   readonly outstanding: number;
   readonly grace: number;
@@ -52,6 +50,8 @@ interface DueAmountSummary {
   readonly withinTenDaysCount: number;
   readonly later: number;
   readonly laterCount: number;
+  readonly mixed: number;
+  readonly mixedCount: number;
 }
 
 @Component({
@@ -67,7 +67,6 @@ export class RemindersPage {
   private readonly snackbar = inject(SnackbarService);
   private readonly dates = inject(DateFormatService);
   private readonly preferences = inject(UiPreferencesService);
-  private readonly calendar = inject(DeviceCalendarClock);
   private readonly cardExpiry = inject(CardExpiryService);
   readonly filter = signal<ReminderFilter>('DUE');
   readonly filterOptions: readonly AppSelectOption[] = [
@@ -115,7 +114,7 @@ export class RemindersPage {
           return (a.expiryDays ?? Infinity) - (b.expiryDays ?? Infinity);
         if (this.filter() === 'FEE') return (a.feeDays ?? Infinity) - (b.feeDays ?? Infinity);
         if (this.filter() === 'CREDIT') return a.outstanding - b.outstanding;
-        return a.days - b.days;
+        return (a.days ?? Infinity) - (b.days ?? Infinity);
       }),
   );
 
@@ -123,13 +122,16 @@ export class RemindersPage {
     this.allReminders().filter(
       (item) =>
         !this.store.snoozedReminderCardIds().includes(item.id) &&
-        (this.filter() !== 'DUE' || item.days <= 10),
+        (this.filter() !== 'DUE' || item.days === null || item.days <= 10),
     ),
   );
   readonly upcomingReminders = computed(() =>
     this.filter() === 'DUE'
       ? this.allReminders().filter(
-          (item) => !this.store.snoozedReminderCardIds().includes(item.id) && item.days > 10,
+          (item) =>
+            !this.store.snoozedReminderCardIds().includes(item.id) &&
+            item.days !== null &&
+            item.days > 10,
         )
       : [],
   );
@@ -137,16 +139,21 @@ export class RemindersPage {
     this.allReminders().filter((item) => this.store.snoozedReminderCardIds().includes(item.id)),
   );
   readonly overdueCount = computed(
-    () => this.allReminders().filter((item) => item.amount > 0 && item.days < 0).length,
+    () =>
+      this.allReminders().filter((item) => item.amount > 0 && item.days !== null && item.days < 0)
+        .length,
   );
   readonly annualFeeCount = computed(
     () => this.store.activeCards().filter((card) => card.annualFeeEnabled).length,
   );
   readonly dueAmountSummary = computed<DueAmountSummary>(() => {
     const dueItems = this.allReminders().filter((item) => item.amount > 0);
-    const immediateItems = dueItems.filter((item) => item.days <= 3);
-    const withinTenDaysItems = dueItems.filter((item) => item.days > 3 && item.days <= 10);
-    const laterItems = dueItems.filter((item) => item.days > 10);
+    const immediateItems = dueItems.filter((item) => item.days !== null && item.days <= 3);
+    const withinTenDaysItems = dueItems.filter(
+      (item) => item.days !== null && item.days > 3 && item.days <= 10,
+    );
+    const laterItems = dueItems.filter((item) => item.days !== null && item.days > 10);
+    const mixedItems = dueItems.filter((item) => item.days === null);
     const sum = (items: readonly PaymentReminder[]) =>
       items.reduce((total, item) => total + item.amount, 0);
 
@@ -160,6 +167,8 @@ export class RemindersPage {
       withinTenDaysCount: withinTenDaysItems.length,
       later: sum(laterItems),
       laterCount: laterItems.length,
+      mixed: sum(mixedItems),
+      mixedCount: mixedItems.length,
     };
   });
 
@@ -167,7 +176,7 @@ export class RemindersPage {
     return formatMoney(value, currency);
   }
 
-  date(value: Date): string {
+  date(value: Date | string | null): string {
     return this.dates.format(value);
   }
 
@@ -283,6 +292,7 @@ export class RemindersPage {
   }
 
   urgency(item: PaymentReminder): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
+    if (item.days === null) return 'comfortable';
     if (item.days < 0) return 'overdue';
     if (item.days <= 3) return 'urgent';
     if (item.days <= 8) return 'soon';
@@ -318,10 +328,15 @@ export class RemindersPage {
     if (this.filter() === 'GRACE') {
       return `Pay by ${this.date(item.graceEndDate)} · ${this.graceLabel(item)}`;
     }
-    return `•••• ${item.card.lastDigits} · Due ${this.date(item.due)}`;
+    const timing = item.due
+      ? 'Due ' + this.date(item.due)
+      : item.dueDates.length
+        ? item.dueDates.map((date) => this.date(date)).join(' · ')
+        : 'Check card statement';
+    return '•••• ' + item.card.lastDigits + ' · ' + timing;
   }
 
-  displayDate(item: PaymentReminder): Date {
+  displayDate(item: PaymentReminder): Date | null {
     if (this.filter() === 'EXPIRING' && item.expiry) return item.expiry;
     if (this.filter() === 'FEE' && item.feeDue) return item.feeDue;
     return item.due;
@@ -356,7 +371,7 @@ export class RemindersPage {
       return `${this.money(Math.abs(item.outstanding), item.card.currencyCode)} extra`;
     }
     if (item.amount <= 0) return 'No due';
-    return this.preferences.dueLabel(item.days);
+    return this.preferences.dueLabel(item.days, item.dueDates);
   }
 
   pillTone(item: PaymentReminder): 'overdue' | 'urgent' | 'soon' | 'comfortable' {
@@ -389,6 +404,7 @@ export class RemindersPage {
       this.notifications.enabled() &&
       item.card.remindToSettle &&
       item.amount > 0 &&
+      item.days !== null &&
       item.days <= 5
     );
   }
@@ -483,8 +499,8 @@ export class RemindersPage {
   }
 
   async enableNotifications(): Promise<void> {
-    await this.notifications.requestPermission(this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    await this.notifications.requestPermission(this.store.cards(), (cardId, reference) =>
+      this.store.cardBillingDue(cardId, reference),
     );
   }
 
@@ -496,8 +512,9 @@ export class RemindersPage {
       this.snackbar.show('Payment reminders disabled.', 'INFO');
       return;
     }
-    const granted = await this.notifications.requestPermission(this.store.cards(), (cardId) =>
-      this.store.cardDueAmount(cardId),
+    const granted = await this.notifications.requestPermission(
+      this.store.cards(),
+      (cardId, reference) => this.store.cardBillingDue(cardId, reference),
     );
     checkbox.checked = granted;
     const schedulingError = this.notifications.lastError();
@@ -548,9 +565,9 @@ export class RemindersPage {
   }
 
   private toReminder(card: CreditCard): PaymentReminder {
-    const now = new Date(this.calendar.calendar().dateIso + 'T00:00:00');
-    const latestStatement = latestStatementDateFor(now, card.statementDay);
-    const due = paymentDueDate(latestStatement, card);
+    const billing = this.store.cardBillingDue(card.id);
+    const now = new Date(billing.calendarDate + 'T00:00:00');
+    const due = billing.dueDate ? new Date(billing.dueDate + 'T00:00:00') : null;
     const expiry =
       card.expiryMonth && card.expiryYear
         ? this.cardExpiry.date(card.expiryYear, card.expiryMonth)
@@ -561,8 +578,9 @@ export class RemindersPage {
       id: card.id,
       card,
       due,
-      days: daysBetween(now, due),
-      amount: this.store.cardDueAmount(card.id),
+      dueDates: billing.dueDates,
+      days: due ? daysBetween(now, due) : null,
+      amount: billing.amountMinor,
       outstanding: this.store.cardOutstanding(card.id),
       grace: grace.totalDays,
       graceStatementDays: grace.statementDays,

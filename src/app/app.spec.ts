@@ -146,7 +146,10 @@ describe('App', () => {
           },
         ]),
         { provide: UiPreferencesService, useFactory: () => new UiPreferencesService() },
-        { provide: SqliteDatabase, useValue: { ready, unavailableReason: signal(null) } },
+        {
+          provide: SqliteDatabase,
+          useValue: { ready, unavailableReason: signal(null), writeRecoveryNeeded: signal(false) },
+        },
         { provide: CardNestStore, useValue: store },
         { provide: AppLockService, useValue: lock },
         {

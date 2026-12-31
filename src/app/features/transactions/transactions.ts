@@ -816,7 +816,7 @@ export class TransactionsPage {
     parts: new FormArray([this.createSplitPart(), this.createSplitPart()]),
   });
   private readonly emiFormChanges = toSignal(this.emiForm.valueChanges);
-  readonly emiToday = this.calendarClock.indiaDate.asReadonly();
+  readonly emiToday = computed(() => this.calendarClock.calendar().dateIso);
   readonly emiCycles = computed(() => {
     this.emiFormChanges();
     const transaction = this.detailTransaction();
